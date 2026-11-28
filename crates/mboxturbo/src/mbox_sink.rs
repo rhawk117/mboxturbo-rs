@@ -2,11 +2,11 @@
 
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::UInt64Type;
-use arrow_array::{Array as _, RecordBatch};
+use arrow_array::{Array as _, PrimitiveArray, RecordBatch};
 use arrow_schema::{ArrowError, SchemaRef};
 
 use crate::columns::Column;
-use crate::encode::{column_index, optional_index, write_stream};
+use crate::encode::{column_index, encode_failure, optional_index, write_stream};
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
 use crate::staging::{DestinationKind, Staged};
@@ -62,16 +62,7 @@ impl Exporter for MboxExporter {
         let mut encoded = Vec::new();
         for row in 0..raws.len() {
             if raws.is_null(row) {
-                let start = positions
-                    .filter(|column| !column.is_null(row))
-                    .and_then(|column| narrow(column.value(row)))
-                    .unwrap_or(row);
-                return Err(MboxTurboError::Arrow {
-                    positions: start..start.saturating_add(1),
-                    source: ArrowError::SchemaError(
-                        "the `raw` value of a message must not be null".into(),
-                    ),
-                });
+                return Err(null_raw_error(positions, row, staged));
             }
             let raw = raws.value(row);
             encoded.extend_from_slice(raw);
@@ -80,6 +71,28 @@ impl Exporter for MboxExporter {
             }
         }
         write_stream(staged, &encoded)
+    }
+}
+
+/// The error for a null raw value at `row` of the batch: the mailbox position when the batch has
+/// a non-null one for that row, otherwise an encoder error naming the batch row.
+fn null_raw_error(
+    positions: Option<&PrimitiveArray<UInt64Type>>,
+    row: usize,
+    staged: &Staged,
+) -> MboxTurboError {
+    let position = positions
+        .filter(|column| !column.is_null(row))
+        .and_then(|column| narrow(column.value(row)));
+    let Some(start) = position else {
+        let source = ArrowError::SchemaError(format!(
+            "the `raw` value of batch row {row} must not be null"
+        ));
+        return encode_failure(SINK, staged, source);
+    };
+    MboxTurboError::Arrow {
+        positions: start..start.saturating_add(1),
+        source: ArrowError::SchemaError("the `raw` value of a message must not be null".into()),
     }
 }
 
@@ -122,5 +135,26 @@ mod tests {
             panic!("a null raw value is an Arrow schema failure, got {error:?}");
         };
         assert_eq!(positions, 41..42, "the mailbox position is named");
+    }
+
+    #[test]
+    fn a_null_raw_value_without_a_position_column_names_the_batch_row() {
+        let raws: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+            Some(&b"From a\n\nbody\n"[..]),
+            None,
+        ]));
+        let schema = Schema::new(vec![Field::new("raw", DataType::LargeBinary, true)]);
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![raws]).expect("the batch is valid");
+        let directory = tempfile::tempdir().expect("the directory is created");
+        let mut staged = Destination::File(directory.path().join("out.mbox"))
+            .stage(Overwrite::Refuse)
+            .expect("the destination stages");
+        let error = MboxExporter::new()
+            .write(&batch, &mut staged)
+            .expect_err("a null raw value cannot be written");
+        assert!(
+            matches!(error, MboxTurboError::Encode { sink: "mbox", .. }),
+            "without a position column the error is an encoder error, got {error:?}",
+        );
     }
 }
