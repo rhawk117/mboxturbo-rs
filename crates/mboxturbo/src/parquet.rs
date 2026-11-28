@@ -1,5 +1,7 @@
 //! The Parquet sink of the export driver.
 
+use std::io;
+
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use parquet::arrow::ArrowWriter;
@@ -128,13 +130,16 @@ fn parquet_compression(compression: Compression) -> ParquetCompression {
 }
 
 /// A Parquet failure on the destination `staged` writes to: [`MboxTurboError::Parquet`] naming
-/// the file, or the refusal of a stream, which this sink does not accept and has no path to name.
+/// the file, or, for a stream, which this sink does not accept and has no path to name, a
+/// [`MboxTurboError::Stream`] carrying the failure.
 fn parquet_failure(staged: &Staged, source: ParquetError) -> MboxTurboError {
-    staged.target().map_or_else(
-        || staged.unsupported(),
-        |path| MboxTurboError::Parquet {
+    match staged.target() {
+        Some(path) => MboxTurboError::Parquet {
             path: path.to_path_buf(),
             source,
         },
-    )
+        None => MboxTurboError::Stream {
+            source: io::Error::other(source),
+        },
+    }
 }

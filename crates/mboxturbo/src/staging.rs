@@ -96,8 +96,6 @@ pub struct ExportSummary {
 /// Dropping a `Staged` without committing removes the staged file or directory, leaving the
 /// target untouched.
 pub struct Staged {
-    /// Which kind of destination was staged.
-    destination: DestinationKind,
     /// The staging area or stream, with the target it commits to.
     kind: Kind,
     /// Whether an existing target is replaced on commit.
@@ -212,11 +210,7 @@ impl Destination {
             },
             Self::Stream(writer) => Kind::Stream(writer),
         };
-        Ok(Staged {
-            destination,
-            kind,
-            overwrite,
-        })
+        Ok(Staged { kind, overwrite })
     }
 }
 
@@ -252,6 +246,15 @@ impl Staged {
         }
     }
 
+    /// The kind of destination staged, implied by the staged area.
+    const fn destination(&self) -> DestinationKind {
+        match self.kind {
+            Kind::Directory { .. } => DestinationKind::Directory,
+            Kind::File { .. } => DestinationKind::File,
+            Kind::Stream(_) => DestinationKind::Stream,
+        }
+    }
+
     /// The destination to write to, matching the kind this sink accepted.
     ///
     /// A directory destination yields [`Output::Directory`]; a file or stream destination
@@ -278,7 +281,7 @@ impl Staged {
     #[must_use]
     pub fn unsupported(&self) -> MboxTurboError {
         MboxTurboError::UnsupportedDestination {
-            kind: self.destination,
+            kind: self.destination(),
             target: self.target().map(Path::to_path_buf),
         }
     }

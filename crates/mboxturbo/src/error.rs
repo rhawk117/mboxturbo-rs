@@ -234,7 +234,9 @@ impl MboxTurboError {
 
     /// Wraps a failed write or flush as [`MboxTurboError::Io`] naming the `target` file, or as
     /// [`MboxTurboError::Stream`] when there is no target because the destination is a stream.
-    pub(crate) fn write_failure(target: Option<&Path>, source: io::Error) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn write_failure(target: Option<&Path>, source: io::Error) -> Self {
         match target {
             Some(path) => Self::io(path, source),
             None => Self::Stream { source },
