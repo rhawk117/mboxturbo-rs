@@ -134,7 +134,7 @@ static NAMED: [ColumnSpec; 33] = [
     ColumnSpec::new("verdict_compauth", Column::VerdictCompauth, utf8, OPT_IN),
 ];
 
-/// One catalogue row: everything the pipeline knows about a column besides how it builds its slot.
+/// One catalogue row: everything the pipeline knows about a column besides how its builder is made.
 struct ColumnSpec {
     /// The variant this row describes.
     column: Column,

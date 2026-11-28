@@ -2,27 +2,23 @@
 //! record batches, and stream them to a consumer. See [`Export`](crate::Export) and
 //! [`ParquetExporter`](crate::ParquetExporter) for files.
 
-mod slots;
+mod builders;
 
-use std::cell::OnceCell;
 use std::fmt::Debug;
 use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, Schema, SchemaRef};
+use builders::column_builder;
 use mail_parser::{HeaderForm, HeaderName, MessageParser};
 use mboxturbo_headers::TrustSet;
-pub(crate) use slots::ColumnBuilder;
-use slots::column_builder;
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
-use crate::fields::{
-    self, Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator,
-};
+use crate::fields::{Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator};
 use crate::mailbox::Mailbox;
-use crate::message::Timestamp;
+use crate::record::{ColumnBuilder, Record};
 use crate::selection::{Plan, Selection};
 use crate::stream::Ordered;
 
@@ -77,40 +73,6 @@ trait Probe: Debug + Send + Sync {
     fn started(&self, runs: &[Range<usize>]);
 }
 
-/// One message as seen by the column builders: where it sits in the mailbox and its parsed form.
-pub(crate) struct Record<'mail> {
-    /// The `Date` header, read from `raw` on first use so two date columns share one read.
-    date: OnceCell<Option<Timestamp>>,
-    /// Parsed message, or `None` when no column needs parsing or the parser rejected or panicked
-    /// on it.
-    mail: Option<&'mail Mail<'mail>>,
-    /// Zero-based index of the message in the mailbox.
-    position: usize,
-    /// The message's stored bytes, separator line included.
-    raw: &'mail [u8],
-    /// Byte range of the message in the mailbox file.
-    span: Range<usize>,
-    /// The trust set of the pipeline, if it has one.
-    trust: Option<&'mail TrustSet>,
-}
-
-impl<'mail> Record<'mail> {
-    /// The message's `Date` header, read from the raw bytes at most once.
-    fn date(&self) -> Option<Timestamp> {
-        *self.date.get_or_init(|| fields::date(self.raw))
-    }
-
-    /// The parsed message, or `None` when no column needs parsing or the parser rejected it.
-    pub(crate) const fn mail(&self) -> Option<&'mail Mail<'mail>> {
-        self.mail
-    }
-
-    /// The trust set of the pipeline, if it has one.
-    pub(crate) const fn trust(&self) -> Option<&'mail TrustSet> {
-        self.trust
-    }
-}
-
 /// Batches over a selection of a mailbox, extracted on all rayon threads and handed over in
 /// selection order as soon as each is ready.
 #[derive(Debug)]
@@ -161,14 +123,8 @@ impl Pipeline {
             .collect();
         for (position, span, raw) in runs.iter().flat_map(|run| mailbox.rows(run.clone())) {
             let parsed = self.parse(raw);
-            let record = Record {
-                date: OnceCell::new(),
-                position,
-                raw,
-                span,
-                mail: parsed.as_ref(),
-                trust: self.trust.as_deref(),
-            };
+            let record =
+                Record::new(position, span, raw, parsed.as_ref()).with_trust(self.trust.as_deref());
             for builder in &mut builders {
                 builder.append(&record);
             }

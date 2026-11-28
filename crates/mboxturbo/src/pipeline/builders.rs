@@ -15,28 +15,14 @@ use mail_parser::AddressList;
 use mboxturbo_headers::AuthMethod;
 use sha2::{Digest as _, Sha256};
 
-use super::Record;
 use crate::columns::Column;
 use crate::fields::{self, Mail};
+use crate::record::{ColumnBuilder, Record};
 use crate::structured::{
     ArcSetsColumn, AuthResultsColumn, DkimSignaturesColumn, MicrosoftAntispamColumn,
     ReceivedHopsColumn, ReceivedSpfColumn, VerdictColumn,
 };
 use crate::width::widen;
-
-/// Typed builder for one selected column; each message appends exactly one entry per builder.
-pub(crate) trait ColumnBuilder: Debug + Send {
-    /// Appends this column's value for `record`; absent or unparsed data becomes null or an empty
-    /// list, never an error.
-    fn append(&mut self, record: &Record<'_>);
-
-    /// Finishes the builder into an Arrow array and resets it for reuse.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when a structured column's nested arrays do not fit its layout.
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError>;
-}
 
 /// Reads a text value of a parsed message: a decoded header or a joined body.
 type MailText = for<'any> fn(&'any Mail<'_>) -> Option<Cow<'any, str>>;
@@ -69,7 +55,7 @@ struct RawBuilder(LargeBinaryBuilder);
 
 impl ColumnBuilder for RawBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        self.0.append_value(record.raw);
+        self.0.append_value(record.raw());
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
@@ -88,7 +74,7 @@ struct AddressesBuilder {
 
 impl ColumnBuilder for AddressesBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        append_addresses(&mut self.builder, self.header, record.mail);
+        append_addresses(&mut self.builder, self.header, record.mail());
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
@@ -109,7 +95,7 @@ struct TextBuilder {
 impl ColumnBuilder for TextBuilder {
     fn append(&mut self, record: &Record<'_>) {
         self.builder
-            .append_option(record.mail.and_then(|mail| (self.read)(mail)));
+            .append_option(record.mail().and_then(|mail| (self.read)(mail)));
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
@@ -158,7 +144,7 @@ struct HeaderValuesBuilder {
 
 impl ColumnBuilder for HeaderValuesBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        append_header_values(&mut self.builder, &self.name, record.mail);
+        append_header_values(&mut self.builder, &self.name, record.mail());
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
@@ -178,7 +164,7 @@ struct FirstHeaderValueBuilder {
 impl ColumnBuilder for FirstHeaderValueBuilder {
     fn append(&mut self, record: &Record<'_>) {
         self.builder
-            .append_option(first_header_value(&self.name, record.mail));
+            .append_option(first_header_value(&self.name, record.mail()));
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
@@ -192,7 +178,7 @@ struct AttachmentNamesBuilder(ListBuilder<StringBuilder>);
 
 impl ColumnBuilder for AttachmentNamesBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        let attachments = record.mail.into_iter().flat_map(fields::attachments);
+        let attachments = record.mail().into_iter().flat_map(fields::attachments);
         self.0
             .values()
             .extend(attachments.map(|attachment| attachment.filename));
@@ -210,7 +196,7 @@ struct AttachmentTypesBuilder(ListBuilder<StringBuilder>);
 
 impl ColumnBuilder for AttachmentTypesBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        let attachments = record.mail.into_iter().flat_map(fields::attachments);
+        let attachments = record.mail().into_iter().flat_map(fields::attachments);
         self.0
             .values()
             .extend(attachments.map(|attachment| attachment.content_type()));
@@ -228,7 +214,7 @@ struct AttachmentSizesBuilder(ListBuilder<UInt64Builder>);
 
 impl ColumnBuilder for AttachmentSizesBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        let attachments = record.mail.into_iter().flat_map(fields::attachments);
+        let attachments = record.mail().into_iter().flat_map(fields::attachments);
         let sizes = attachments.map(|attachment| Some(widen(attachment.data.len())));
         self.0.values().extend(sizes);
         self.0.append(true);
@@ -245,7 +231,7 @@ struct AttachmentSha256Builder(ListBuilder<StringBuilder>);
 
 impl ColumnBuilder for AttachmentSha256Builder {
     fn append(&mut self, record: &Record<'_>) {
-        let attachments = record.mail.into_iter().flat_map(fields::attachments);
+        let attachments = record.mail().into_iter().flat_map(fields::attachments);
         let digests = attachments.map(|attachment| Some(sha256_hex(&attachment.data)));
         self.0.values().extend(digests);
         self.0.append(true);
@@ -318,9 +304,9 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
         })
     };
     match column {
-        Column::Position => number(|record| widen(record.position)),
-        Column::Offset => number(|record| widen(record.span.start)),
-        Column::Size => number(|record| widen(record.span.len())),
+        Column::Position => number(|record| widen(record.position())),
+        Column::Offset => number(|record| widen(record.span().start)),
+        Column::Size => number(|record| widen(record.span().len())),
         Column::Raw => boxed(RawBuilder(LargeBinaryBuilder::new())),
         Column::From => addresses(AddressHeader::From),
         Column::To => addresses(AddressHeader::To),
@@ -442,7 +428,6 @@ fn sha256_hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
-    use std::cell::OnceCell;
     use std::iter;
     use std::sync::Arc;
 
@@ -460,7 +445,7 @@ mod tests {
     use crate::columns::Column;
     use crate::fields;
     use crate::fields::Mail;
-    use crate::pipeline::Record;
+    use crate::record::Record;
 
     const MULTIPART: &[u8] = b"From: a@example.org\r\nTo: b@example.org, c@example.org\r\n\
 Cc: d@example.org\r\nReply-To: e@example.org\r\nReceived: first\r\nReceived: second\r\n\
@@ -620,21 +605,14 @@ Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filen
     /// Builds `column`, appends the one message `raw` (parsed) and finishes it.
     fn built(column: &Column, raw: &[u8]) -> ArrayRef {
         let mail = parse(raw);
-        let record = Record {
-            date: OnceCell::new(),
-            mail: Some(&mail),
-            position: 0,
-            raw,
-            span: 0..raw.len(),
-            trust: None,
-        };
+        let record = Record::new(0, 0..raw.len(), raw, Some(&mail));
         let mut builder = column_builder(column, 1);
         builder.append(&record);
         builder.finish().expect("fixture column finishes")
     }
 
     #[test]
-    fn date_slots_are_built_in_utc() {
+    fn date_columns_are_built_in_utc() {
         let array = built(&Column::Date, MULTIPART);
         assert_eq!(
             array.data_type(),
@@ -692,7 +670,7 @@ Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filen
     }
 
     #[test]
-    fn the_attachment_sizes_column_gets_a_size_list_slot() {
+    fn the_attachment_sizes_column_gets_a_size_list_column() {
         let array = built(&Column::AttachmentSizes, ATTACHED);
         assert_eq!(
             array.data_type(),

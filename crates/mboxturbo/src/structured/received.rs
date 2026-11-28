@@ -18,7 +18,7 @@ use super::{
     struct_item, struct_list_field, with_issues,
 };
 use crate::fields::Mail;
-use crate::pipeline::{ColumnBuilder, Record};
+use crate::record::{ColumnBuilder, Record};
 use crate::verdict::RECEIVED;
 use crate::width::widen;
 

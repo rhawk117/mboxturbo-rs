@@ -39,6 +39,7 @@ mod message;
 mod parquet;
 mod pipeline;
 mod predicates;
+mod record;
 mod scan;
 mod selection;
 mod staging;

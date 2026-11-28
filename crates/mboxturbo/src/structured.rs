@@ -21,7 +21,7 @@ pub(crate) use received::{
 };
 
 use crate::fields::{Mail, strip_line_break};
-use crate::pipeline::{ColumnBuilder, Record};
+use crate::record::{ColumnBuilder, Record};
 use crate::verdict::{decide_results, trusted_entry};
 use crate::width::widen;
 
