@@ -424,12 +424,6 @@ impl Index {
         self.len() == 0
     }
 
-    /// Whether a rebuild has replaced the original bytes, so every span comes from a rescan.
-    #[inline]
-    pub(crate) fn is_rebuilt(&self) -> bool {
-        self.replacement.get().is_some()
-    }
-
     /// Number of messages, as counted by the rebuild once one ran.
     #[must_use]
     pub fn len(&self) -> usize {

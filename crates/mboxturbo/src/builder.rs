@@ -41,8 +41,13 @@ pub enum IndexPolicy {
 /// A saved index is accepted when the mbox's fingerprint (length, modification time and the
 /// first and last 4 KiB) still matches, which a file rewritten in place can survive. With
 /// [`BoundaryCheck::Verified`] every span handed out is checked to start at a message start and
-/// end at one, and a mismatch at either end of a span rebuilds the index. A rewrite that leaves
-/// both ends of every stored span on message starts is not detected.
+/// end at one, and a mismatch at either end of a span rebuilds the index. The check has three
+/// limits:
+///
+/// - A rewrite that leaves both ends of every stored span on message starts is not detected.
+/// - An iterator created before a rebuild keeps the stored message count, so it can yield empty
+///   trailing slices or stop before messages the rescan added.
+/// - A span handed out before a concurrent rebuild is not checked again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BoundaryCheck {

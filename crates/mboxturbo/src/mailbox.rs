@@ -192,6 +192,11 @@ impl Mailbox {
             .unwrap_or((0..0, &[]))
     }
 
+    /// The checked span of the message at `position`, with no boundary known to be checked yet.
+    fn checked_span(&self, position: usize) -> Option<Range<usize>> {
+        self.confirmed(position, self.index.span(position), &NONE_CHECKED)
+    }
+
     /// This mailbox with its stored spans checked, or not, as `check` says.
     pub(crate) const fn checking(mut self, check: BoundaryCheck) -> Self {
         self.check = check;
@@ -208,7 +213,8 @@ impl Mailbox {
     /// `span`, the index's answer for `position`, when it still sits on message boundaries of
     /// the mapped bytes; an end of `checked` counts as one without being read again. Otherwise
     /// the file was rewritten under an index that its fingerprint still accepted, so the index
-    /// is rebuilt and answers again from the rescan.
+    /// is rebuilt (once, however many callers fail) and answers again from the rescan. A span
+    /// that failed the check is never returned.
     #[inline]
     fn confirmed(
         &self,
@@ -217,10 +223,7 @@ impl Mailbox {
         checked: &Range<usize>,
     ) -> Option<Range<usize>> {
         let inside = span?;
-        if self.check == BoundaryCheck::Trusted
-            || self.on_boundaries(&inside, checked)
-            || self.index.is_rebuilt()
-        {
+        if self.check == BoundaryCheck::Trusted || self.on_boundaries(&inside, checked) {
             return Some(inside);
         }
         self.index.force_rebuild();
@@ -338,7 +341,7 @@ impl Mailbox {
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
     pub fn message(&self, position: usize) -> Option<Message> {
-        let span = self.confirmed(position, self.index.span(position), &NONE_CHECKED)?;
+        let span = self.checked_span(position)?;
         Some(Message::new(Arc::clone(&self.contents), span))
     }
 
@@ -441,8 +444,7 @@ impl Mailbox {
     /// Raw bytes of the message at `position`, including its `From ` separator line.
     #[must_use]
     pub fn raw(&self, position: usize) -> Option<&[u8]> {
-        self.contents
-            .get(self.confirmed(position, self.index.span(position), &NONE_CHECKED)?)
+        self.contents.get(self.checked_span(position)?)
     }
 
     /// The span and raw bytes of the message at `position`, which must be below `len()`.
@@ -453,7 +455,7 @@ impl Mailbox {
     /// mailbox holds. Such a position yields an empty span at 0 and an empty slice, so iterators
     /// sized from the claimed count still end without a panic.
     fn row(&self, position: usize) -> (Range<usize>, &[u8]) {
-        self.bounded(self.confirmed(position, self.index.span(position), &NONE_CHECKED))
+        self.bounded(self.checked_span(position))
     }
 
     /// The span and raw bytes of every message in `positions`, clamped to the messages that
@@ -492,8 +494,10 @@ impl Mailbox {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::fs;
     use std::io::Write as _;
+    use std::path::Path;
 
     use tempfile::{NamedTempFile, TempDir};
     use xxhash_rust::xxh3::xxh3_64;
@@ -604,6 +608,72 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             "the phantom position yields an empty message"
         );
         assert_eq!(mailbox.len(), 3, "the rebuilt index reports the true count");
+    }
+
+    /// A mailbox of 120 messages, long enough that the fingerprint samples miss its middle.
+    fn long_mbox() -> String {
+        let mut contents = String::new();
+        for number in 0_u32..120 {
+            let body = "x".repeat(150);
+            writeln!(
+                contents,
+                "From a@x Mon Jan  1 00:00:00 2024\nSubject: {number:04}\n\n{body}"
+            )
+            .expect("writing to a string cannot fail");
+        }
+        contents
+    }
+
+    /// Rewrites `mbox` in place so message 60 no longer starts where it did, keeping its length,
+    /// modification time and first and last 4 KiB, so a saved index of it still loads.
+    fn move_message_sixty(mbox: &Path, original: String) {
+        let modified = fs::metadata(mbox)
+            .and_then(|metadata| metadata.modified())
+            .expect("the modification time is readable");
+        let marker = original
+            .match_indices("From a@x")
+            .nth(60)
+            .map(|(offset, _)| offset)
+            .expect("the fixture holds more than sixty messages");
+        let mut rewritten = original.into_bytes();
+        rewritten[marker..][..4].copy_from_slice(b"Xrom");
+        rewritten[marker.saturating_sub(50)..][..6].copy_from_slice(b"\nFrom ");
+        fs::write(mbox, &rewritten).expect("the mailbox is rewritten in place");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(mbox)
+            .and_then(|file| file.set_modified(modified))
+            .expect("the modification time is restored");
+    }
+
+    /// Review finding MV-1: a span stored before a concurrent rebuild, and so failing the check
+    /// once the rebuild ran, is answered from the rebuilt index instead of being handed out.
+    #[test]
+    fn a_stale_span_checked_after_a_rebuild_comes_back_as_the_rebuilt_span() {
+        let dir = TempDir::new().expect("a temporary directory is created");
+        let mbox = dir.path().join("mbox");
+        let cache = dir.path().join("mbox.idx");
+        let original = long_mbox();
+        fs::write(&mbox, &original).expect("fixture mbox is written");
+        drop(Mailbox::open_cached(&mbox, &cache).expect("the first open builds the cache"));
+        move_message_sixty(&mbox, original);
+        let mailbox = Mailbox::open_cached(&mbox, &cache).expect("the stale index loads");
+        let stale = mailbox
+            .index()
+            .span(60)
+            .expect("the stale index holds position 60");
+        assert!(
+            !mailbox.on_boundaries(&stale, &super::NONE_CHECKED),
+            "the stored span of position 60 fails the check",
+        );
+        mailbox.index().force_rebuild();
+        let rebuilt = mailbox.index().span(60);
+        assert_ne!(rebuilt, Some(stale.clone()), "the rescan moved position 60");
+        assert_eq!(
+            mailbox.confirmed(60, Some(stale), &super::NONE_CHECKED),
+            rebuilt,
+            "the stale span is answered by the rebuilt index after a rebuild",
+        );
     }
 
     #[test]
