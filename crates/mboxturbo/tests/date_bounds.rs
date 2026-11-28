@@ -5,17 +5,26 @@ mod date_bounds {
     use mboxturbo::DateBounds;
 
     #[test]
-    fn open_bounds_admit_every_date_and_report_unbounded() {
+    fn open_bounds_are_unbounded() {
         let bounds = DateBounds::new(None, None);
         assert!(
             bounds.is_unbounded(),
             "no bound on either side is unbounded"
         );
+    }
+
+    #[test]
+    fn the_default_is_the_open_window() {
         assert_eq!(
-            bounds,
+            DateBounds::new(None, None),
             DateBounds::default(),
             "the default is the open window"
         );
+    }
+
+    #[test]
+    fn open_bounds_admit_every_date() {
+        let bounds = DateBounds::new(None, None);
         for date in [i64::MIN, -1, 0, 1, i64::MAX] {
             assert!(bounds.admits(date), "open bounds admit {date}");
         }
