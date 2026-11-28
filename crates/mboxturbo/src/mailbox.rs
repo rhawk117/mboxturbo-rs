@@ -25,18 +25,14 @@ const SEPARATOR: &[u8; 5] = b"From ";
 /// around every message start but the first.
 const SEPARATOR_AFTER_LINE: &[u8; 6] = b"\nFrom ";
 
-/// A span no boundary of a mapping can fall on, for a check with no boundary already checked:
-/// every offset of a mapping is below `isize::MAX`.
-const NONE_CHECKED: Range<usize> = usize::MAX..usize::MAX;
-
 /// An index cursor for a walk over rows, with the span of the row it handed out last.
 ///
 /// Both ends of that span were checked against the mapped bytes, or answered by a rebuild, so
 /// the next row, forwards or backwards, checks only the boundary it does not share with it.
 #[derive(Debug)]
 struct Walk<'index> {
-    /// The span of the last row handed out, or [`NONE_CHECKED`] before the first.
-    checked: Range<usize>,
+    /// The span of the last row handed out, or `None` before the first.
+    checked: Option<Range<usize>>,
     /// The cursor answering each row's span from this mailbox's index.
     cursor: Cursor<'index>,
 }
@@ -45,7 +41,7 @@ impl<'index> Walk<'index> {
     /// A walk with no row handed out yet.
     const fn new(cursor: Cursor<'index>) -> Self {
         Self {
-            checked: NONE_CHECKED,
+            checked: None,
             cursor,
         }
     }
@@ -174,15 +170,11 @@ impl Mapped {
 
 impl Mailbox {
     /// `span` as a span whose ends were checked: itself when it lies inside the mapping, which
-    /// [`Mailbox::on_boundaries`] reads, else [`NONE_CHECKED`], since a span past the end
-    /// passes that check unread.
+    /// [`Mailbox::on_boundaries`] reads, else `None`, since a span past the end passes that
+    /// check unread.
     #[inline]
-    fn as_checked(&self, span: &Range<usize>) -> Range<usize> {
-        if span.end <= self.contents.len() {
-            span.clone()
-        } else {
-            NONE_CHECKED
-        }
+    fn as_checked(&self, span: &Range<usize>) -> Option<Range<usize>> {
+        (span.end <= self.contents.len()).then(|| span.clone())
     }
 
     /// The bytes of `span`, or an empty span and slice when the index has no span inside the
@@ -194,7 +186,7 @@ impl Mailbox {
 
     /// The checked span of the message at `position`, with no boundary known to be checked yet.
     fn checked_span(&self, position: usize) -> Option<Range<usize>> {
-        self.confirmed(position, self.index.span(position), &NONE_CHECKED)
+        self.confirmed(position, self.index.span(position), None)
     }
 
     /// This mailbox with its stored spans checked, or not, as `check` says.
@@ -220,7 +212,7 @@ impl Mailbox {
         &self,
         position: usize,
         span: Option<Range<usize>>,
-        checked: &Range<usize>,
+        checked: Option<&Range<usize>>,
     ) -> Option<Range<usize>> {
         let inside = span?;
         if self.check == BoundaryCheck::Trusted || self.on_boundaries(&inside, checked) {
@@ -350,12 +342,14 @@ impl Mailbox {
     /// taken as a boundary without reading it. A span outside the mapping passes, because
     /// [`Mailbox::bounded`] already turns it into an empty message.
     #[inline]
-    fn on_boundaries(&self, span: &Range<usize>, checked: &Range<usize>) -> bool {
+    fn on_boundaries(&self, span: &Range<usize>, checked: Option<&Range<usize>>) -> bool {
         let length = self.contents.len();
         if span.end > length {
             return true;
         }
-        let known = |offset: usize| offset == checked.start || offset == checked.end;
+        let known = |offset: usize| {
+            checked.is_some_and(|boundary| offset == boundary.start || offset == boundary.end)
+        };
         (known(span.start) || self.is_start(span.start))
             && (span.end == length || known(span.end) || self.is_start(span.end))
     }
@@ -484,10 +478,8 @@ impl Mailbox {
     /// mailbox's index, checking only the boundary the row does not share with `walk`'s last.
     #[inline]
     fn walk_row(&self, walk: &mut Walk<'_>, position: usize) -> (Range<usize>, &[u8]) {
-        let span = self.confirmed(position, walk.cursor.span(position), &walk.checked);
-        walk.checked = span
-            .as_ref()
-            .map_or(NONE_CHECKED, |inside| self.as_checked(inside));
+        let span = self.confirmed(position, walk.cursor.span(position), walk.checked.as_ref());
+        walk.checked = span.as_ref().and_then(|inside| self.as_checked(inside));
         self.bounded(span)
     }
 }
@@ -663,14 +655,14 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             .span(60)
             .expect("the stale index holds position 60");
         assert!(
-            !mailbox.on_boundaries(&stale, &super::NONE_CHECKED),
+            !mailbox.on_boundaries(&stale, None),
             "the stored span of position 60 fails the check",
         );
         mailbox.index().force_rebuild();
         let rebuilt = mailbox.index().span(60);
         assert_ne!(rebuilt, Some(stale.clone()), "the rescan moved position 60");
         assert_eq!(
-            mailbox.confirmed(60, Some(stale), &super::NONE_CHECKED),
+            mailbox.confirmed(60, Some(stale), None),
             rebuilt,
             "the stale span is answered by the rebuilt index after a rebuild",
         );
