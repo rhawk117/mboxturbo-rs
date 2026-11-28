@@ -36,6 +36,34 @@ enum Target {
     Verbatim,
 }
 
+/// Whether `--raw` was given.
+#[derive(Clone, Copy, Debug)]
+enum Raw {
+    /// The exact bytes were asked for.
+    Asked,
+    /// No `--raw` flag.
+    Unasked,
+}
+
+/// What standard output is connected to.
+#[derive(Clone, Copy, Debug)]
+enum Stdout {
+    /// A pipe, a file, or anything else that is not a terminal.
+    Redirected,
+    /// A terminal.
+    Terminal,
+}
+
+/// Escaped output only for a terminal the user has not asked to see raw bytes on.
+const fn target(raw: Raw, stdout: Stdout) -> Target {
+    match (raw, stdout) {
+        (Raw::Unasked, Stdout::Terminal) => Target::Terminal,
+        (Raw::Asked | Raw::Unasked, Stdout::Redirected) | (Raw::Asked, Stdout::Terminal) => {
+            Target::Verbatim
+        },
+    }
+}
+
 /// The bytes to write for `raw` on `target`.
 ///
 /// A [`Target::Verbatim`] target gets `raw` borrowed unchanged. A [`Target::Terminal`] target gets
@@ -111,11 +139,13 @@ pub(crate) fn run(args: &ShowArgs, report: Report, feedback: Feedback) -> Result
         )));
     };
     let mut stdout = io::stdout().lock();
-    let target = if args.raw || !stdout.is_terminal() {
-        Target::Verbatim
+    let raw_flag = if args.raw { Raw::Asked } else { Raw::Unasked };
+    let stdout_kind = if stdout.is_terminal() {
+        Stdout::Terminal
     } else {
-        Target::Terminal
+        Stdout::Redirected
     };
+    let target = target(raw_flag, stdout_kind);
     stdout
         .write_all(&render(raw, target))
         .map_err(failure::stdout_failure)?;
@@ -124,7 +154,23 @@ pub(crate) fn run(args: &ShowArgs, report: Report, feedback: Feedback) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, render};
+    use super::{Raw, Stdout, Target, render, target};
+
+    #[test]
+    fn only_a_terminal_without_raw_gets_escaped_output() {
+        for (raw, stdout, expected) in [
+            (Raw::Unasked, Stdout::Terminal, Target::Terminal),
+            (Raw::Unasked, Stdout::Redirected, Target::Verbatim),
+            (Raw::Asked, Stdout::Terminal, Target::Verbatim),
+            (Raw::Asked, Stdout::Redirected, Target::Verbatim),
+        ] {
+            assert_eq!(
+                target(raw, stdout),
+                expected,
+                "raw {raw:?}, stdout {stdout:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_terminal_gets_no_escape_or_other_control_byte_from_an_osc_52_message() {

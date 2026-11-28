@@ -426,6 +426,11 @@ fn columns(format: Format, requested: Option<&[String]>) -> Result<Vec<Column>, 
     Column::parse_all(names).map_err(|error| Failure::Usage(error.to_string()))
 }
 
+/// Whether the format's sink can write to standard output.
+fn streams(format: Format) -> bool {
+    format.exporter(0).accepts(DestinationKind::Stream)
+}
+
 /// Where the output goes: standard output for `-`, otherwise a directory for eml and a file for
 /// the rest.
 fn destination(format: Format, output: &Path) -> Result<Destination, Failure> {
@@ -437,7 +442,7 @@ fn destination(format: Format, output: &Path) -> Result<Destination, Failure> {
             },
         });
     }
-    if format.exporter(0).accepts(DestinationKind::Stream) {
+    if streams(format) {
         return Ok(Destination::Stream(Box::new(io::stdout())));
     }
     Err(Failure::Usage(format!(
