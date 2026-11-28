@@ -3,12 +3,11 @@
 
 use std::borrow::Cow;
 use std::fmt::Debug;
-use std::sync::Arc;
 
 use arrow_array::ArrayRef;
 use arrow_array::builder::{
-    Int32Builder, LargeBinaryBuilder, ListBuilder, StringBuilder, TimestampMicrosecondBuilder,
-    UInt64Builder,
+    ArrayBuilder, Int32Builder, LargeBinaryBuilder, ListBuilder, StringBuilder,
+    TimestampMicrosecondBuilder, UInt64Builder,
 };
 use arrow_schema::ArrowError;
 use mail_parser::AddressList;
@@ -17,6 +16,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::columns::Column;
 use crate::fields::{self, Mail};
+use crate::message::Attachment;
 use crate::record::{ColumnBuilder, Record};
 use crate::structured::{
     ArcSetsColumn, AuthResultsColumn, DkimSignaturesColumn, MicrosoftAntispamColumn,
@@ -45,7 +45,7 @@ impl ColumnBuilder for NumberBuilder {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.builder.finish()))
+        finished(&mut self.builder)
     }
 }
 
@@ -59,7 +59,7 @@ impl ColumnBuilder for RawBuilder {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.0.finish()))
+        finished(&mut self.0)
     }
 }
 
@@ -78,7 +78,7 @@ impl ColumnBuilder for AddressesBuilder {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.builder.finish()))
+        finished(&mut self.builder)
     }
 }
 
@@ -99,7 +99,7 @@ impl ColumnBuilder for TextBuilder {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.builder.finish()))
+        finished(&mut self.builder)
     }
 }
 
@@ -114,7 +114,7 @@ impl ColumnBuilder for DateBuilder {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.0.finish()))
+        finished(&mut self.0)
     }
 }
 
@@ -129,7 +129,7 @@ impl ColumnBuilder for DateOffsetBuilder {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.0.finish()))
+        finished(&mut self.0)
     }
 }
 
@@ -148,7 +148,7 @@ impl ColumnBuilder for HeaderValuesBuilder {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.builder.finish()))
+        finished(&mut self.builder)
     }
 }
 
@@ -168,77 +168,34 @@ impl ColumnBuilder for FirstHeaderValueBuilder {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.builder.finish()))
+        finished(&mut self.builder)
     }
 }
 
-/// Attachment file names; a nameless attachment is null.
+/// Appends one attachment's value to the list's value builder.
+type AttachmentReader<B> = fn(&mut B, &Attachment<'_>);
+
+/// One list per message holding one value per attachment; `read` decides which value, so one type
+/// serves every attachment column.
 #[derive(Debug)]
-struct AttachmentNamesBuilder(ListBuilder<StringBuilder>);
-
-impl ColumnBuilder for AttachmentNamesBuilder {
-    fn append(&mut self, record: &Record<'_>) {
-        let attachments = record.mail().into_iter().flat_map(fields::attachments);
-        self.0
-            .values()
-            .extend(attachments.map(|attachment| attachment.filename));
-        self.0.append(true);
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.0.finish()))
-    }
+struct AttachmentsBuilder<B: ArrayBuilder> {
+    /// The Arrow builder.
+    builder: ListBuilder<B>,
+    /// Appends the value of one attachment.
+    read: AttachmentReader<B>,
 }
 
-/// Attachment content types.
-#[derive(Debug)]
-struct AttachmentTypesBuilder(ListBuilder<StringBuilder>);
-
-impl ColumnBuilder for AttachmentTypesBuilder {
+impl<B: ArrayBuilder + Debug> ColumnBuilder for AttachmentsBuilder<B> {
     fn append(&mut self, record: &Record<'_>) {
         let attachments = record.mail().into_iter().flat_map(fields::attachments);
-        self.0
-            .values()
-            .extend(attachments.map(|attachment| attachment.content_type()));
-        self.0.append(true);
+        for attachment in attachments {
+            (self.read)(self.builder.values(), &attachment);
+        }
+        self.builder.append(true);
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.0.finish()))
-    }
-}
-
-/// Decoded attachment sizes in bytes.
-#[derive(Debug)]
-struct AttachmentSizesBuilder(ListBuilder<UInt64Builder>);
-
-impl ColumnBuilder for AttachmentSizesBuilder {
-    fn append(&mut self, record: &Record<'_>) {
-        let attachments = record.mail().into_iter().flat_map(fields::attachments);
-        let sizes = attachments.map(|attachment| Some(widen(attachment.data.len())));
-        self.0.values().extend(sizes);
-        self.0.append(true);
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.0.finish()))
-    }
-}
-
-/// Lowercase hex SHA-256 of each decoded attachment.
-#[derive(Debug)]
-struct AttachmentSha256Builder(ListBuilder<StringBuilder>);
-
-impl ColumnBuilder for AttachmentSha256Builder {
-    fn append(&mut self, record: &Record<'_>) {
-        let attachments = record.mail().into_iter().flat_map(fields::attachments);
-        let digests = attachments.map(|attachment| Some(sha256_hex(&attachment.data)));
-        self.0.values().extend(digests);
-        self.0.append(true);
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.0.finish()))
+        finished(&mut self.builder)
     }
 }
 
@@ -267,9 +224,26 @@ impl AddressHeader {
     }
 }
 
+/// Finishes `builder` into an Arrow array and resets it for reuse.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "returns `ColumnBuilder::finish`'s own type so each builder returns it unchanged"
+)]
+fn finished(builder: &mut impl ArrayBuilder) -> Result<ArrayRef, ArrowError> {
+    Ok(builder.finish())
+}
+
 /// Erases the builder type so every arm of [`column_builder`] returns the same boxed type.
 fn boxed(builder: impl ColumnBuilder + 'static) -> Box<dyn ColumnBuilder> {
     Box::new(builder)
+}
+
+/// An attachment column over `builder`, appending each attachment's value with `read`.
+fn attachments<B>(builder: ListBuilder<B>, read: AttachmentReader<B>) -> Box<dyn ColumnBuilder>
+where
+    B: ArrayBuilder + Debug,
+{
+    boxed(AttachmentsBuilder { builder, read })
 }
 
 /// The builder of `column`, preallocating `rows` entries where the builder supports it. The only
@@ -326,12 +300,19 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
         }),
         Column::Text => text(|mail| Some(Cow::Owned(text_body(mail)))),
         Column::Html => text(|mail| Some(Cow::Owned(html_body(mail)))),
-        Column::AttachmentNames => boxed(AttachmentNamesBuilder(text_list())),
-        Column::AttachmentTypes => boxed(AttachmentTypesBuilder(text_list())),
-        Column::AttachmentSizes => boxed(AttachmentSizesBuilder(ListBuilder::new(
-            UInt64Builder::new(),
-        ))),
-        Column::AttachmentSha256 => boxed(AttachmentSha256Builder(text_list())),
+        Column::AttachmentNames => attachments(text_list(), |values, attachment| {
+            values.append_option(attachment.filename);
+        }),
+        Column::AttachmentTypes => attachments(text_list(), |values, attachment| {
+            values.append_option(attachment.content_type());
+        }),
+        Column::AttachmentSizes => attachments(
+            ListBuilder::new(UInt64Builder::new()),
+            |values, attachment| values.append_value(widen(attachment.data.len())),
+        ),
+        Column::AttachmentSha256 => attachments(text_list(), |values, attachment| {
+            values.append_value(sha256_hex(&attachment.data));
+        }),
         Column::Header(name) => header_values(name),
         Column::AuthResults => boxed(AuthResultsColumn::new()),
         Column::ArcSets => boxed(ArcSetsColumn::new()),

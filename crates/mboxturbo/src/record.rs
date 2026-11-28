@@ -43,6 +43,16 @@ pub(crate) struct Record<'mail> {
 }
 
 impl<'mail> Record<'mail> {
+    /// The message's `Date` header, read from the raw bytes at most once.
+    pub(crate) fn date(&self) -> Option<Timestamp> {
+        *self.date.get_or_init(|| fields::date(self.raw))
+    }
+
+    /// The parsed message, or `None` when no column needs parsing or the parser rejected it.
+    pub(crate) const fn mail(&self) -> Option<&'mail Mail<'mail>> {
+        self.mail
+    }
+
     /// A record of the message at `position` stored as `raw` over `span`, with no trust set.
     pub(crate) const fn new(
         position: usize,
@@ -58,22 +68,6 @@ impl<'mail> Record<'mail> {
             span,
             trust: None,
         }
-    }
-
-    /// This record with the pipeline's trust set, if it has one.
-    pub(crate) const fn with_trust(mut self, trust: Option<&'mail TrustSet>) -> Self {
-        self.trust = trust;
-        self
-    }
-
-    /// The message's `Date` header, read from the raw bytes at most once.
-    pub(crate) fn date(&self) -> Option<Timestamp> {
-        *self.date.get_or_init(|| fields::date(self.raw))
-    }
-
-    /// The parsed message, or `None` when no column needs parsing or the parser rejected it.
-    pub(crate) const fn mail(&self) -> Option<&'mail Mail<'mail>> {
-        self.mail
     }
 
     /// Zero-based index of the message in the mailbox.
@@ -94,5 +88,11 @@ impl<'mail> Record<'mail> {
     /// The trust set of the pipeline, if it has one.
     pub(crate) const fn trust(&self) -> Option<&'mail TrustSet> {
         self.trust
+    }
+
+    /// This record with the pipeline's trust set, if it has one.
+    pub(crate) const fn with_trust(mut self, trust: Option<&'mail TrustSet>) -> Self {
+        self.trust = trust;
+        self
     }
 }
