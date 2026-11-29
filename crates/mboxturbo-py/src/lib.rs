@@ -18,6 +18,9 @@ use pyo3::prelude::*;
 /// Offset-indexed random access, parallel indexing and Rust-parsed messages for mbox files.
 #[pymodule]
 mod _core {
+    use pyo3::prelude::*;
+    use pyo3::types::PySequence;
+
     #[pymodule_export]
     use super::errors::{Cancelled, CorruptIndexError, MboxTurboError, StaleIndexError};
     #[pymodule_export]
@@ -32,4 +35,12 @@ mod _core {
     use super::predicates::{
         HeaderBuilder, Predicate, TrustedRelays, VerdictBuilder, header, verdict,
     };
+
+    /// Registers ``Mailbox`` as a virtual subclass of ``collections.abc.Sequence``, so
+    /// ``isinstance(mailbox, Sequence)`` holds as soon as ``mboxturbo._core`` is imported.
+    /// Raises whatever importing ``collections.abc`` or calling ``register`` raises.
+    #[pymodule_init]
+    fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        PySequence::register::<Mailbox>(module.py())
+    }
 }

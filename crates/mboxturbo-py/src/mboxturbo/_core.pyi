@@ -6,13 +6,9 @@ from pathlib import Path
 from types import CapsuleType
 from typing import ClassVar, Literal, Self, final, overload
 
-from mboxturbo import (
-    AuthMethod,
-    ByteSink,
-    ColumnSelectionOptions,
-    MailboxExporter,
-    ParquetOptions,
-)
+from mboxturbo._auth import AuthMethod
+from mboxturbo._interfaces import ByteSink, MailboxExporter
+from mboxturbo._type_shed import ColumnSelectionOptions, ParquetOptions
 
 type StrPath = str | PathLike[str]
 type AuthMethodName = Literal['dmarc', 'spf', 'dkim', 'compauth']
