@@ -29,7 +29,7 @@ GUIDE_COLUMNS = (
 
 
 def opt_in_names() -> set[str]:
-    return set(mboxturbo.column_names(opt_in=True))
+    return set(mboxturbo.column_names(group='opt_in'))
 
 
 class TestGuide:
@@ -38,6 +38,7 @@ class TestGuide:
         assert blocks
         namespace: dict[str, object] = {'__name__': 'soc_guide'}
         for block in blocks:
+            # Runs only the fenced Python blocks of the repo's own docs/soc-guide.md.
             exec(compile(block, str(GUIDE), 'exec'), namespace)  # noqa: S102
 
     @pytest.mark.parametrize('column', GUIDE_COLUMNS)
@@ -78,11 +79,20 @@ class TestDocstrings:
             'Predicate',
             'HeaderBuilder',
             'VerdictBuilder',
-            'Trust',
+            'TrustedRelays',
+            'AuthMethod',
+            'ColumnSelectionOptions',
             'CancelToken',
             'Cancelled',
-            'Selection',
-            'Exporter',
+            'MailboxColumnSelection',
+            'DatetimeRange',
+            'HeaderFilters',
+            'Positions',
+            'MailboxExporterOptions',
+            'ParquetExporter',
+            'MailboxExporter',
+            'build_index',
+            'disable_memory_leak_warnings',
             'header',
             'verdict',
         ],
@@ -98,11 +108,26 @@ class TestDocstrings:
                 'HeaderBuilder',
                 ['exists', 'equals', 'contains', 'startswith', 'matches'],
             ),
-            ('VerdictBuilder', ['equals']),
+            ('VerdictBuilder', ['equals', 'all_equal']),
             ('CancelToken', ['cancel', 'is_cancelled']),
-            ('Selection', ['export', 'to_parquet', 'columns', 'excluded_undated']),
-            ('Exporter', ['begin', 'write_batch', 'finish']),
-            ('Mailbox', ['select']),
+            (
+                'MailboxColumnSelection',
+                [
+                    'use_exporter',
+                    'filter_messages',
+                    'columns',
+                    'excluded_undated',
+                    'options',
+                    'batch_size',
+                    'trusted_relays',
+                ],
+            ),
+            ('MailboxExporter', ['begin', 'write_batch', 'finish']),
+            ('Mailbox', ['select', 'index', 'count', '__reversed__', '__contains__']),
+            (
+                'MailboxExporterOptions',
+                ['path', 'overwrite', 'progress', 'cancel', 'extra'],
+            ),
         ],
     )
     def test_public_methods_have_a_docstring(self, name: str, methods: list[str]) -> None:

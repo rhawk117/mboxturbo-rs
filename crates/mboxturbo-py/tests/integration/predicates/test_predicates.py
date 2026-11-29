@@ -1,12 +1,22 @@
-"""Predicate builders and Trust: JSON forms, operators, eager validation, round trips."""
+"""Predicate builders and TrustedRelays: JSON forms, operators, eager validation and
+round trips."""
 
 import json
+import operator
+from collections.abc import Callable
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mboxturbo import MboxTurboError, Predicate, Trust, header, verdict
+from mboxturbo import (
+    AuthMethod,
+    MboxTurboError,
+    Predicate,
+    TrustedRelays,
+    header,
+    verdict,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -57,7 +67,7 @@ def test_builder_json_matches_documented_form(
 
 @pytest.mark.parametrize('method', ['dmarc', 'spf', 'dkim', 'compauth'])
 def test_verdict_accepts_each_method(method: str) -> None:
-    built = verdict(method).equals('fail')
+    built = verdict(method).equals('fail')  # ty: ignore[invalid-argument-type]
     assert json.loads(built.to_json()) == {
         'op': 'verdict',
         'method': method,
@@ -87,7 +97,47 @@ def test_bytes_that_are_not_utf8_raise_value_error() -> None:
 
 def test_verdict_rejects_unknown_method() -> None:
     with pytest.raises(ValueError, match='dmarc, spf, dkim, compauth'):
-        verdict('arc')
+        verdict('arc')  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize('member', list(AuthMethod))
+def test_each_flag_member_reads_the_method_of_its_name(member: AuthMethod) -> None:
+    by_flag = verdict(member).equals('pass')
+    assert by_flag == verdict(member.name.lower()).equals('pass')  # ty: ignore[invalid-argument-type]
+
+
+def test_several_flags_require_every_method_with_all_equal() -> None:
+    both = verdict(AuthMethod.DMARC | AuthMethod.SPF).all_equal('pass')
+    assert both == verdict('dmarc').equals('pass') & verdict('spf').equals('pass')
+
+
+def test_all_flag_names_every_method() -> None:
+    every = json.loads(verdict(AuthMethod.ALL).all_equal('pass').to_json())
+    assert [arg['method'] for arg in every['args']] == [
+        'dmarc',
+        'spf',
+        'dkim',
+        'compauth',
+    ]
+
+
+def test_equals_on_several_methods_points_at_all_equal() -> None:
+    with pytest.raises(ValueError, match=r'2 methods \(dmarc, spf\).*all_equal'):
+        verdict(AuthMethod.DMARC | AuthMethod.SPF).equals('pass')
+
+
+def test_all_equal_on_one_method_is_equals() -> None:
+    assert verdict(AuthMethod.DKIM).all_equal('fail') == verdict('dkim').equals('fail')
+
+
+def test_an_empty_flag_is_refused() -> None:
+    with pytest.raises(ValueError, match='at least one AuthMethod'):
+        verdict(AuthMethod(0))
+
+
+def test_verdict_rejects_other_types() -> None:
+    with pytest.raises(TypeError, match='AuthMethod or a method name'):
+        verdict(3.5)  # ty: ignore[invalid-argument-type]
 
 
 def test_header_rejects_empty_name() -> None:
@@ -101,11 +151,13 @@ def test_matches_rejects_bad_pattern_with_base_error() -> None:
     assert type(raised.value) is MboxTurboError
 
 
-@pytest.mark.parametrize('operator', ['&', '|'])
-def test_combining_with_a_non_predicate_raises_type_error(operator: str) -> None:
+@pytest.mark.parametrize('combine', [operator.and_, operator.or_])
+def test_combining_with_a_non_predicate_raises_type_error(
+    combine: Callable[[object, object], object],
+) -> None:
     predicate = header('x').exists()
     with pytest.raises(TypeError):
-        eval(f'predicate {operator} 1', {'predicate': predicate})  # noqa: S307
+        combine(predicate, 1)
 
 
 @pytest.mark.parametrize(
@@ -167,15 +219,15 @@ def test_built_trees_round_trip_through_json(predicate: Predicate) -> None:
 
 def test_trust_builds_with_every_option() -> None:
     assert isinstance(
-        Trust(
+        TrustedRelays(
             hosts=['mx.example.org'],
             ip_ranges=('192.0.2.0/24', '2001:db8::/32', '198.51.100.7'),
             authserv_ids=['mx.example.org'],
             trust_idless_inside=True,
         ),
-        Trust,
+        TrustedRelays,
     )
-    assert isinstance(Trust(), Trust)
+    assert isinstance(TrustedRelays(), TrustedRelays)
 
 
 @pytest.mark.parametrize(
@@ -184,12 +236,12 @@ def test_trust_builds_with_every_option() -> None:
 )
 def test_trust_rejects_malformed_range(bad: str, offset: int) -> None:
     with pytest.raises(ValueError, match=f'{bad}.*byte {offset}'):
-        Trust(ip_ranges=['192.0.2.1', bad])
+        TrustedRelays(ip_ranges=['192.0.2.1', bad])
 
 
 def test_trust_is_frozen_and_keyword_only() -> None:
-    trust = Trust()
+    trust = TrustedRelays()
     with pytest.raises(AttributeError):
         trust.hosts = ()  # ty: ignore[unresolved-attribute]
     with pytest.raises(TypeError):
-        Trust(['mx.example.org'])  # ty: ignore[too-many-positional-arguments]
+        TrustedRelays(['mx.example.org'])  # ty: ignore[too-many-positional-arguments]

@@ -1,5 +1,10 @@
 //! `Message`, `Address` and `Attachment`: Python views over a lazily parsed core message.
 #![expect(
+    clippy::multiple_inherent_impl,
+    reason = "#[pymethods] must sit alone in its impl block, and the crate-internal accessor \
+              cannot join it"
+)]
+#![expect(
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
               the raw argument arrays as parameters; the lint fires at the macro call site, so an \
@@ -84,8 +89,28 @@ impl Attachment {
     }
 }
 
+impl Message {
+    /// The message's bytes, borrowed from the mapping.
+    pub(crate) fn raw_bytes(&self) -> &[u8] {
+        self.inner.raw()
+    }
+}
+
 #[pymethods]
 impl Message {
+    /// Whether ``other`` is a message with the same raw bytes; ``NotImplemented`` for any
+    /// other type.
+    fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
+        self.inner.raw() == other.get().inner.raw()
+    }
+
+    /// A hash of the raw bytes, so equal messages hash alike.
+    fn __hash__(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.inner.raw().hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// ``Message(subject=..., size=N)`` with ``size`` the raw length in bytes.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         Ok(format!(

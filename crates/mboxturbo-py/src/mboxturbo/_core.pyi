@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from email.message import EmailMessage
 from os import PathLike
@@ -6,10 +6,17 @@ from pathlib import Path
 from types import CapsuleType
 from typing import ClassVar, Literal, Self, final, overload
 
-from mboxturbo import ByteSink, Exporter
+from mboxturbo import (
+    AuthMethod,
+    ByteSink,
+    ColumnSelectionOptions,
+    MailboxExporter,
+    ParquetOptions,
+)
 
 type StrPath = str | PathLike[str]
-type Compression = Literal['zstd', 'snappy', 'none']
+type AuthMethodName = Literal['dmarc', 'spf', 'dkim', 'compauth']
+type MessageFilter = DatetimeRange | HeaderFilters | Positions
 
 class MboxTurboError(Exception): ...
 class CorruptIndexError(MboxTurboError): ...
@@ -18,57 +25,150 @@ class Cancelled(MboxTurboError): ...  # noqa: N818
 
 @final
 class CancelToken:
-    def __init__(self) -> None: ...
-    def cancel(self) -> None: ...
+    """Stops running exports from another thread.
+
+    Share one token between several exports to stop them together.
+    """
+
+    def __init__(self) -> None:
+        """Create a token that has not been cancelled."""
+
+    def cancel(self) -> None:
+        """Stop every export given this token after its current batch.
+
+        The stopped export raises ``Cancelled`` and leaves no target behind.
+        """
+
     @property
-    def is_cancelled(self) -> bool: ...
+    def is_cancelled(self) -> bool:
+        """Whether ``cancel`` has been called."""
 
 @final
 class Address:
+    """One mailbox of an address header such as ``From`` or ``To``."""
+
     @property
-    def name(self) -> str | None: ...
+    def name(self) -> str | None:
+        """The display name, when the header gives one."""
+
     @property
-    def email(self) -> str | None: ...
+    def email(self) -> str | None:
+        """The ``local@domain`` part, when the header has one."""
+
     def __eq__(self, other: object) -> bool: ...
     def __hash__(self) -> int: ...
 
 @final
 class Attachment:
+    """One decoded attachment of a message."""
+
     @property
-    def filename(self) -> str | None: ...
+    def filename(self) -> str | None:
+        """The file name the part declares, if any."""
+
     @property
-    def content_type(self) -> str | None: ...
+    def content_type(self) -> str | None:
+        """The media type the part declares, if any."""
+
     @property
-    def data(self) -> bytes: ...
+    def data(self) -> bytes:
+        """The decoded bytes."""
 
 @final
 class Message:
+    """One message from a mailbox, parsed in Rust on first access.
+
+    Two messages are equal, and hash alike, when their raw bytes are equal.
+    """
+
     @property
-    def raw(self) -> bytes: ...
+    def raw(self) -> bytes:
+        """The message exactly as stored, without the ``From `` separator line."""
+
     @property
-    def subject(self) -> str | None: ...
+    def subject(self) -> str | None:
+        """The decoded ``Subject`` header."""
+
     @property
-    def from_(self) -> list[Address]: ...
+    def from_(self) -> list[Address]:
+        """The addresses of the ``From`` header."""
+
     @property
-    def to(self) -> list[Address]: ...
+    def to(self) -> list[Address]:
+        """The addresses of the ``To`` header."""
+
     @property
-    def cc(self) -> list[Address]: ...
+    def cc(self) -> list[Address]:
+        """The addresses of the ``Cc`` header."""
+
     @property
-    def date(self) -> datetime | None: ...
+    def date(self) -> datetime | None:
+        """The ``Date`` header as an aware datetime; ``None`` if absent or bad."""
+
     @property
-    def message_id(self) -> str | None: ...
+    def message_id(self) -> str | None:
+        """The ``Message-ID`` header without its angle brackets."""
+
     @property
-    def text(self) -> list[str]: ...
+    def text(self) -> list[str]:
+        """Every ``text/plain`` body part, decoded."""
+
     @property
-    def html(self) -> list[str]: ...
+    def html(self) -> list[str]:
+        """Every ``text/html`` body part, decoded."""
+
     @property
-    def attachments(self) -> list[Attachment]: ...
-    def get(self, name: str) -> str | None: ...
-    def get_all(self, name: str) -> list[str]: ...
-    def to_email_message(self) -> EmailMessage: ...
+    def attachments(self) -> list[Attachment]:
+        """Every attachment, decoded."""
+
+    def get(self, name: str) -> str | None:
+        """Return the first value of header ``name``.
+
+        Parameters
+        ----------
+        name : str
+            The header name, matched case-insensitively.
+
+        Returns
+        -------
+        str or None
+            The decoded value, or ``None`` when the header is absent.
+        """
+
+    def get_all(self, name: str) -> list[str]:
+        """Return every value of header ``name``, in order.
+
+        Parameters
+        ----------
+        name : str
+            The header name, matched case-insensitively.
+
+        Returns
+        -------
+        list of str
+            The decoded values; empty when the header is absent.
+        """
+
+    def to_email_message(self) -> EmailMessage:
+        """Parse the raw bytes with the standard library.
+
+        Returns
+        -------
+        email.message.EmailMessage
+            The message parsed with ``email.policy.default``.
+        """
+
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
 
 @final
 class Predicate:
+    """A condition on headers or authentication verdicts.
+
+    Build one with ``header(...)`` or ``verdict(...)`` and combine predicates with
+    ``&``, ``|`` and ``~``. An invalid predicate fails when it is built.
+    """
+
     # Predicates are unhashable: they compare by their JSON form.
     __hash__: ClassVar[None]  # type: ignore[assignment]
     def __and__(self, other: Predicate) -> Predicate: ...
@@ -77,27 +177,203 @@ class Predicate:
     def __eq__(self, other: object) -> bool: ...
     def __ne__(self, other: object) -> bool: ...
     @staticmethod
-    def from_json(json: str) -> Predicate: ...
-    def to_json(self) -> str: ...
+    def from_json(json: str) -> Predicate:
+        """Parse and validate the JSON form of a predicate.
+
+        Parameters
+        ----------
+        json : str
+            The form ``to_json`` writes.
+
+        Returns
+        -------
+        Predicate
+            The validated predicate.
+
+        Raises
+        ------
+        MboxTurboError
+            When the JSON is malformed, an ``and``/``or`` is empty, or a pattern does not
+            compile.
+        """
+
+    def to_json(self) -> str:
+        """Return the compact JSON form, which ``from_json`` reads back."""
 
 @final
 class HeaderBuilder:
-    def exists(self) -> Predicate: ...
-    def equals(self, value: str | bytes) -> Predicate: ...
-    def contains(self, value: str | bytes) -> Predicate: ...
-    def startswith(self, value: str | bytes) -> Predicate: ...
-    def matches(self, pattern: str | bytes) -> Predicate: ...
+    """Builds predicates on one header; made by ``header(name)``."""
+
+    def exists(self) -> Predicate:
+        """Return a predicate that holds when the header is present."""
+
+    def equals(self, value: str | bytes) -> Predicate:
+        """Return a predicate that holds when a value equals ``value`` exactly."""
+
+    def contains(self, value: str | bytes) -> Predicate:
+        """Return a predicate that holds when a value contains ``value``."""
+
+    def startswith(self, value: str | bytes) -> Predicate:
+        """Return a predicate that holds when a value starts with ``value``."""
+
+    def matches(self, pattern: str | bytes) -> Predicate:
+        """Return a predicate that holds when a value matches the regex ``pattern``.
+
+        Raises
+        ------
+        MboxTurboError
+            When the pattern does not compile or exceeds the size limit.
+        """
 
 @final
 class VerdictBuilder:
-    def equals(self, result: str | bytes) -> Predicate: ...
+    """Builds predicates on the authentication verdicts ``verdict(method)`` chose.
 
-def header(name: str) -> HeaderBuilder: ...
-def verdict(method: str) -> VerdictBuilder: ...
-def column_names(opt_in: bool | None = None) -> list[str]: ...
+    Use ``equals`` for one method and ``all_equal`` for several::
+
+        verdict(AuthMethod.DMARC).equals('pass')
+        verdict(AuthMethod.DMARC | AuthMethod.SPF).all_equal('pass')
+
+    For "any of them", combine single-method predicates with ``|``.
+    """
+
+    def equals(self, result: str | bytes) -> Predicate:
+        """Return a predicate that holds when the one chosen verdict is ``result``.
+
+        Parameters
+        ----------
+        result : str or bytes
+            The result word, such as ``'pass'``, ``'fail'``, ``'softfail'`` or ``'none'``.
+
+        Returns
+        -------
+        Predicate
+            Holds when the topmost trusted ``Authentication-Results`` header gives that
+            result. Without trusted relays on the selection it never holds.
+
+        Raises
+        ------
+        ValueError
+            When ``verdict`` was given several methods; use ``all_equal`` to require
+            every one of them.
+        """
+
+    def all_equal(self, result: str | bytes) -> Predicate:
+        """Return a predicate that holds when every chosen verdict is ``result``.
+
+        Parameters
+        ----------
+        result : str or bytes
+            The result word every chosen method must have, such as ``'pass'``.
+
+        Returns
+        -------
+        Predicate
+            The AND of one verdict predicate per chosen method; for a single method the
+            same predicate ``equals`` gives.
+        """
+
+def header(name: str) -> HeaderBuilder:
+    """Start a predicate on header ``name``.
+
+    Parameters
+    ----------
+    name : str
+        The header name, matched case-insensitively.
+
+    Returns
+    -------
+    HeaderBuilder
+        The builder whose methods return predicates.
+    """
+
+def verdict(method: AuthMethod | AuthMethodName) -> VerdictBuilder:
+    """Start a predicate on one or more authentication verdicts.
+
+    Parameters
+    ----------
+    method : AuthMethod or {'dmarc', 'spf', 'dkim', 'compauth'}
+        The methods to read: an ``AuthMethod`` flag, combined with ``|`` for several
+        (``AuthMethod.ALL`` for every one), or one method name.
+
+    Returns
+    -------
+    VerdictBuilder
+        The builder: ``.equals(result)`` for one method, ``.all_equal(result)`` to
+        require every chosen method.
+
+    Raises
+    ------
+    ValueError
+        For an unknown method name or an empty flag.
+    TypeError
+        For anything but an ``AuthMethod`` or a string.
+    """
+
+def column_names(group: Literal['all', 'defaults', 'opt_in'] = 'all') -> list[str]:
+    """List catalogue column names in order.
+
+    Parameters
+    ----------
+    group : {'all', 'defaults', 'opt_in'}, default 'all'
+        Every named column, the columns selected when none are named, or the columns left
+        out of the defaults (``raw`` among them).
+
+    Returns
+    -------
+    list of str
+        The names, as ``Mailbox.select`` accepts them.
+
+    Raises
+    ------
+    ValueError
+        For any other group.
+    """
+
+def build_index(path: StrPath, out: StrPath | None = None) -> Path:
+    """Index an mbox file and write the index.
+
+    The mailbox is indexed afresh, in parallel, and the index is written atomically. The
+    interpreter is released while it works; nothing stays open afterwards.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        The mbox file.
+    out : str or os.PathLike, optional
+        Where to write the index. Defaults to ``<path>.mbxidx``, the sidecar
+        ``Mailbox(path)`` reuses.
+
+    Returns
+    -------
+    pathlib.Path
+        The index file written.
+
+    Raises
+    ------
+    OSError
+        When the mbox cannot be read or the index cannot be written.
+    """
+
+def disable_memory_leak_warnings() -> None:
+    """Stop unclosed mailboxes from warning, for the rest of the process.
+
+    By default a ``Mailbox`` that is garbage-collected while still open raises
+    ``ResourceWarning``, because its file mapping outlived the code that used it. Call
+    this once when your program deliberately relies on garbage collection to close them.
+    """
 
 @final
-class Trust:
+class TrustedRelays:
+    """The relays you run, whose ``Authentication-Results`` headers count as evidence.
+
+    Any sender can forge an ``Authentication-Results`` header, so the verdict columns,
+    the ``trusted`` flags and ``verdict`` predicates only read headers your own relays
+    wrote, named here by host, IP range and authserv-id. An empty ``TrustedRelays()``
+    trusts nothing. Give it to a selection with ``MailboxColumnSelection.trusted_relays``
+    or the ``trusted_relays`` key of ``ColumnSelectionOptions``.
+    """
+
     def __init__(
         self,
         *,
@@ -105,64 +381,477 @@ class Trust:
         ip_ranges: Sequence[str] = (),
         authserv_ids: Sequence[str] = (),
         trust_idless_inside: bool = False,
+    ) -> None:
+        """Name the trusted relays.
+
+        Parameters
+        ----------
+        hosts : sequence of str, optional
+            Trusted hosts; their subdomains are trusted too.
+        ip_ranges : sequence of str, optional
+            Trusted IP addresses or CIDR ranges.
+        authserv_ids : sequence of str, optional
+            Trusted authserv-ids.
+        trust_idless_inside : bool, default False
+            Whether a header without an authserv-id added inside the trusted boundary
+            counts.
+
+        Raises
+        ------
+        ValueError
+            For a malformed IP range, naming it and the byte offset.
+        """
+
+@final
+class DatetimeRange:
+    """A filter keeping messages with ``since <= date < until`` on the index date.
+
+    A message with no index date is dropped and counted in
+    ``MailboxColumnSelection.excluded_undated``. Several ranges in one
+    ``filter_messages`` call intersect.
+
+    Parameters
+    ----------
+    since : datetime, optional
+        The inclusive lower bound; open when ``None``. Must be timezone-aware.
+    until : datetime, optional
+        The exclusive upper bound; open when ``None``. Must be timezone-aware.
+
+    Raises
+    ------
+    TypeError
+        For a naive datetime.
+    """
+
+    def __init__(
+        self, since: datetime | None = None, until: datetime | None = None
     ) -> None: ...
+    @property
+    def since(self) -> datetime | None:
+        """The inclusive lower bound, or ``None``."""
+
+    @property
+    def until(self) -> datetime | None:
+        """The exclusive upper bound, or ``None``."""
 
 @final
-class Selection:
+class HeaderFilters:
+    """A filter keeping messages that every predicate holds for.
+
+    Despite the name, ``verdict`` predicates are accepted too; they are decided with
+    the selection's trusted relays.
+
+    Parameters
+    ----------
+    *predicates : Predicate
+        At least one predicate, all of which must hold.
+
+    Raises
+    ------
+    ValueError
+        When no predicate is given.
+    TypeError
+        For an argument that is not a ``Predicate``.
+    """
+
+    def __init__(self, *predicates: Predicate) -> None: ...
     @property
-    def columns(self) -> list[str]: ...
+    def predicates(self) -> list[Predicate]:
+        """The predicates, in the order given."""
+
+@final
+class Positions:
+    """A filter keeping only the messages at the given positions.
+
+    Parameters
+    ----------
+    positions : sequence of int
+        Zero-based positions in any order; repeats are allowed and collapse.
+
+    Raises
+    ------
+    OverflowError
+        For a negative position.
+
+    Notes
+    -----
+    A position past the end raises ``MboxTurboError`` when the filter is applied.
+    """
+
+    def __init__(self, positions: Sequence[int]) -> None: ...
     @property
-    def excluded_undated(self) -> int: ...
-    def __arrow_c_stream__(
-        self, requested_schema: object | None = None
-    ) -> CapsuleType: ...
-    def export(
+    def positions(self) -> list[int]:
+        """The positions, in the order given."""
+
+@final
+class MailboxExporterOptions[Extra: Mapping[str, object] = dict[str, object]]:
+    """Where and how an export writes, plus options for the exporter itself.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        The target file, or directory for a ``kind = 'directory'`` exporter.
+    overwrite : bool, default False
+        Replace an existing target. A directory is replaced only when it is empty or
+        holds a ``manifest.jsonl`` from an earlier export; a target of the other kind is
+        never replaced.
+    progress : callable, optional
+        Called as ``progress(done, total)`` after each written batch. An exception stops
+        the export and becomes the cause of ``Cancelled``.
+    cancel : CancelToken, optional
+        Stops the export after its current batch.
+    extra : Mapping, optional
+        Handed to the exporter: ``ParquetOptions`` for ``ParquetExporter``, the third
+        argument of ``begin`` for a Python exporter. Defaults to an empty dict.
+
+    Raises
+    ------
+    TypeError
+        When ``extra`` is not a mapping.
+    """
+
+    def __init__(
         self,
-        exporter: Exporter[ByteSink] | Exporter[Path],
         path: StrPath,
         *,
         overwrite: bool = False,
         progress: Callable[[int, int], object] | None = None,
         cancel: CancelToken | None = None,
-    ) -> int: ...
-    def to_parquet(
-        self,
-        path: StrPath,
-        *,
-        compression: Compression = 'zstd',
-        overwrite: bool = False,
-        progress: Callable[[int, int], object] | None = None,
-        cancel: CancelToken | None = None,
-    ) -> int: ...
+        extra: Extra | None = None,
+    ) -> None: ...
+    @property
+    def path(self) -> Path:
+        """The target."""
+
+    @property
+    def overwrite(self) -> bool:
+        """Whether an existing target is replaced."""
+
+    @property
+    def progress(self) -> Callable[[int, int], object] | None:
+        """The progress callback, or ``None``."""
+
+    @property
+    def cancel(self) -> CancelToken | None:
+        """The cancel token, or ``None``."""
+
+    @property
+    def extra(self) -> Extra:
+        """The exporter's own options."""
 
 @final
-class Mailbox:
-    # Without `index`, the index is saved beside the mailbox as `<path>.mbxidx` and
-    # reused while it matches; a directory that cannot be written leaves nothing behind
-    # and the index stays in memory.
+class ParquetExporter:
+    """Writes a selection to one Parquet file.
+
+    Settings come from ``MailboxExporterOptions.extra`` as ``ParquetOptions``; an
+    unknown key raises ``ValueError``.
+    """
+
+    kind: ClassVar[Literal['file']]
+    def __init__(self) -> None: ...
+
+@final
+class MailboxColumnSelection:
+    """Chosen columns over a mailbox, narrowed by ``filter_messages``.
+
+    Any Arrow consumer reads it directly (``pyarrow.table``, ``polars.DataFrame``,
+    DuckDB). Each read extracts afresh, in parallel, parsing only what the columns need.
+    """
+
+    @property
+    def columns(self) -> list[str]:
+        """Names of the selected columns, in order."""
+
+    @property
+    def messages(self) -> int:
+        """The number of rows every read yields."""
+
+    @property
+    def options(self) -> ColumnSelectionOptions:
+        """The options the selection reads with.
+
+        A new dict holding ``batch_size`` and, when set, ``trusted_relays``. Changing it
+        changes nothing; use ``batch_size`` and ``trusted_relays`` instead.
+        """
+
+    def batch_size(self, rows: int, /) -> Self:
+        """Return this selection reading ``rows`` rows per Arrow batch.
+
+        Parameters
+        ----------
+        rows : int
+            Rows per batch; a Parquet row group holds sixteen batches.
+
+        Returns
+        -------
+        MailboxColumnSelection
+            The same rows and columns with the new batch size.
+
+        Raises
+        ------
+        ValueError
+            For zero.
+        """
+
+    def trusted_relays(self, relays: TrustedRelays | None, /) -> Self:
+        """Return this selection deciding verdicts by ``relays``.
+
+        The relays decide the ``trusted`` flags, the verdict columns and every
+        ``verdict`` predicate. Every earlier ``filter_messages`` call is replayed under
+        the new relays, so it does not matter whether this is called before or after
+        filtering. The interpreter is released while the rows are found.
+
+        Parameters
+        ----------
+        relays : TrustedRelays or None
+            The relays to trust; ``None`` trusts none, leaving verdicts null.
+
+        Returns
+        -------
+        MailboxColumnSelection
+            The same columns and filters, read with the new relays.
+
+        Raises
+        ------
+        TypeError
+            For anything but ``TrustedRelays`` or ``None``.
+        """
+
+    @property
+    def excluded_undated(self) -> int:
+        """Undated messages dropped by date filters, summed over ``filter_messages``."""
+
+    def __arrow_c_stream__(self, requested_schema: object | None = None) -> CapsuleType:
+        """Export the selection through the Arrow C stream interface.
+
+        Parameters
+        ----------
+        requested_schema : object, optional
+            Accepted and ignored.
+
+        Returns
+        -------
+        types.CapsuleType
+            An ``arrow_array_stream`` capsule.
+        """
+
+    def filter_messages(self, *filters: MessageFilter) -> MailboxColumnSelection:
+        """Return a new selection keeping the rows every filter admits.
+
+        This selection is left unchanged, so calls chain:
+        ``sel.filter_messages(DatetimeRange(since)).filter_messages(HeaderFilters(p))``.
+        Filters of one kind intersect.
+
+        Parameters
+        ----------
+        *filters : DatetimeRange, HeaderFilters or Positions
+            The filters. With none, the result keeps the same rows.
+
+        Returns
+        -------
+        MailboxColumnSelection
+            The narrowed selection, in ascending position order.
+
+        Raises
+        ------
+        TypeError
+            For an argument of any other type.
+        MboxTurboError
+            For a position past the end, or a predicate that cannot be compiled.
+
+        Notes
+        -----
+        The interpreter is released while the rows are found.
+        """
+
+    @overload
+    def use_exporter(
+        self,
+        exporter: ParquetExporter | type[ParquetExporter],
+        options: MailboxExporterOptions[ParquetOptions]
+        | MailboxExporterOptions[dict[str, object]],
+    ) -> int:
+        """Write the selection through ``exporter`` and return the row count.
+
+        Parameters
+        ----------
+        exporter : exporter instance or class
+            ``ParquetExporter``, or an object implementing ``mboxturbo.Exporter``. A class
+            is called with no arguments.
+        options : MailboxExporterOptions
+            The target, overwrite policy, progress and cancel hooks, and the exporter's
+            ``extra`` options.
+
+        Returns
+        -------
+        int
+            The number of rows written.
+
+        Raises
+        ------
+        FileExistsError
+            When the target exists and may not be replaced.
+        Cancelled
+            When ``cancel``, Ctrl-C or a raising ``progress`` stops the export.
+        ValueError
+            For an unknown exporter ``kind`` or ``ParquetExporter`` option.
+
+        Notes
+        -----
+        The export is staged and lands at ``options.path`` only when it finishes; an
+        exception raised by a Python exporter is re-raised as is. The interpreter is
+        released while Rust writes.
+        """
+
+    @overload
+    def use_exporter[Extra: Mapping[str, object]](
+        self,
+        exporter: MailboxExporter[ByteSink, Extra]
+        | MailboxExporter[Path, Extra]
+        | type[MailboxExporter[ByteSink, Extra] | MailboxExporter[Path, Extra]],
+        options: MailboxExporterOptions[Extra],
+    ) -> int:
+        """Write the selection through a Python exporter; see the first overload."""
+
+@final
+class Mailbox(Sequence[Message]):
+    """An mbox file mapped read-only and indexed in parallel.
+
+    A ``collections.abc.Sequence`` of ``Message``: it supports ``len``, indexing and
+    slicing, iteration, ``reversed``, ``in``, ``index`` and ``count`` (messages compare
+    by raw bytes).
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        The mbox file. It must not be modified while the mailbox, or any message taken
+        from it, is alive.
+    index : str or os.PathLike, optional
+        An index cache file, reused while it matches and rebuilt and rewritten when it is
+        missing or stale. Without it the index is kept beside the mailbox as
+        ``<path>.mbxidx``; a directory that cannot be written leaves nothing behind and
+        the index stays in memory.
+
+    Warns
+    -----
+    ResourceWarning
+        When the mailbox is garbage-collected still open, including by the final
+        collection when the interpreter exits, as an unclosed file does. The message names
+        the mbox path. Use the mailbox as a context manager or call ``close``;
+        ``disable_memory_leak_warnings()`` turns the warning off.
+
+    Notes
+    -----
+    Parallel work uses a thread pool that does not survive ``os.fork()``; use the
+    ``forkserver`` or ``spawn`` start method for multiprocessing.
+    """
+
     def __init__(self, path: StrPath, *, index: StrPath | None = None) -> None: ...
-    def __len__(self) -> int: ...
+    def __len__(self) -> int:
+        """The number of messages; ``ValueError`` once closed."""
+
     @overload
     def __getitem__(self, key: int) -> Message: ...
     @overload
     def __getitem__(self, key: slice) -> list[Message]: ...
-    def __iter__(self) -> Iterator[Message]: ...
-    def batches(self, size: int) -> Iterator[list[Message]]: ...
-    # Column "raw" (each message's bytes) is opt-in: never part of the defaults.
-    # `since <= date < until` on the index date; both must be timezone-aware. A position
-    # past the end raises MboxTurboError.
+    def __iter__(self) -> Iterator[Message]:
+        """Iterate every message in file order; ``ValueError`` once closed."""
+
+    def __reversed__(self) -> Iterator[Message]:
+        """Iterate every message from last to first; ``ValueError`` once closed."""
+
+    def __contains__(self, value: object) -> bool:
+        """Whether a message with the same raw bytes is in the mailbox."""
+
+    def index(self, value: object, start: int = 0, stop: int = ...) -> int:
+        """Return the first position of a message with ``value``'s raw bytes.
+
+        Parameters
+        ----------
+        value : Message
+            The message to look for.
+        start, stop : int, optional
+            Slice bounds of the search; negative values count from the end.
+
+        Returns
+        -------
+        int
+            The position.
+
+        Raises
+        ------
+        ValueError
+            When no message matches, or once closed.
+        """
+
+    def count(self, value: object) -> int:
+        """Return how many messages have ``value``'s raw bytes."""
+
+    def batches(self, size: int) -> Iterator[list[Message]]:
+        """Iterate lists of up to ``size`` messages with bodies already decoded.
+
+        Bodies and attachments are decoded in parallel in Rust while the next batch is
+        read ahead. For passes that read only headers, plain iteration is faster.
+
+        Parameters
+        ----------
+        size : int
+            Messages per list.
+
+        Raises
+        ------
+        ValueError
+            For a zero ``size``, or once closed.
+        """
+
     def select(
         self,
         columns: Sequence[str] | None = None,
         *,
-        batch_size: int = 8192,
-        positions: Sequence[int] | None = None,
-        since: datetime | None = None,
-        until: datetime | None = None,
-        where: Predicate | None = None,
-        trust: Trust | None = None,
-    ) -> Selection: ...
-    def save_index(self, path: StrPath) -> None: ...
-    def close(self) -> None: ...
+        options: ColumnSelectionOptions | None = None,
+    ) -> MailboxColumnSelection:
+        """Select columns over every message.
+
+        Parameters
+        ----------
+        columns : sequence of str, optional
+            Catalogue names (``subject``, ``received``, ``attachment_sha256``, …) or
+            ``header:<Name>`` for any header's raw values. Defaults to every column that
+            needs only headers; ``raw`` is opt-in and never a default.
+        options : ColumnSelectionOptions, optional
+            ``batch_size`` (default 8192) and ``trusted_relays`` (default none). The
+            ``batch_size`` and ``trusted_relays`` methods of the result set them too.
+
+        Returns
+        -------
+        MailboxColumnSelection
+            Every message; narrow it with ``MailboxColumnSelection.filter_messages``.
+
+        Raises
+        ------
+        ValueError
+            For an unknown column, an unknown option key or a zero ``batch_size``, or once
+            closed.
+        TypeError
+            When ``options`` is not a mapping or ``trusted_relays`` is not a
+            ``TrustedRelays``.
+        """
+
+    def save_index(self, path: StrPath) -> None:
+        """Write the message index to ``path`` atomically.
+
+        Raises
+        ------
+        OSError
+            When the index cannot be written.
+        """
+
+    def close(self) -> None:
+        """Release this handle's mapping.
+
+        Messages, iterators and selections already taken keep it alive. Closing twice is
+        harmless.
+        """
+
     def __enter__(self) -> Self: ...
     def __exit__(self, *exc_info: object) -> None: ...

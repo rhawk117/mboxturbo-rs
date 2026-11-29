@@ -127,6 +127,9 @@ dummy-variable-rgx = "^_.*$"
 
 [lint.per-file-ignores]
 "crates/mboxturbo-py/tests/**" = ["S101"]
+# _core is compiled Rust: its stub is the only Python source editors and readers see, so it
+# carries numpy docstrings (as pydantic-core does). help() still reads the Rust `///` comments.
+"crates/mboxturbo-py/src/mboxturbo/_core.pyi" = ["PYI021"]
 
 [lint.flake8-annotations]
 allow-star-arg-any = false

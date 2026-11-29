@@ -1,4 +1,5 @@
-"""Python exporters run under the Rust export driver through ``Selection.export``."""
+"""Python exporters run under the Rust driver through
+``MailboxColumnSelection.use_exporter``."""
 
 import os
 import signal
@@ -18,7 +19,10 @@ from mboxturbo import (
     Cancelled,
     CancelToken,
     Mailbox,
-    Selection,
+    MailboxColumnSelection,
+    MailboxExporterOptions,
+    ParquetExporter,
+    ParquetOptions,
 )
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
@@ -44,7 +48,7 @@ class CsvExporter:
         self.seen_target: list[bool] = []
         self.failure = ExporterError('boom')
 
-    def begin(self, schema: ArrowSchemaLike, out: ByteSink, /) -> None:
+    def begin(self, schema: ArrowSchemaLike, out: ByteSink, _options: object, /) -> None:
         self.step('begin')
         out.write(','.join(pa.schema(schema).names).encode() + b'\n')
 
@@ -73,7 +77,7 @@ class FilePerBatchExporter:
         self.fail_in = fail_in
         self.failure = ExporterError('boom')
 
-    def begin(self, schema: ArrowSchemaLike, out: Path, /) -> None:
+    def begin(self, schema: ArrowSchemaLike, out: Path, _options: object, /) -> None:
         self.step('begin', out)
         assert pa.schema(schema).names == ['position', 'subject']
 
@@ -96,13 +100,13 @@ class FilePerBatchExporter:
 
 
 @pytest.fixture
-def selection(mailbox_writer: MailboxWriter) -> Selection:
+def selection(mailbox_writer: MailboxWriter) -> MailboxColumnSelection:
     drafts = [
         MessageDraft(sender='a@example.com', subject=f's{index}', body=['b'])
         for index in range(MESSAGES)
     ]
     return Mailbox(mailbox_writer.write(drafts)).select(
-        ['position', 'subject'], batch_size=BATCH_SIZE
+        ['position', 'subject'], options={'batch_size': BATCH_SIZE}
     )
 
 
@@ -118,16 +122,18 @@ def csv_text() -> str:
 
 class TestFileExporter:
     def test_the_exporter_is_called_in_order_and_writes_the_file(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         exporter = CsvExporter()
-        assert selection.export(exporter, target) == MESSAGES
+        assert (
+            selection.use_exporter(exporter, MailboxExporterOptions(target)) == MESSAGES
+        )
         assert exporter.calls == ['begin', *['write_batch'] * BATCHES, 'finish']
         assert target.read_text(encoding='utf-8') == csv_text()
         assert sorted(path.name for path in target.parent.iterdir()) == [target.name]
 
     def test_nothing_lands_at_the_target_before_finish(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         class Watcher(CsvExporter):
             def finish(self, out: ByteSink, /) -> None:
@@ -135,25 +141,29 @@ class TestFileExporter:
                 super().finish(out)
 
         exporter = Watcher()
-        selection.export(exporter, target)
+        selection.use_exporter(exporter, MailboxExporterOptions(target))
         assert exporter.seen_target == [False]
         assert target.exists()
 
     def test_out_write_returns_the_length_and_rejects_text(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         lengths: list[int] = []
 
         class Probe(CsvExporter):
-            def begin(self, _schema: ArrowSchemaLike, out: ByteSink, /) -> None:
+            def begin(
+                self, _schema: ArrowSchemaLike, out: ByteSink, _options: object, /
+            ) -> None:
                 lengths.append(out.write(b'abc'))
                 with pytest.raises(TypeError):
                     out.write('text')  # ty: ignore[invalid-argument-type]
 
-        selection.export(Probe(), target)
+        selection.use_exporter(Probe(), MailboxExporterOptions(target))
         assert lengths == [3]
 
-    def test_polars_reads_the_batches(self, selection: Selection, target: Path) -> None:
+    def test_polars_reads_the_batches(
+        self, selection: MailboxColumnSelection, target: Path
+    ) -> None:
         pl = pytest.importorskip('polars')
         frames: list[object] = []
 
@@ -162,27 +172,29 @@ class TestFileExporter:
                 frames.append(pl.DataFrame(pa.record_batch(batch)))
                 super().write_batch(batch, out)
 
-        selection.export(Reader(), target)
+        selection.use_exporter(Reader(), MailboxExporterOptions(target))
         combined = pl.concat(frames)
         assert combined['position'].to_list() == list(range(MESSAGES))
         assert combined['subject'][3] == 's3'
 
     def test_an_unknown_kind_is_a_value_error(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         exporter = CsvExporter()
         exporter.kind = 'stream'  # ty: ignore[unresolved-attribute]
         with pytest.raises(ValueError, match='kind'):
-            selection.export(exporter, target)
+            selection.use_exporter(exporter, MailboxExporterOptions(target))
         assert exporter.calls == []
 
 
 class TestDirectoryExporter:
     def test_each_batch_lands_as_a_file_in_the_staging_directory(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         exporter = FilePerBatchExporter()
-        assert selection.export(exporter, target) == MESSAGES
+        assert (
+            selection.use_exporter(exporter, MailboxExporterOptions(target)) == MESSAGES
+        )
         assert exporter.calls == ['begin', *['write_batch'] * BATCHES, 'finish']
         assert exporter.outs[0] != target
         assert len(set(exporter.outs)) == 1
@@ -204,12 +216,14 @@ def exporter_of(kind: str, fail_in: str | None) -> CsvExporter | FilePerBatchExp
 
 @dataclass
 class Run:
-    selection: Selection
+    selection: MailboxColumnSelection
     target: Path
     exporter: CsvExporter | FilePerBatchExporter
 
     def export(self, *, overwrite: bool = False) -> int:
-        return self.selection.export(self.exporter, self.target, overwrite=overwrite)
+        return self.selection.use_exporter(
+            self.exporter, MailboxExporterOptions(self.target, overwrite=overwrite)
+        )
 
 
 class TestFailures:
@@ -220,7 +234,7 @@ class TestFailures:
     def run(
         self,
         request: pytest.FixtureRequest,
-        selection: Selection,
+        selection: MailboxColumnSelection,
         target: Path,
     ) -> Run:
         kind, stage = request.param
@@ -258,47 +272,52 @@ def walk(path: Path) -> list[Path]:
 
 class TestOverwrite:
     def test_an_existing_target_is_refused_before_begin(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         target.write_text('keep', encoding='utf-8')
         exporter = CsvExporter()
         with pytest.raises(FileExistsError):
-            selection.export(exporter, target)
+            selection.use_exporter(exporter, MailboxExporterOptions(target))
         assert exporter.calls == []
         assert target.read_text(encoding='utf-8') == 'keep'
 
     def test_overwrite_replaces_the_target(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         target.write_text('old', encoding='utf-8')
-        selection.export(CsvExporter(), target, overwrite=True)
+        selection.use_exporter(
+            CsvExporter(), MailboxExporterOptions(target, overwrite=True)
+        )
         assert target.read_text(encoding='utf-8') == csv_text()
 
 
 class TestProgressAndCancel:
     def test_progress_reports_each_batch_up_to_the_total(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         calls: list[tuple[int, int]] = []
-        selection.export(
+        selection.use_exporter(
             CsvExporter(),
-            target,
-            progress=lambda done, total: calls.append((done, total)),
+            MailboxExporterOptions(
+                target, progress=lambda done, total: calls.append((done, total))
+            ),
         )
         assert [done for done, _ in calls] == [5, 10, 15, 20]
         assert {total for _, total in calls} == {MESSAGES}
 
     def test_a_cancelled_token_leaves_nothing(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         token = CancelToken()
         token.cancel()
         with pytest.raises(Cancelled):
-            selection.export(CsvExporter(), target, cancel=token)
+            selection.use_exporter(
+                CsvExporter(), MailboxExporterOptions(target, cancel=token)
+            )
         assert list(target.parent.iterdir()) == []
 
     def test_a_raising_callback_cancels_with_its_exception_as_the_cause(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         failure = ExporterError('callback')
 
@@ -306,12 +325,14 @@ class TestProgressAndCancel:
             raise failure
 
         with pytest.raises(Cancelled) as raised:
-            selection.export(CsvExporter(), target, progress=fail)
+            selection.use_exporter(
+                CsvExporter(), MailboxExporterOptions(target, progress=fail)
+            )
         assert raised.value.__cause__ is failure
         assert not target.exists()
 
     def test_ctrl_c_cancels_with_the_keyboard_interrupt_as_the_cause(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         started = threading.Event()
 
@@ -329,8 +350,65 @@ class TestProgressAndCancel:
         sender.start()
         exporter = Slow(delay=SLOW_BATCH_SECONDS)
         with pytest.raises(Cancelled) as raised:
-            selection.export(exporter, target)
+            selection.use_exporter(exporter, MailboxExporterOptions(target))
         sender.join(JOIN_SECONDS)
         assert isinstance(raised.value.__cause__, KeyboardInterrupt)
         assert exporter.calls.count('write_batch') < BATCHES
         assert list(target.parent.iterdir()) == []
+
+
+class TestOptions:
+    def test_a_class_is_instantiated_and_begin_receives_the_extra_options(
+        self, selection: MailboxColumnSelection, target: Path
+    ) -> None:
+        received: list[object] = []
+
+        class Recording:
+            def begin(
+                self, _schema: ArrowSchemaLike, out: ByteSink, options: object, /
+            ) -> None:
+                received.append(options)
+                out.write(b'begun\n')
+
+            def write_batch(self, _batch: ArrowBatchLike, _out: ByteSink, /) -> None:
+                return None
+
+            def finish(self, _out: ByteSink, /) -> None:
+                return None
+
+        extra = {'separator': ';'}
+        assert (
+            selection.use_exporter(Recording, MailboxExporterOptions(target, extra=extra))
+            == MESSAGES
+        )
+        assert received == [extra]
+        assert target.read_bytes() == b'begun\n'
+
+    def test_extra_defaults_to_an_empty_dict(self, target: Path) -> None:
+        assert MailboxExporterOptions(target).extra == {}
+
+    def test_a_non_mapping_extra_is_a_type_error(self, target: Path) -> None:
+        with pytest.raises(TypeError, match='extra must be a mapping'):
+            MailboxExporterOptions(target, extra=['compression'])  # ty: ignore[invalid-argument-type]
+
+    def test_the_options_class_is_generic_at_runtime(self, target: Path) -> None:
+        assert MailboxExporterOptions[dict[str, object]] is MailboxExporterOptions
+        assert MailboxExporterOptions(target, overwrite=True).overwrite is True
+
+    def test_parquet_rejects_an_unknown_option(
+        self, selection: MailboxColumnSelection, target: Path
+    ) -> None:
+        options = MailboxExporterOptions(target, extra={'level': 'zstd'})
+        with pytest.raises(ValueError, match=r'unknown ParquetExporter option .level.'):
+            selection.use_exporter(ParquetExporter(), options)  # ty: ignore[no-matching-overload]
+        assert not target.exists()
+
+    def test_parquet_reads_its_compression_from_extra(
+        self, selection: MailboxColumnSelection, target: Path
+    ) -> None:
+        options: MailboxExporterOptions[ParquetOptions] = MailboxExporterOptions(
+            target, extra={'compression': 'snappy'}
+        )
+        assert selection.use_exporter(ParquetExporter, options) == MESSAGES
+        codec = pq.ParquetFile(target).metadata.row_group(0).column(0).compression
+        assert codec == 'SNAPPY'

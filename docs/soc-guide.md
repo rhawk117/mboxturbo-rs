@@ -20,11 +20,16 @@ import pyarrow as pa
 
 from mboxturbo import (
     SOC_COLUMNS,
+    AuthMethod,
     Cancelled,
     CancelToken,
+    DatetimeRange,
+    HeaderFilters,
     Mailbox,
+    MailboxExporterOptions,
+    ParquetExporter,
     Predicate,
-    Trust,
+    TrustedRelays,
     header,
     verdict,
 )
@@ -59,11 +64,11 @@ mailbox = Mailbox(mbox)
 assert len(mailbox) == 3
 ```
 
-## Building a Trust
+## Naming your trusted relays
 
 An `Authentication-Results` header is only evidence when a relay you run wrote it, and any
-sender can forge one. A `Trust` names the relays whose headers count. An empty `Trust`
-trusts nothing.
+sender can forge one. `TrustedRelays` names the relays whose headers count. An empty
+`TrustedRelays()` trusts nothing.
 
 - `hosts`: domains trusted along with their subdomains.
 - `ip_ranges`: addresses or CIDR ranges such as `192.0.2.0/24`; a malformed range raises
@@ -83,29 +88,34 @@ trusts nothing.
   The switch is off by default and never makes an empty authserv-id a trusted entry.
 
 ```python
-trust = Trust(
+trust = TrustedRelays(
     hosts=['example.org'],
     ip_ranges=['192.0.2.0/24'],
     authserv_ids=['mx.example.org'],
     trust_idless_inside=True,
 )
-only_mx = Trust(authserv_ids=['mx.example.org'])
+only_mx = TrustedRelays(authserv_ids=['mx.example.org'])
 ```
 
 ## Predicates
 
 `header(name)` matches the values of one header (names are case-insensitive) with
 `exists()`, `equals(value)`, `contains(value)`, `startswith(value)` and `matches(pattern)`
-(a regular expression found anywhere in the value). `verdict(method)` matches the trusted
-result of `dmarc`, `spf`, `dkim` or `compauth` with `equals(result)`. Combine predicates
-with `&` (both), `|` (either) and `~` (not). A predicate that cannot be built fails when
-it is built, not when it runs. A `verdict` predicate never matches without a `Trust`.
+(a regular expression found anywhere in the value). `verdict(method)` matches trusted
+authentication results: pass one `AuthMethod` (`DMARC`, `SPF`, `DKIM`, `COMPAUTH`, or its
+name as a string) and call `equals(result)`, or combine flags with `|` and call
+`all_equal(result)` to require every one of them; `equals` on several methods raises and
+points at `all_equal`. Combine predicates with `&` (both), `|` (either) and `~` (not). A
+predicate that cannot be built fails when it is built, not when it runs. A `verdict`
+predicate never matches without `TrustedRelays`.
 
 `to_json()` gives the compact JSON form and `Predicate.from_json` reads it back, so a
 hunt can be stored and shared; predicates compare equal when their JSON is equal.
 
 ```python
-passing = verdict('dmarc').equals('pass')
+passing = verdict(AuthMethod.DMARC).equals('pass')
+aligned = verdict(AuthMethod.DMARC | AuthMethod.SPF).all_equal('pass')
+assert aligned == verdict('dmarc').equals('pass') & verdict('spf').equals('pass')
 suspicious = header('Subject').contains('forged') | ~header('Date').exists()
 hunt = passing & ~suspicious
 assert Predicate.from_json(hunt.to_json()) == hunt
@@ -125,19 +135,19 @@ them out.
 | `received_spf_parsed` | `Received-SPF` parsed |
 | `microsoft_antispam` | the Microsoft anti-spam headers parsed |
 
-The `trusted` flags and the verdict columns below need a `Trust`; without one the flags
+The `trusted` flags and the verdict columns below need `TrustedRelays`; without them the flags
 are null.
 
 The verdict columns hold one result word (`pass`, `fail`, `none` ...) each:
 `verdict_dmarc`, `verdict_spf`, `verdict_dkim` and `verdict_compauth`. They are null
-without a `Trust`, and null when no trusted header carries that method, so a forged header
+without `TrustedRelays`, and null when no trusted header carries that method, so a forged header
 never sets a verdict.
 
 `mboxturbo.SOC_COLUMNS` is the default columns plus every structured and verdict column,
 for one call that selects them all:
 
 ```python
-table = pa.table(mailbox.select(SOC_COLUMNS, trust=only_mx))
+table = pa.table(mailbox.select(SOC_COLUMNS).trusted_relays(only_mx))
 assert table.column('verdict_dmarc').to_pylist() == ['pass', None, 'fail']
 untrusted = pa.table(mailbox.select(['verdict_dmarc']))
 assert untrusted.column('verdict_dmarc').to_pylist() == [None, None, None]
@@ -145,25 +155,33 @@ assert untrusted.column('verdict_dmarc').to_pylist() == [None, None, None]
 
 ## Selecting rows
 
-`select(columns, *, positions=, since=, until=, where=, trust=)` keeps only the rows every
-filter admits.
+`select(columns, *, options=)` picks the columns; `options` is a `ColumnSelectionOptions`
+dict with `batch_size` and `trusted_relays`. The selection's `.batch_size(n)` and
+`.trusted_relays(relays)` methods set the same values and return a new selection, and
+`.options` reads them back. `MailboxColumnSelection.filter_messages(*filters)` returns a new
+selection keeping only the rows every filter admits, so calls chain. Setting the trusted
+relays replays every earlier filter under them, so it can come before or after filtering:
 
-- `positions`: message numbers; sorted and deduplicated, and a position past the end
-  raises `MboxTurboError` at `select`.
-- `since`, `until`: keep `since <= date < until` on the index date; both must be
-  timezone-aware. A message with no usable date is dropped, and
-  `Selection.excluded_undated` counts the undated messages among the given `positions`, or
-  in the whole mailbox without `positions` (0 without `since` or `until`).
-- `where`: a `Predicate`.
-- `trust`: the `Trust` that decides verdicts.
+- `Positions([...])`: message numbers; sorted and deduplicated, and a position past the
+  end raises `MboxTurboError` when the filter is applied.
+- `DatetimeRange(since, until)`: keeps `since <= date < until` on the index date; both
+  must be timezone-aware. A message with no usable date is dropped, and
+  `MailboxColumnSelection.excluded_undated` counts the undated messages the date filters
+  dropped.
+- `HeaderFilters(*predicates)`: every `Predicate` must hold; `verdict` predicates are
+  decided with the selection's trusted relays.
+
+Filters of one kind intersect.
 
 ```python
-selection = mailbox.select(
-    ['position', 'subject', 'verdict_dmarc'],
-    since=datetime(2024, 1, 1, tzinfo=UTC),
-    until=datetime(2024, 1, 3, tzinfo=UTC),
-    where=verdict('dmarc').equals('pass'),
-    trust=only_mx,
+selection = (
+    mailbox
+    .select(['position', 'subject', 'verdict_dmarc'])
+    .filter_messages(
+        DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 3, tzinfo=UTC)),
+        HeaderFilters(verdict(AuthMethod.DMARC).equals('pass')),
+    )
+    .trusted_relays(only_mx)
 )
 assert pa.table(selection).column('subject').to_pylist() == ['genuine']
 assert selection.excluded_undated == 1
@@ -171,8 +189,9 @@ assert selection.excluded_undated == 1
 
 ## Parquet export, progress and cancel
 
-`Selection.to_parquet(path, *, compression=, overwrite=, progress=, cancel=)` writes
-atomically and returns the row count. An existing file raises `FileExistsError` unless
+`MailboxColumnSelection.use_exporter(ParquetExporter, MailboxExporterOptions(path, *, overwrite=, progress=,
+cancel=, extra={'compression': ...}))` writes atomically and returns the row count;
+`compression` is `'zstd'` (default), `'snappy'` or `'none'`. An existing file raises `FileExistsError` unless
 `overwrite=True`. The GIL is released while exporting. `progress(done, total)` runs after
 each written batch.
 
@@ -186,8 +205,9 @@ reusing one.
 seen: list[tuple[int, int]] = []
 target = work / 'hunt.parquet'
 assert (
-    mailbox.select(SOC_COLUMNS, trust=only_mx).to_parquet(
-        target, progress=lambda done, total: seen.append((done, total))
+    mailbox.select(SOC_COLUMNS, options={'trusted_relays': only_mx}).use_exporter(
+        ParquetExporter,
+        MailboxExporterOptions(target, progress=lambda done, total: seen.append((done, total))),
     )
     == 3
 )
@@ -200,8 +220,9 @@ def stop(done: int, total: int) -> None:
 
 token = CancelToken()
 try:
-    mailbox.select(['position']).to_parquet(
-        work / 'cut.parquet', progress=stop, cancel=token
+    mailbox.select(['position']).use_exporter(
+        ParquetExporter,
+        MailboxExporterOptions(work / 'cut.parquet', progress=stop, cancel=token),
     )
 except Cancelled as error:
     assert isinstance(error.__cause__, RuntimeError)
@@ -211,8 +232,9 @@ assert not (work / 'cut.parquet').exists()
 
 ## A Python exporter
 
-`Selection.export(exporter, path, *, overwrite=, progress=, cancel=)` runs any object with
-three methods and returns the row count. `begin(schema, out)` runs once, `write_batch(batch,
+`MailboxColumnSelection.use_exporter(exporter, options)` also runs any object with three methods (pass
+an instance, or a class it calls with no arguments) and returns the row count.
+`begin(schema, out, extra)` runs once, with `options.extra`, `write_batch(batch,
 out)` once per batch and `finish(out)` once after the last; nothing reaches `path` unless
 `finish` returns, and an exception from the exporter is raised as is after the staged
 output is discarded. `schema` and `batch` expose the Arrow PyCapsule interface, so
@@ -226,8 +248,8 @@ with `write(data)` whose bytes become the target file, and `'directory'` gives t
 class LineExporter:
     kind = 'file'
 
-    def begin(self, schema, out, /):
-        out.write(','.join(pa.schema(schema).names).encode() + b'\n')
+    def begin(self, schema, out, extra, /):
+        out.write(extra['separator'].join(pa.schema(schema).names).encode() + b'\n')
 
     def write_batch(self, batch, out, /):
         for row in pa.record_batch(batch).to_pylist():
@@ -238,11 +260,17 @@ class LineExporter:
 
 
 report = work / 'report.csv'
-rows = mailbox.select(
-    ['subject', 'verdict_dmarc'],
-    where=header('Subject').startswith('gen') | verdict('dmarc').equals('fail'),
-    trust=only_mx,
-).export(LineExporter(), report)
+rows = (
+    mailbox
+    .select(['subject', 'verdict_dmarc'])
+    .trusted_relays(only_mx)
+    .filter_messages(
+        HeaderFilters(
+            header('Subject').startswith('gen') | verdict('dmarc').equals('fail')
+        )
+    )
+    .use_exporter(LineExporter, MailboxExporterOptions(report, extra={'separator': ','}))
+)
 assert rows == 2
 assert report.read_text() == 'subject,verdict_dmarc\ngenuine,pass\nundated,fail\n# end\n'
 ```
