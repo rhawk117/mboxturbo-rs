@@ -1,4 +1,10 @@
-//! Column selections: streamed through the Arrow C stream interface or written to Parquet.
+//! Column selections: narrowed by filters, streamed through the Arrow C stream interface, or
+//! written through an exporter.
+#![expect(
+    clippy::multiple_inherent_impl,
+    reason = "#[pymethods] must sit alone in its impl block, and the crate-internal helpers \
+              cannot join it"
+)]
 #![expect(
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
@@ -8,7 +14,6 @@
 )]
 
 use std::panic::resume_unwind;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -17,16 +22,19 @@ use std::time::Duration;
 
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use mboxturbo::{
-    Column, Compression, DateBounds, Destination, DestinationKind, Export, ExportSummary, Exporter,
-    Filter, MboxTurboError, Narrowed, Narrowing, Overwrite, ParquetExporter, Pipeline, Progress,
+    Column, Compression, Destination, DestinationKind, Export, ExportSummary, Exporter, Filter,
+    MboxTurboError, Narrowing, ParquetExporter as ParquetSink, Pipeline, Progress,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyCapsule, PyDateTime, PyDelta, PyDeltaAccess as _, PyTzInfo};
+use pyo3::types::{PyCapsule, PyDict, PyMapping, PyTuple, PyType};
 
 use crate::errors::into_py_err;
 use crate::exporter::{Failure, PythonExporter};
-use crate::predicates::{Predicate, Trust};
+use crate::policy::{
+    DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions, Seconds, SelectionOptions,
+    relays_of,
+};
 
 /// The longest the calling thread waits for an export before it checks for signals.
 const SIGNAL_INTERVAL: Duration = Duration::from_millis(50);
@@ -62,41 +70,30 @@ impl CancelToken {
     }
 }
 
-/// The narrowing a ``select`` call asks for, converted from its Python arguments.
-#[derive(Debug)]
-pub(crate) struct Filters {
-    /// The window a message's indexed date must fall in to be kept: from `since` inclusive to
-    /// `until` exclusive, either side optionally open; with neither bound set no message is
-    /// dropped, undated ones included.
-    dates: DateBounds,
-    /// The only positions that may be kept.
-    positions: Option<Vec<usize>>,
-    /// The predicate rows must satisfy.
-    predicate: Option<mboxturbo::Predicate>,
-    /// The trust set that decides verdicts and trusted flags.
-    trust: Option<mboxturbo::TrustSet>,
-}
-
-/// Chosen columns over a mailbox. Any Arrow consumer reads it directly (``pyarrow.table``,
-/// ``polars.DataFrame``, ``DuckDB``), and ``to_parquet`` writes it to a file. Each read extracts
-/// afresh, in parallel, parsing only what the columns need.
+/// Chosen columns over a mailbox, narrowed by ``filter_messages``. Any Arrow consumer reads it
+/// directly (``pyarrow.table``, ``polars.DataFrame``, ``DuckDB``), and ``use_exporter`` writes it.
+/// Each read extracts afresh, in parallel, parsing only what the columns need.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
-pub(crate) struct Selection {
-    /// Rows per batch; a Parquet row group holds sixteen batches.
-    batch_size: usize,
-    /// The undated messages the bounds excluded from the candidates.
+pub(crate) struct MailboxColumnSelection {
+    /// The selected columns, kept to rebuild the pipeline when the options change.
+    columns: Vec<Column>,
+    /// The undated messages the date filters excluded, summed over every `filter_messages` call.
     excluded_undated: usize,
+    /// Every `filter_messages` call's narrowing, in order, replayed when the relays change.
+    filters: Vec<Arc<Wanted>>,
     /// The mapping the columns are extracted from.
     mailbox: Arc<mboxturbo::Mailbox>,
     /// The number of rows every read yields.
     messages: usize,
     /// The column names, in selection order.
     names: Vec<String>,
+    /// The batch size and trusted relays the selection reads with.
+    options: SelectionOptions,
     /// The extraction plan shared by every read.
     pipeline: Arc<Pipeline>,
-    /// The rows every read visits.
-    rows: mboxturbo::Selection,
+    /// The rows every read visits, ascending without repeats; `None` for every row.
+    rows: Option<Vec<usize>>,
 }
 
 /// Which catalogue columns `column_names` lists.
@@ -110,74 +107,167 @@ enum ColumnGroup {
     OptIn,
 }
 
-impl Filters {
-    /// The filter for the predicate given, decided with this trust set; `None` without one.
-    fn built_filter(&self) -> Result<Option<Filter>, Box<MboxTurboError>> {
-        let Some(predicate) = &self.predicate else {
-            return Ok(None);
+/// The narrowing one ``filter_messages`` call asks for, from its filter arguments.
+#[derive(Debug, Default)]
+struct Wanted {
+    /// The window every date filter admits.
+    dates: Seconds,
+    /// Each ``Positions`` filter's positions, as given.
+    positions: Vec<Vec<usize>>,
+    /// Every predicate of every ``HeaderFilters``.
+    predicates: Vec<mboxturbo::Predicate>,
+}
+
+impl Wanted {
+    /// Folds one filter argument into this narrowing; `TypeError` for an argument that is not a
+    /// ``DatetimeRange``, ``HeaderFilters`` or ``Positions``.
+    fn add(&mut self, filter: &Bound<'_, PyAny>) -> PyResult<()> {
+        if let Ok(range) = filter.cast::<DatetimeRange>() {
+            self.dates = self.dates.intersect(range.get().seconds());
+            return Ok(());
+        }
+        if let Ok(headers) = filter.cast::<HeaderFilters>() {
+            self.predicates.extend(headers.get().core().cloned());
+            return Ok(());
+        }
+        let Ok(positions) = filter.cast::<Positions>() else {
+            return Err(PyTypeError::new_err(format!(
+                "filter_messages takes DatetimeRange, HeaderFilters or Positions, not {}",
+                filter.get_type().name()?
+            )));
         };
-        let filter = Filter::new(predicate)?;
+        self.positions.push(positions.get().given().to_vec());
+        Ok(())
+    }
+
+    /// The filter every predicate makes together, deciding verdicts by `trust`; `None` without a
+    /// predicate, the core invalid-predicate error for one that does not compile.
+    fn filter(
+        &self,
+        trust: Option<&mboxturbo::TrustSet>,
+    ) -> Result<Option<Filter>, Box<MboxTurboError>> {
+        let combined = match self.predicates.as_slice() {
+            [] => return Ok(None),
+            [single] => single.clone(),
+            _ => mboxturbo::Predicate::and(self.predicates.clone())?,
+        };
+        let filter = Filter::new(&combined)?;
         Ok(Some(
-            self.trust
-                .clone()
-                .into_iter()
-                .fold(filter, Filter::with_trust),
+            trust.cloned().into_iter().fold(filter, Filter::with_trust),
         ))
     }
 
-    /// Converts the Python arguments: `TypeError` for a naive `since` or `until`.
-    pub(crate) fn from_python(
-        py: Python<'_>,
-        positions: Option<Vec<usize>>,
-        since: Option<&Bound<'_, PyDateTime>>,
-        until: Option<&Bound<'_, PyDateTime>>,
-        predicate: Option<&Predicate>,
-        trust: Option<&Trust>,
-    ) -> PyResult<Self> {
+    /// The narrowing `filters` ask for; `TypeError` for an argument that is not a
+    /// ``DatetimeRange``, ``HeaderFilters`` or ``Positions``.
+    fn from_python(filters: &Bound<'_, PyTuple>) -> PyResult<Self> {
+        let mut wanted = Self::default();
+        for filter in filters.iter() {
+            wanted.add(&filter)?;
+        }
+        Ok(wanted)
+    }
+}
+
+impl MailboxColumnSelection {
+    /// The positions a narrowing starts from: the rows this selection keeps that every
+    /// `positions` list holds, or `None` when both keep every row. A position at or past the end
+    /// is the core out-of-range error.
+    fn candidates(
+        &self,
+        positions: &[Vec<usize>],
+    ) -> Result<Option<Vec<usize>>, Box<MboxTurboError>> {
+        let mut kept = self.rows.clone();
+        for given in positions {
+            let checked = sorted_positions(&self.mailbox, given)?;
+            kept = Some(match kept {
+                Some(rows) => intersect_sorted(&rows, &checked),
+                None => checked,
+            });
+        }
+        Ok(kept)
+    }
+
+    /// The rows as the core selection reads them.
+    fn core_rows(&self) -> mboxturbo::Selection {
+        self.rows
+            .clone()
+            .map_or(mboxturbo::Selection::All, mboxturbo::Selection::Positions)
+    }
+
+    /// The rows `wanted` keeps among this selection's rows.
+    fn narrowed(&self, wanted: &Wanted) -> Result<mboxturbo::Narrowed, Box<MboxTurboError>> {
+        let filter = wanted.filter(self.options.trust_set())?;
+        let mut narrowing = Narrowing::new().dates(wanted.dates.bounds());
+        if let Some(start) = self.candidates(&wanted.positions)? {
+            narrowing = narrowing.positions(start);
+        }
+        if let Some(found) = &filter {
+            narrowing = narrowing.filter(found);
+        }
+        Ok(narrowing.select(&self.mailbox, None)?)
+    }
+
+    /// A new selection keeping the rows of this one that `wanted` admits, with `wanted` added to
+    /// the filters replayed when the relays change; the core error for a position past the end
+    /// or a predicate that does not compile.
+    fn narrowed_by(&self, wanted: Arc<Wanted>) -> Result<Self, Box<MboxTurboError>> {
+        let narrowed = self.narrowed(&wanted)?;
+        let mut filters = self.filters.clone();
+        filters.push(wanted);
         Ok(Self {
-            positions,
-            predicate: predicate.map(|wrapped| wrapped.predicate().clone()),
-            dates: DateBounds::new(
-                since
-                    .map(|moment| unix_seconds(py, moment, "since"))
-                    .transpose()?,
-                until
-                    .map(|moment| unix_seconds(py, moment, "until"))
-                    .transpose()?,
-            ),
-            trust: trust.map(|wrapped| wrapped.trust_set().clone()),
+            columns: self.columns.clone(),
+            excluded_undated: self
+                .excluded_undated
+                .saturating_add(narrowed.excluded_undated.unwrap_or(0)),
+            filters,
+            mailbox: Arc::clone(&self.mailbox),
+            messages: narrowed.count,
+            names: self.names.clone(),
+            options: self.options.clone(),
+            pipeline: Arc::clone(&self.pipeline),
+            rows: kept_rows(narrowed.selection, self.mailbox.len()),
         })
     }
 
-    /// The rows kept by every filter given, ascending and without repeats, or every row when
-    /// none is given.
-    fn pick(
-        &self,
-        mailbox: &mboxturbo::Mailbox,
-        filter: Option<&Filter>,
-    ) -> Result<Narrowed, Box<MboxTurboError>> {
-        let mut narrowing = Narrowing::new().dates(self.dates);
-        if let Some(positions) = &self.positions {
-            narrowing = narrowing.positions(positions.clone());
-        }
-        if let Some(found) = filter {
-            narrowing = narrowing.filter(found);
-        }
-        Ok(narrowing.select(mailbox, None)?)
+    /// An export of this selection to `destination` that handles an existing target as
+    /// `options` says.
+    fn prepare(&self, destination: Destination, options: &MailboxExporterOptions) -> Export {
+        Export::new(
+            Arc::clone(&self.pipeline),
+            Arc::clone(&self.mailbox),
+            destination,
+        )
+        .overwrite(options.overwrite_policy())
+        .selection(self.core_rows())
     }
 
-    /// A pipeline over `columns` in batches of `batch_size`, carrying this trust set when there
-    /// is one.
-    fn pipeline(&self, columns: Vec<Column>, batch_size: usize) -> Pipeline {
-        self.trust
-            .clone()
-            .into_iter()
-            .fold(Pipeline::new(columns, batch_size), Pipeline::with_trust)
+    /// This selection over every row read with `options`, with every filter replayed in order
+    /// so verdict predicates are decided by the new relays; errors as `narrowed_by`.
+    fn reread(&self, options: SelectionOptions) -> Result<Self, Box<MboxTurboError>> {
+        let start = unfiltered(Arc::clone(&self.mailbox), self.columns.clone(), options);
+        self.filters.iter().try_fold(start, |selection, wanted| {
+            selection.narrowed_by(Arc::clone(wanted))
+        })
+    }
+
+    /// Runs `sink` over this selection to `destination` with the progress and cancel hooks in
+    /// `options`; returns the row count.
+    fn run(
+        &self,
+        py: Python<'_>,
+        sink: Box<dyn Exporter>,
+        destination: Destination,
+        options: &MailboxExporterOptions,
+    ) -> PyResult<u64> {
+        let export = self.prepare(destination, options);
+        let cancel = options.cancel_token().map(Py::get);
+        run_export(py, export, sink, options.progress_callback(py), cancel)
+            .map(|summary| summary.messages)
     }
 }
 
 #[pymethods]
-impl Selection {
+impl MailboxColumnSelection {
     /// Arrow C stream capsule over the selection; ``requested_schema`` is accepted and ignored.
     #[pyo3(signature = (requested_schema = None))]
     fn __arrow_c_stream__<'py>(
@@ -188,19 +278,36 @@ impl Selection {
         drop(requested_schema);
         let reader = self
             .pipeline
-            .select(&self.mailbox, self.rows.clone())
+            .select(&self.mailbox, self.core_rows())
             .map_err(|error| into_py_err(py, error))?;
         let stream = FFI_ArrowArrayStream::new(Box::new(reader));
         PyCapsule::new_with_value(py, stream, c"arrow_array_stream")
     }
 
-    /// ``Selection(columns=N, messages=M)``, counting the rows the selection keeps.
+    /// ``MailboxColumnSelection(columns=N, messages=M)``, counting the rows the selection keeps.
     fn __repr__(&self) -> String {
         format!(
-            "Selection(columns={}, messages={})",
+            "MailboxColumnSelection(columns={}, messages={})",
             self.names.len(),
             self.messages
         )
+    }
+
+    /// A new selection reading ``rows`` rows per batch, keeping these rows; ``ValueError`` when
+    /// ``rows`` is zero.
+    fn batch_size(&self, rows: usize) -> PyResult<Self> {
+        let options = self.options.clone().with_batch_size(rows)?;
+        Ok(Self {
+            columns: self.columns.clone(),
+            excluded_undated: self.excluded_undated,
+            filters: self.filters.clone(),
+            mailbox: Arc::clone(&self.mailbox),
+            messages: self.messages,
+            names: self.names.clone(),
+            pipeline: Arc::new(pipeline_for(self.columns.clone(), &options)),
+            options,
+            rows: self.rows.clone(),
+        })
     }
 
     /// Names of the selected columns, in order.
@@ -209,79 +316,120 @@ impl Selection {
         self.names.clone()
     }
 
-    /// The undated messages the bounds excluded from the ``positions`` given, or from the whole
-    /// mailbox without ``positions``; 0 without ``since`` or ``until``.
+    /// The undated messages the date filters excluded from the rows they looked at, summed over
+    /// every ``filter_messages`` call; 0 when no date filter was applied.
     #[getter]
     const fn excluded_undated(&self) -> usize {
         self.excluded_undated
     }
 
-    /// Writes the selection through ``exporter``, a Python object with ``begin(schema, out)``,
-    /// ``write_batch(batch, out)`` and ``finish(out)``, and returns the row count. Its optional
-    /// ``kind`` is ``'file'`` (default) or ``'directory'``. ``schema`` and ``batch`` expose the
-    /// Arrow `PyCapsule` interface; ``out`` has ``write(data)`` for a file and is the staging
-    /// ``pathlib.Path`` for a directory. Nothing lands at ``path`` unless ``finish`` succeeds.
-    /// An exception from the exporter is raised as is, after the staged output is discarded.
-    /// Overwrite, ``progress``, ``cancel`` and Ctrl-C behave as in ``to_parquet``. A directory
-    /// destination is replaced with ``overwrite=True`` only when it is empty or holds a
-    /// ``manifest.jsonl`` written by an earlier export. Any other existing directory, and any
-    /// target of the other kind, raises ``FileExistsError`` and is left unchanged.
-    #[pyo3(signature = (exporter, path, *, overwrite = false, progress = None, cancel = None))]
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "Python's `overwrite=` keyword is a bool by the requested interface"
-    )]
-    fn export(
+    /// A new selection keeping the rows of this one that every filter admits: a
+    /// ``DatetimeRange`` on the index date (a message with no date is dropped and counted in
+    /// ``excluded_undated``), a ``HeaderFilters`` decided with the trusted relays, and
+    /// ``Positions``. Filters of one kind intersect. ``TypeError`` for any other argument,
+    /// ``MboxTurboError`` for a position past the end. The interpreter is released while the
+    /// rows are found.
+    #[pyo3(signature = (*filters))]
+    fn filter_messages(&self, py: Python<'_>, filters: &Bound<'_, PyTuple>) -> PyResult<Self> {
+        let wanted = Arc::new(Wanted::from_python(filters)?);
+        py.detach(|| self.narrowed_by(wanted))
+            .map_err(|error| into_py_err(py, *error))
+    }
+
+    /// The number of rows every read yields.
+    #[getter]
+    const fn messages(&self) -> usize {
+        self.messages
+    }
+
+    /// The options the selection reads with, as a ``ColumnSelectionOptions`` dict: always
+    /// ``batch_size``, and ``trusted_relays`` when relays are set. Changing the dict changes
+    /// nothing; use ``batch_size`` and ``trusted_relays``.
+    #[getter]
+    fn options<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        self.options.to_python(py)
+    }
+
+    /// A new selection deciding the trusted flags, the verdict columns and ``verdict``
+    /// predicates by ``relays`` (``None`` for none). Every earlier ``filter_messages`` call
+    /// is replayed under the new relays, so the order of the calls does not matter.
+    /// ``TypeError`` when ``relays`` is not a ``TrustedRelays`` or ``None``. The interpreter is
+    /// released while the rows are found.
+    fn trusted_relays(&self, py: Python<'_>, relays: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let options = self.options.clone().with_relays(relays_of(relays)?);
+        py.detach(|| self.reread(options))
+            .map_err(|error| into_py_err(py, *error))
+    }
+
+    /// Writes the selection through ``exporter`` (an instance, or a class called with no
+    /// arguments) to ``options.path`` and returns the row count. A ``ParquetExporter`` reads
+    /// ``options.extra`` itself; any other exporter has ``begin(schema, out, extra)``,
+    /// ``write_batch(batch, out)`` and ``finish(out)`` and an optional ``kind`` of ``'file'``
+    /// (default) or ``'directory'``. Nothing lands at the path unless the export finishes.
+    fn use_exporter(
         &self,
         py: Python<'_>,
         exporter: &Bound<'_, PyAny>,
-        path: PathBuf,
-        overwrite: bool,
-        progress: Option<Py<PyAny>>,
-        cancel: Option<&CancelToken>,
+        options: &Bound<'_, MailboxExporterOptions>,
     ) -> PyResult<u64> {
-        let kind = PythonExporter::declared_kind(exporter)?;
+        let instance = instantiated(exporter)?;
+        let settings = options.get();
+        if instance.cast::<ParquetExporter>().is_ok() {
+            let codec = parquet_compression(settings.extra_options().bind(py))?;
+            let sink = ParquetSink::new(codec)
+                .with_row_groups_for_batch_size(self.options.rows_per_batch());
+            return self.run(
+                py,
+                Box::new(sink),
+                Destination::File(settings.target()),
+                settings,
+            );
+        }
+        let kind = PythonExporter::declared_kind(&instance)?;
         let destination = if kind == DestinationKind::Directory {
-            Destination::Directory(path)
+            Destination::Directory(settings.target())
         } else {
-            Destination::File(path)
+            Destination::File(settings.target())
         };
         let failure = Arc::new(Failure::default());
-        let sink = PythonExporter::new(exporter.clone().unbind(), kind, Arc::clone(&failure));
-        let export = prepare(self, destination, overwrite_policy(overwrite));
-        let result = run_export(py, export, Box::new(sink), progress, cancel);
-        failure
-            .take()
-            .map_or_else(|| result.map(|summary| summary.messages), Err)
+        let sink = PythonExporter::new(
+            instance.unbind(),
+            kind,
+            Arc::clone(&failure),
+            settings.extra_options().clone_ref(py),
+        );
+        let result = self.run(py, Box::new(sink), destination, settings);
+        failure.take().map_or(result, Err)
+    }
+}
+
+/// Writes a selection to one Parquet file. ``MailboxExporterOptions.extra`` may hold
+/// ``compression``: ``'zstd'`` (default), ``'snappy'`` or ``'none'``.
+#[pyclass(frozen, module = "mboxturbo")]
+#[derive(Debug, Default)]
+pub(crate) struct ParquetExporter;
+
+#[pymethods]
+impl ParquetExporter {
+    /// ``ParquetExporter()``: the exporter holds no settings of its own.
+    #[expect(
+        clippy::unused_self,
+        reason = "Python's __repr__ protocol passes the instance; every ParquetExporter looks alike"
+    )]
+    const fn __repr__(&self) -> &'static str {
+        "ParquetExporter()"
     }
 
-    /// Writes the selection to a Parquet file at ``path`` atomically and returns the row count.
-    /// An existing file raises ``FileExistsError`` and is left untouched unless ``overwrite`` is
-    /// true. Even then, a directory at ``path`` is not replaced: ``overwrite`` does not replace
-    /// an unrelated directory or a target of the other kind, and ``FileExistsError`` is raised.
-    /// The GIL is released while exporting. ``progress(done, total)`` runs after each
-    /// written batch. Ctrl-C, ``cancel``, or a ``progress`` that raises stops the export, leaves
-    /// no file and raises ``Cancelled`` caused by the interrupt or the callback's exception.
-    #[pyo3(signature = (
-        path, *, compression = "zstd", overwrite = false, progress = None, cancel = None
-    ))]
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "Python's `overwrite=` keyword is a bool by the requested interface"
-    )]
-    fn to_parquet(
-        &self,
-        py: Python<'_>,
-        path: PathBuf,
-        compression: &str,
-        overwrite: bool,
-        progress: Option<Py<PyAny>>,
-        cancel: Option<&CancelToken>,
-    ) -> PyResult<u64> {
-        let codec = parse_compression(compression)?;
-        let sink = ParquetExporter::new(codec).with_row_groups_for_batch_size(self.batch_size);
-        let export = prepare(self, Destination::File(path), overwrite_policy(overwrite));
-        run_export(py, export, Box::new(sink), progress, cancel).map(|summary| summary.messages)
+    /// Always ``'file'``: the export is one file.
+    #[classattr]
+    const fn kind() -> &'static str {
+        "file"
+    }
+
+    /// A Parquet exporter; its settings come from the options it is used with.
+    #[new]
+    const fn new() -> Self {
+        Self
     }
 }
 
@@ -299,28 +447,81 @@ impl ColumnGroup {
     }
 }
 
-/// The policy for an existing target: replaced when `overwrite` is true, refused otherwise.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "Python's `overwrite=` keyword is a bool by the requested interface"
-)]
-const fn overwrite_policy(overwrite: bool) -> Overwrite {
-    if overwrite {
-        Overwrite::Replace
-    } else {
-        Overwrite::Refuse
+/// `exporter` called with no arguments when it is a class, else `exporter` itself.
+fn instantiated<'py>(exporter: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if exporter.cast::<PyType>().is_ok() {
+        return exporter.call0();
     }
+    Ok(exporter.clone())
 }
 
-/// An export of `selection` to `destination` that handles an existing target as `policy` says.
-fn prepare(selection: &Selection, destination: Destination, policy: Overwrite) -> Export {
-    Export::new(
-        Arc::clone(&selection.pipeline),
-        Arc::clone(&selection.mailbox),
-        destination,
-    )
-    .overwrite(policy)
-    .selection(selection.rows.clone())
+/// The codec `extra` names under ``compression`` (`zstd` when absent); `ValueError` for an
+/// unknown codec or any other key, `TypeError` when the codec is not a string.
+fn parquet_compression(extra: &Bound<'_, PyAny>) -> PyResult<Compression> {
+    let mapping = extra.cast::<PyMapping>()?;
+    for key in mapping.keys()?.iter() {
+        let name = key.extract::<String>()?;
+        if name != "compression" {
+            return Err(PyValueError::new_err(format!(
+                "unknown ParquetExporter option {name:?}; expected 'compression'"
+            )));
+        }
+    }
+    if !mapping.contains("compression")? {
+        return Ok(Compression::Zstd);
+    }
+    parse_compression(&mapping.get_item("compression")?.extract::<String>()?)
+}
+
+/// The positions in `given`, ascending without repeats; the core out-of-range error for the
+/// first one at or past the end of `mailbox`.
+fn sorted_positions(
+    mailbox: &mboxturbo::Mailbox,
+    given: &[usize],
+) -> Result<Vec<usize>, Box<MboxTurboError>> {
+    let checked = Narrowing::new()
+        .positions(given.to_vec())
+        .select(mailbox, None)?;
+    Ok(kept_rows(checked.selection, mailbox.len()).unwrap_or_else(|| (0..mailbox.len()).collect()))
+}
+
+/// The positions a narrowed `selection` of a `len`-message mailbox keeps, ascending without
+/// repeats, or `None` when it keeps every row. [`mboxturbo::Narrowing::select`] only returns
+/// `All` or sorted `Positions`; any other shape is expanded and sorted to keep that invariant.
+fn kept_rows(selection: mboxturbo::Selection, len: usize) -> Option<Vec<usize>> {
+    let mut positions = match selection {
+        mboxturbo::Selection::All => return None,
+        mboxturbo::Selection::Positions(sorted) => return Some(sorted),
+        mboxturbo::Selection::Ranges(ranges) => ranges.into_iter().flatten().collect::<Vec<_>>(),
+        // The core selection is non-exhaustive; a future shape is read as every row, which a
+        // narrowing never narrows past.
+        _ => (0..len).collect(),
+    };
+    positions.sort_unstable();
+    positions.dedup();
+    Some(positions)
+}
+
+/// The values both ascending, repeat-free slices hold, ascending.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "each index stays below its slice's length, so adding one never overflows usize"
+)]
+fn intersect_sorted(left: &[usize], right: &[usize]) -> Vec<usize> {
+    let mut kept = Vec::with_capacity(left.len().min(right.len()));
+    let (mut at_left, mut at_right) = (0_usize, 0_usize);
+    while let (Some(&one), Some(&two)) = (left.get(at_left), right.get(at_right)) {
+        if one <= two {
+            at_left = at_left.strict_add(1);
+        }
+        if two <= one {
+            at_right = at_right.strict_add(1);
+        }
+        if one == two {
+            kept.push(one);
+        }
+    }
+    kept
 }
 
 /// Runs `export` through `sink` on a worker thread with the interpreter released, while this
@@ -434,27 +635,44 @@ pub(crate) fn column_names(group: &str) -> PyResult<Vec<String>> {
         .collect())
 }
 
-/// A selection over the rows `filters` keep in `mailbox`, with the interpreter released while
-/// they are found; `ValueError` for a zero `batch_size` or an unknown column, with every column
-/// in `Column::defaults` when `requested` is `None`.
+/// A selection of `requested` over every message of `mailbox`, read as `options` says;
+/// `ValueError` for an unknown column, with every column in `Column::defaults` when `requested`
+/// is `None`.
 pub(crate) fn select_columns(
-    py: Python<'_>,
     mailbox: Arc<mboxturbo::Mailbox>,
     requested: Option<Vec<String>>,
-    batch_size: usize,
-    filters: &Filters,
-) -> PyResult<Selection> {
-    let columns = checked_columns(requested, batch_size)?;
-    let rows = narrowed_rows(py, &mailbox, filters)?;
-    Ok(Selection {
-        batch_size,
-        excluded_undated: rows.excluded_undated.unwrap_or(0),
+    options: SelectionOptions,
+) -> PyResult<MailboxColumnSelection> {
+    Ok(unfiltered(mailbox, checked_columns(requested)?, options))
+}
+
+/// A selection of `columns` over every message of `mailbox` with no filters, read as
+/// `options` says.
+fn unfiltered(
+    mailbox: Arc<mboxturbo::Mailbox>,
+    columns: Vec<Column>,
+    options: SelectionOptions,
+) -> MailboxColumnSelection {
+    MailboxColumnSelection {
+        excluded_undated: 0,
+        filters: Vec::new(),
+        messages: mailbox.len(),
         mailbox,
-        messages: rows.count,
         names: names_of(&columns),
-        pipeline: Arc::new(filters.pipeline(columns, batch_size)),
-        rows: rows.selection,
-    })
+        pipeline: Arc::new(pipeline_for(columns.clone(), &options)),
+        columns,
+        options,
+        rows: None,
+    }
+}
+
+/// The extraction plan for `columns` in batches of the options' size, deciding trusted flags and
+/// verdicts by the options' relays.
+fn pipeline_for(columns: Vec<Column>, options: &SelectionOptions) -> Pipeline {
+    options.trust_set().cloned().into_iter().fold(
+        Pipeline::new(columns, options.rows_per_batch()),
+        Pipeline::with_trust,
+    )
 }
 
 /// The names of `columns`, in order, in the form [`Column::from_name`] accepts (`header:<Name>` for
@@ -466,29 +684,13 @@ fn names_of(columns: &[Column]) -> Vec<String> {
         .collect()
 }
 
-/// The columns `requested` names (every default when `None`), or `ValueError` for a zero
-/// `batch_size` or an unknown column.
-fn checked_columns(requested: Option<Vec<String>>, batch_size: usize) -> PyResult<Vec<Column>> {
-    if batch_size == 0 {
-        return Err(PyValueError::new_err("batch size must be positive"));
-    }
+/// The columns `requested` names (every default when `None`), or `ValueError` naming an
+/// unknown column.
+fn checked_columns(requested: Option<Vec<String>>) -> PyResult<Vec<Column>> {
     requested.map_or_else(
         || Ok(Column::defaults()),
         |names| Column::parse_all(&names).map_err(|error| PyValueError::new_err(error.to_string())),
     )
-}
-
-/// The rows `filters` keep in `mailbox`, found with the interpreter released.
-fn narrowed_rows(
-    py: Python<'_>,
-    mailbox: &mboxturbo::Mailbox,
-    filters: &Filters,
-) -> PyResult<Narrowed> {
-    let filter = filters
-        .built_filter()
-        .map_err(|error| into_py_err(py, *error))?;
-    py.detach(|| filters.pick(mailbox, filter.as_ref()))
-        .map_err(|error| into_py_err(py, *error))
 }
 
 /// The codec `name` names (`zstd`, `snappy` or `none`), or `ValueError` for anything else.
@@ -501,20 +703,4 @@ fn parse_compression(name: &str) -> PyResult<Compression> {
             "unknown compression '{name}'; expected 'zstd', 'snappy' or 'none'"
         ))),
     }
-}
-
-/// Unix seconds of an aware `moment`, rounded up when it has a fraction so that the whole
-/// seconds at or after it are exactly those the instant admits; `TypeError` when it is naive.
-fn unix_seconds(py: Python<'_>, moment: &Bound<'_, PyDateTime>, name: &str) -> PyResult<i64> {
-    if moment.call_method0("utcoffset")?.is_none() {
-        return Err(PyTypeError::new_err(format!(
-            "{name} must be timezone-aware: give the datetime a tzinfo"
-        )));
-    }
-    let epoch = PyDateTime::from_timestamp(py, 0.0, Some(&PyTzInfo::utc(py)?.to_owned()))?;
-    let elapsed = moment.sub(epoch)?.cast_into::<PyDelta>()?;
-    let whole = i64::from(elapsed.get_days())
-        .saturating_mul(86_400)
-        .saturating_add(i64::from(elapsed.get_seconds()));
-    Ok(whole.saturating_add(i64::from(elapsed.get_microseconds() > 0)))
 }

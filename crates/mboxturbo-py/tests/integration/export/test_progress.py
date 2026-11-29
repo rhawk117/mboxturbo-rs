@@ -9,7 +9,17 @@ from pathlib import Path
 
 import pytest
 
-from mboxturbo import ByteSink, Cancelled, CancelToken, Mailbox, MboxTurboError, Selection
+from mboxturbo import (
+    ByteSink,
+    Cancelled,
+    CancelToken,
+    DatetimeRange,
+    Mailbox,
+    MailboxColumnSelection,
+    MailboxExporterOptions,
+    MboxTurboError,
+    ParquetExporter,
+)
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pytestmark = pytest.mark.integration
@@ -37,13 +47,13 @@ class Recorder:
 
 class TestProgress:
     @pytest.fixture
-    def selection(self, mailbox_writer: MailboxWriter) -> Selection:
+    def selection(self, mailbox_writer: MailboxWriter) -> MailboxColumnSelection:
         drafts = [
             MessageDraft(sender='a@example.com', subject=f's{index}', body=['b'])
             for index in range(MESSAGES)
         ]
         return Mailbox(mailbox_writer.write(drafts)).select(
-            ['position', 'subject'], batch_size=2
+            ['position', 'subject'], options={'batch_size': 2}
         )
 
     @pytest.fixture
@@ -51,10 +61,12 @@ class TestProgress:
         return tmp_path / 'out.parquet'
 
     def test_progress_reports_each_batch_up_to_the_total(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         recorder = Recorder()
-        written = selection.to_parquet(target, progress=recorder)
+        written = selection.use_exporter(
+            ParquetExporter, MailboxExporterOptions(target, progress=recorder)
+        )
         dones = [done for done, _ in recorder.calls]
         assert written == MESSAGES
         assert len(dones) > 1
@@ -63,20 +75,22 @@ class TestProgress:
         assert {total for _, total in recorder.calls} == {MESSAGES}
 
     def test_a_cancelled_token_stops_the_export_and_leaves_no_file(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         token = CancelToken()
         assert not token.is_cancelled
         token.cancel()
         assert token.is_cancelled
         with pytest.raises(Cancelled) as raised:
-            selection.to_parquet(target, cancel=token)
+            selection.use_exporter(
+                ParquetExporter, MailboxExporterOptions(target, cancel=token)
+            )
         assert raised.value.__cause__ is None
         assert isinstance(raised.value, MboxTurboError)
         assert not target.exists()
 
     def test_a_token_cancelled_from_another_thread_stops_the_export(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         token = CancelToken()
         recorder = Recorder(delay=SLOW_CALLBACK_SECONDS)
@@ -85,13 +99,16 @@ class TestProgress:
         )
         canceller.start()
         with pytest.raises(Cancelled):
-            selection.to_parquet(target, progress=recorder, cancel=token)
+            selection.use_exporter(
+                ParquetExporter,
+                MailboxExporterOptions(target, progress=recorder, cancel=token),
+            )
         canceller.join(JOIN_SECONDS)
         assert recorder.calls[-1][0] < MESSAGES
         assert not target.exists()
 
     def test_a_raising_callback_cancels_with_its_exception_as_the_cause(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         failure = CallbackError('boom')
 
@@ -99,13 +116,15 @@ class TestProgress:
             raise failure
 
         with pytest.raises(Cancelled) as raised:
-            selection.to_parquet(target, progress=fail)
+            selection.use_exporter(
+                ParquetExporter, MailboxExporterOptions(target, progress=fail)
+            )
         assert raised.value.__cause__ is failure
         assert raised.value.__cause__.__traceback__ is not None
         assert not target.exists()
 
     def test_ctrl_c_cancels_with_the_keyboard_interrupt_as_the_cause(
-        self, selection: Selection, target: Path
+        self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         recorder = Recorder(delay=SLOW_CALLBACK_SECONDS)
         sender = threading.Thread(
@@ -116,7 +135,9 @@ class TestProgress:
         )
         sender.start()
         with pytest.raises(Cancelled) as raised:
-            selection.to_parquet(target, progress=recorder)
+            selection.use_exporter(
+                ParquetExporter, MailboxExporterOptions(target, progress=recorder)
+            )
         sender.join(JOIN_SECONDS)
         assert isinstance(raised.value.__cause__, KeyboardInterrupt)
         assert recorder.calls[-1][0] < MESSAGES
@@ -124,9 +145,9 @@ class TestProgress:
 
     @pytest.mark.parametrize('stop', ['token', 'callback'])
     def test_a_stop_leaves_an_existing_target_byte_identical(
-        self, selection: Selection, target: Path, stop: str
+        self, selection: MailboxColumnSelection, target: Path, stop: str
     ) -> None:
-        selection.to_parquet(target)
+        selection.use_exporter(ParquetExporter, MailboxExporterOptions(target))
         before = target.read_bytes()
         token = CancelToken()
 
@@ -136,11 +157,14 @@ class TestProgress:
         if stop == 'token':
             token.cancel()
         with pytest.raises(Cancelled):
-            selection.to_parquet(
-                target,
-                overwrite=True,
-                cancel=token,
-                progress=fail if stop == 'callback' else None,
+            selection.use_exporter(
+                ParquetExporter,
+                MailboxExporterOptions(
+                    target,
+                    overwrite=True,
+                    cancel=token,
+                    progress=fail if stop == 'callback' else None,
+                ),
             )
         assert target.read_bytes() == before
         assert sorted(path.name for path in target.parent.iterdir()) == [target.name]
@@ -155,13 +179,15 @@ class TestZeroBatchExport:
         self, mailbox_writer: MailboxWriter, target: Path
     ) -> None:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
-        empty = Mailbox(mailbox_writer.write(drafts)).select(
-            ['position'], until=datetime(1971, 1, 1, tzinfo=UTC)
+        empty = (
+            Mailbox(mailbox_writer.write(drafts))
+            .select(['position'])
+            .filter_messages(DatetimeRange(until=datetime(1971, 1, 1, tzinfo=UTC)))
         )
         recorder = Recorder()
 
         class HeaderOnly:
-            def begin(self, _schema: object, out: ByteSink, /) -> None:
+            def begin(self, _schema: object, out: ByteSink, _options: object, /) -> None:
                 out.write(b'position\n')
 
             def write_batch(self, _batch: object, _out: ByteSink, /) -> None:
@@ -170,6 +196,11 @@ class TestZeroBatchExport:
             def finish(self, out: ByteSink, /) -> None:
                 out.write(b'# end\n')
 
-        assert empty.export(HeaderOnly(), target, progress=recorder) == 0
+        assert (
+            empty.use_exporter(
+                HeaderOnly(), MailboxExporterOptions(target, progress=recorder)
+            )
+            == 0
+        )
         assert recorder.calls == []
         assert target.read_bytes() == b'position\n# end\n'

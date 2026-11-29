@@ -14,7 +14,13 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from mboxturbo import Mailbox, Message, Selection
+from mboxturbo import (
+    Mailbox,
+    MailboxColumnSelection,
+    MailboxExporterOptions,
+    Message,
+    ParquetExporter,
+)
 from mboxturbo.tests.drafts import (
     MailboxWriter,
     MessageDraft,
@@ -143,7 +149,7 @@ class TestConsumers:
 
     def test_a_batch_size_of_zero_is_rejected(self, mailbox: Mailbox) -> None:
         with pytest.raises(ValueError, match='batch size must be positive'):
-            mailbox.select(batch_size=0)
+            mailbox.select(options={'batch_size': 0})
 
 
 class TestParquet:
@@ -162,10 +168,12 @@ class TestParquet:
         batch_size: int,
     ) -> None:
         selection = Mailbox(mailbox_writer.write(drafts)).select(
-            self.ALL_COLUMNS, batch_size=batch_size
+            self.ALL_COLUMNS, options={'batch_size': batch_size}
         )
         target = mailbox_writer.index_path().with_suffix('.parquet')
-        assert selection.to_parquet(target) == len(drafts)
+        assert selection.use_exporter(
+            ParquetExporter, MailboxExporterOptions(target)
+        ) == len(drafts)
         written, streamed = pq.read_table(target), pa.table(selection)
         assert written.schema.remove_metadata() == streamed.schema
         assert written.to_pylist() == streamed.to_pylist()
@@ -177,7 +185,10 @@ class TestParquet:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
         selection = Mailbox(mailbox_writer.write(drafts)).select()
         target = mailbox_writer.index_path().with_suffix('.parquet')
-        selection.to_parquet(target, compression=compression)  # ty: ignore[invalid-argument-type]
+        selection.use_exporter(
+            ParquetExporter,
+            MailboxExporterOptions(target, extra={'compression': compression}),
+        )
         assert pq.read_table(target).to_pylist()[0]['subject'] == 's'
 
     def test_an_unknown_compression_is_rejected(
@@ -186,7 +197,10 @@ class TestParquet:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
         selection = Mailbox(mailbox_writer.write(drafts)).select()
         with pytest.raises(ValueError, match='unknown compression'):
-            selection.to_parquet('x.parquet', compression='lz4')  # ty: ignore[invalid-argument-type]
+            selection.use_exporter(
+                ParquetExporter,
+                MailboxExporterOptions('x.parquet', extra={'compression': 'lz4'}),
+            )
 
     def test_a_missing_directory_raises_file_not_found(
         self, mailbox_writer: MailboxWriter
@@ -194,7 +208,9 @@ class TestParquet:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
         target = Path(mailbox_writer.directory, 'absent', 'out.parquet')
         with pytest.raises(FileNotFoundError):
-            Mailbox(mailbox_writer.write(drafts)).select().to_parquet(target)
+            Mailbox(mailbox_writer.write(drafts)).select().use_exporter(
+                ParquetExporter, MailboxExporterOptions(target)
+            )
 
     @pytest.mark.regression
     @given(contents=hostile_mailboxes)
@@ -209,36 +225,43 @@ class TestParquet:
 
 class TestParquetOverwrite:
     @pytest.fixture
-    def selection(self, mailbox_writer: MailboxWriter) -> Selection:
+    def selection(self, mailbox_writer: MailboxWriter) -> MailboxColumnSelection:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
         return Mailbox(mailbox_writer.write(drafts)).select(['subject'])
 
     def test_an_existing_file_is_refused_and_left_unchanged(
-        self, selection: Selection, tmp_path: Path
+        self, selection: MailboxColumnSelection, tmp_path: Path
     ) -> None:
         target = tmp_path / 'out.parquet'
         target.write_bytes(b'precious')
         with pytest.raises(FileExistsError) as refused:
-            selection.to_parquet(target)
+            selection.use_exporter(ParquetExporter, MailboxExporterOptions(target))
         assert str(target) in str(refused.value.filename)
         assert target.read_bytes() == b'precious'
 
     def test_overwrite_replaces_an_existing_file(
-        self, selection: Selection, tmp_path: Path
+        self, selection: MailboxColumnSelection, tmp_path: Path
     ) -> None:
         target = tmp_path / 'out.parquet'
         target.write_bytes(b'stale')
-        assert selection.to_parquet(target, overwrite=True) == 1
+        assert (
+            selection.use_exporter(
+                ParquetExporter, MailboxExporterOptions(target, overwrite=True)
+            )
+            == 1
+        )
         assert pq.read_table(target).to_pylist() == [{'subject': 's'}]
 
     def test_overwrite_refuses_an_unrelated_directory_and_leaves_it_unchanged(
-        self, selection: Selection, tmp_path: Path
+        self, selection: MailboxColumnSelection, tmp_path: Path
     ) -> None:
         target = tmp_path / 'out.parquet'
         target.mkdir()
         (target / 'keep.txt').write_bytes(b'precious')
         with pytest.raises(FileExistsError) as refused:
-            selection.to_parquet(target, overwrite=True)
+            selection.use_exporter(
+                ParquetExporter, MailboxExporterOptions(target, overwrite=True)
+            )
         assert str(target) in str(refused.value.filename)
         assert [entry.name for entry in target.iterdir()] == ['keep.txt']
         assert (target / 'keep.txt').read_bytes() == b'precious'
@@ -256,7 +279,7 @@ class TestGilRelease:
     MIN_TICKS = 5
 
     @pytest.fixture
-    def selection(self, mailbox_writer: MailboxWriter) -> Selection:
+    def selection(self, mailbox_writer: MailboxWriter) -> MailboxColumnSelection:
         drafts = [
             MessageDraft(sender='a@example.com', subject=f'n{n}', body=['b'] * 20)
             for n in range(self.MESSAGES)
@@ -264,7 +287,7 @@ class TestGilRelease:
         return Mailbox(mailbox_writer.write(drafts)).select(['raw', 'text'])
 
     def test_other_threads_run_while_to_parquet_exports(
-        self, selection: Selection, tmp_path: Path
+        self, selection: MailboxColumnSelection, tmp_path: Path
     ) -> None:
         stop, ticks = threading.Event(), []
 
@@ -279,7 +302,9 @@ class TestGilRelease:
             time.sleep(0.001)
         started = time.perf_counter()
         try:
-            selection.to_parquet(tmp_path / 'out.parquet')
+            selection.use_exporter(
+                ParquetExporter, MailboxExporterOptions(tmp_path / 'out.parquet')
+            )
         finally:
             finished = time.perf_counter()
             stop.set()

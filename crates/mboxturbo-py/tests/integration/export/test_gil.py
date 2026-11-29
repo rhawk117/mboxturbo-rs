@@ -86,7 +86,7 @@ class TestGilRelease:
     ) -> None:
         def read() -> None:
             for _ in range(READS):
-                consume(mailbox.select(COLUMNS, batch_size=64))
+                consume(mailbox.select(COLUMNS, options={'batch_size': 64}))
 
         read()
         measured, elapsed = share(read)

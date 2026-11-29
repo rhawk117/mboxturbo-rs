@@ -1,27 +1,47 @@
 //! `Mailbox` and its iterators: wrappers that release the interpreter while Rust works.
 #![expect(
+    clippy::multiple_inherent_impl,
+    reason = "#[pymethods] must sit alone in its impl block, and the crate-internal helpers \
+              cannot join it"
+)]
+#![expect(
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
               the raw argument arrays as parameters; the lint fires at the macro call site, so an \
               expectation on the impl block is unfulfilled and it must stay at module scope; no \
               signature in this module has that many"
 )]
-
 use std::convert::identity;
+use std::ffi::{CStr, CString};
 use std::iter::successors;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use mboxturbo::{IndexPolicy, MailboxBuilder};
 use pyo3::IntoPyObjectExt as _;
-use pyo3::exceptions::{PyIndexError, PyOverflowError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyOverflowError, PyResourceWarning, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDateTime, PySlice, PyTuple};
+use pyo3::types::{PySlice, PyTuple};
 
 use crate::errors::{closed, into_py_err};
-use crate::export::{Filters, Selection, select_columns};
+use crate::export::{MailboxColumnSelection, select_columns};
 use crate::message::Message;
-use crate::predicates::{Predicate, Trust};
+use crate::policy::SelectionOptions;
+
+/// Whether dropping an open `Mailbox` warns; cleared for good by `disable_memory_leak_warnings`.
+static LEAK_WARNINGS: AtomicBool = AtomicBool::new(true);
+
+/// The advice every unclosed-mailbox warning ends with.
+const LEAK_ADVICE: &str = concat!(
+    "open it with `with Mailbox(...)` or call close(); ",
+    "mboxturbo.disable_memory_leak_warnings() silences this",
+);
+
+/// The warning text used when the path cannot be put in a C string (it holds a NUL byte).
+const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)` or call close(); \
+    mboxturbo.disable_memory_leak_warnings() silences this";
 
 /// A mailbox mapping shared between a handle and the iterators and messages taken from it.
 type Shared = Arc<mboxturbo::Mailbox>;
@@ -44,6 +64,14 @@ impl Slot {
             .as_ref()
             .map(Arc::clone)
             .ok_or_else(closed)
+    }
+
+    /// Whether the handle still holds its mapping.
+    fn is_open(&self) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 }
 
@@ -85,15 +113,61 @@ impl Cursor {
 /// and rebuilt and rewritten when it is missing or stale. The file must not be modified while the
 /// mailbox, or any message taken from it, is alive. Parallel work uses a thread pool that does not
 /// survive ``os.fork()``; use the ``forkserver`` or ``spawn`` start method for multiprocessing.
-#[pyclass(frozen, module = "mboxturbo")]
+/// An open mailbox that is garbage-collected, including by the final collection when the
+/// interpreter exits, raises ``ResourceWarning`` naming its path (as an unclosed file does)
+/// unless ``disable_memory_leak_warnings()`` was called.
+#[pyclass(frozen, sequence, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Mailbox {
+    /// The mbox path as the caller gave it, named by the unclosed warning.
+    path: PathBuf,
     /// The mapping, or nothing once closed.
     slot: Slot,
 }
 
+impl Drop for Mailbox {
+    /// Warns with `ResourceWarning` naming the path when the handle is dropped still open and
+    /// warnings are on; a warning filter that turns it into an error reports it as unraisable,
+    /// since a destructor cannot raise.
+    fn drop(&mut self) {
+        if !LEAK_WARNINGS.load(Ordering::Relaxed) || !self.slot.is_open() {
+            return;
+        }
+        let text = format!("unclosed Mailbox {}: {LEAK_ADVICE}", self.path.display());
+        let message = CString::new(text).unwrap_or_else(|_| LEAK_WARNING.to_owned());
+        Python::attach(|py| {
+            let category = py.get_type::<PyResourceWarning>();
+            if let Err(error) = PyErr::warn(py, &category, &message, 1) {
+                error.write_unraisable(py, None);
+            }
+        });
+    }
+}
+
+impl Mailbox {
+    /// The first position in `range` whose raw bytes are `item`'s, or `None` when `item` is no
+    /// message or none matches.
+    fn find(&self, item: &Bound<'_, PyAny>, range: Range<usize>) -> PyResult<Option<usize>> {
+        let mailbox = self.slot.get()?;
+        let Ok(message) = item.cast::<Message>() else {
+            return Ok(None);
+        };
+        let raw = message.get().raw_bytes();
+        Ok(range
+            .into_iter()
+            .find(|&position| mailbox.raw(position) == Some(raw)))
+    }
+}
+
 #[pymethods]
 impl Mailbox {
+    /// Whether a message with ``item``'s raw bytes is in the mailbox; ``False`` for anything
+    /// that is not a ``Message``, ``ValueError`` once closed.
+    fn __contains__(&self, item: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let len = self.__len__()?;
+        Ok(self.find(item, 0..len)?.is_some())
+    }
+
     /// Returns the mailbox itself so ``with`` closes it on exit.
     const fn __enter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
         slf
@@ -142,6 +216,16 @@ impl Mailbox {
         )
     }
 
+    /// A fresh iterator over every message, last first; ``ValueError`` once closed.
+    fn __reversed__(&self) -> PyResult<ReversedIterator> {
+        let mailbox = self.slot.get()?;
+        Ok(ReversedIterator {
+            cursor: Cursor::new(),
+            remaining: mailbox.len(),
+            mailbox,
+        })
+    }
+
     /// Yields lists of up to ``size`` messages whose bodies and attachments are already decoded,
     /// in parallel in Rust, while the next batch is read ahead. For passes that read only
     /// header fields, plain iteration is faster: it never decodes bodies.
@@ -161,18 +245,43 @@ impl Mailbox {
         self.slot.clear();
     }
 
+    /// The number of messages whose raw bytes are ``item``'s; ``ValueError`` once closed.
+    fn count(&self, item: &Bound<'_, PyAny>) -> PyResult<usize> {
+        let mailbox = self.slot.get()?;
+        let Ok(message) = item.cast::<Message>() else {
+            return Ok(0);
+        };
+        let raw = message.get().raw_bytes();
+        Ok((0..mailbox.len())
+            .filter(|&position| mailbox.raw(position) == Some(raw))
+            .count())
+    }
+
+    /// The first position in ``start:stop`` (slice rules, negative counting from the end) of a
+    /// message whose raw bytes are ``item``'s; ``ValueError`` when there is none or once closed.
+    #[pyo3(signature = (item, start = 0, stop = None))]
+    fn index(&self, item: &Bound<'_, PyAny>, start: isize, stop: Option<isize>) -> PyResult<usize> {
+        let len = self.__len__()?;
+        let from = clamp(start, len);
+        let to = stop.map_or(len, |end| clamp(end, len));
+        self.find(item, from..to.max(from))?
+            .ok_or_else(|| PyValueError::new_err("message is not in the mailbox"))
+    }
+
     /// Opens ``path`` with its index, kept where the class documentation says.
     #[new]
     #[pyo3(signature = (path, *, index = None))]
     fn new(py: Python<'_>, path: PathBuf, index: Option<PathBuf>) -> PyResult<Self> {
+        let given = &path;
         let opened = py.detach(move || {
             index.as_deref().map_or_else(
-                || mboxturbo::Mailbox::open(&path).map_err(Box::new),
-                |cache| mboxturbo::Mailbox::open_cached(&path, cache).map_err(Box::new),
+                || mboxturbo::Mailbox::open(given).map_err(Box::new),
+                |cache| mboxturbo::Mailbox::open_cached(given, cache).map_err(Box::new),
             )
         });
         let mailbox = opened.map_err(|error| into_py_err(py, *error))?;
         Ok(Self {
+            path,
             slot: Slot(RwLock::new(Some(Arc::new(mailbox)))),
         })
     }
@@ -184,46 +293,19 @@ impl Mailbox {
             .map_err(|error| into_py_err(py, *error))
     }
 
-    /// Selects columns for export; ``None`` selects every column that needs only headers.
-    /// Name columns from the catalogue (``subject``, ``received``, ``attachment_sha256``…) or
-    /// as ``header:<Name>`` for any header's raw values.
-    ///
-    /// ``positions``, ``since``/``until`` (timezone-aware, ``since <= date < until`` on the
-    /// index date) and ``where`` each narrow the rows; the selection keeps the messages every
-    /// one given admits, in ascending position order. ``trust`` decides the trusted flags and
-    /// verdict columns and the ``verdict`` predicates; without it they are null and never match.
-    /// ``excluded_undated`` on the result counts only the undated messages among the given
-    /// ``positions``, or in the whole mailbox without ``positions``.
-    #[pyo3(signature = (
-        columns = None,
-        *,
-        batch_size = 8192,
-        positions = None,
-        since = None,
-        until = None,
-        r#where = None,
-        trust = None
-    ))]
+    /// Selects columns over every message, read as ``options`` (a ``ColumnSelectionOptions``
+    /// mapping) says; ``None`` columns selects every column that needs only headers. Name columns
+    /// from the catalogue (``subject``, ``received``, ``attachment_sha256``…) or as
+    /// ``header:<Name>`` for any header's raw values; ``ValueError`` for an unknown column or
+    /// option key. Narrow the rows with ``filter_messages``.
+    #[pyo3(signature = (columns = None, *, options = None))]
     fn select(
         &self,
-        py: Python<'_>,
         columns: Option<Vec<String>>,
-        batch_size: usize,
-        positions: Option<Vec<usize>>,
-        since: Option<&Bound<'_, PyDateTime>>,
-        until: Option<&Bound<'_, PyDateTime>>,
-        r#where: Option<&Bound<'_, Predicate>>,
-        trust: Option<&Bound<'_, Trust>>,
-    ) -> PyResult<Selection> {
-        let filters = Filters::from_python(
-            py,
-            positions,
-            since,
-            until,
-            r#where.map(Bound::get),
-            trust.map(Bound::get),
-        )?;
-        select_columns(py, self.slot.get()?, columns, batch_size, &filters)
+        options: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<MailboxColumnSelection> {
+        let chosen = SelectionOptions::from_python(options)?;
+        select_columns(self.slot.get()?, columns, chosen)
     }
 }
 
@@ -294,6 +376,33 @@ impl BatchIterator {
     }
 }
 
+/// Iterates messages from last to first; safe to share between threads, each ``next`` claiming a
+/// distinct message.
+#[pyclass(frozen, module = "mboxturbo")]
+pub(crate) struct ReversedIterator {
+    /// How many messages have been claimed from the end.
+    cursor: Cursor,
+    /// The mapping iterated.
+    mailbox: Shared,
+    /// The message count when the iterator was made.
+    remaining: usize,
+}
+
+#[pymethods]
+impl ReversedIterator {
+    /// The iterator itself.
+    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
+        slf
+    }
+
+    /// The previous message, or ``StopIteration`` past the first.
+    fn __next__(&self) -> Option<Message> {
+        let claimed = self.cursor.advance(1);
+        let position = self.remaining.checked_sub(claimed)?.checked_sub(1)?;
+        self.mailbox.message(position).map(Message::from)
+    }
+}
+
 /// The messages a slice selects, in slice order.
 #[expect(
     clippy::disallowed_methods,
@@ -341,4 +450,48 @@ fn resolve(position: isize, len: usize) -> Option<usize> {
     usize::try_from(absolute)
         .ok()
         .filter(|&resolved| resolved < len)
+}
+
+/// A Python slice bound `at` (negative counts from the end) clamped to `0..=len`.
+fn clamp(at: isize, len: usize) -> usize {
+    if at >= 0 {
+        return at.unsigned_abs().min(len);
+    }
+    len.saturating_sub(at.unsigned_abs())
+}
+
+/// Indexes the mbox at ``path`` afresh and writes the index to ``out`` (``<path>.mbxidx`` when
+/// ``None``) atomically; returns the index path. ``OSError`` when the mbox cannot be read or the
+/// index cannot be written. The interpreter is released while it works.
+#[pyfunction]
+#[pyo3(signature = (path, out = None))]
+pub(crate) fn build_index(
+    py: Python<'_>,
+    path: PathBuf,
+    out: Option<PathBuf>,
+) -> PyResult<PathBuf> {
+    let target = out.unwrap_or_else(|| sidecar(&path));
+    py.detach(move || {
+        let mailbox = MailboxBuilder::new()
+            .index(IndexPolicy::Memory)
+            .open(&path)
+            .map_err(Box::new)?;
+        mailbox.index().save(&target).map_err(Box::new)?;
+        Ok(target)
+    })
+    .map_err(|error: Box<mboxturbo::MboxTurboError>| into_py_err(py, *error))
+}
+
+/// Stops every ``Mailbox`` from warning when it is garbage-collected while open, for the rest of
+/// the process.
+#[pyfunction]
+pub(crate) fn disable_memory_leak_warnings() {
+    LEAK_WARNINGS.store(false, Ordering::Relaxed);
+}
+
+/// The sidecar index beside `mbox`: its path with `.mbxidx` appended.
+fn sidecar(mbox: &Path) -> PathBuf {
+    let mut name = mbox.as_os_str().to_owned();
+    name.push(".mbxidx");
+    PathBuf::from(name)
 }

@@ -15,7 +15,7 @@
 use std::error::Error;
 
 use mboxturbo::VerdictMethod;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
@@ -184,37 +184,76 @@ impl HeaderBuilder {
     }
 }
 
-/// Builds predicates over the trusted authentication result of one method.
+/// Builds predicates over the trusted authentication results of one or more methods.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug, Clone)]
 pub(crate) struct VerdictBuilder {
-    /// The authentication method read.
-    method: VerdictMethod,
+    /// The authentication methods read, in `verdict`'s order, without repeats; never empty.
+    methods: Vec<VerdictMethod>,
+}
+
+impl VerdictBuilder {
+    /// One verdict predicate per method, each requiring `result`.
+    fn each(&self, result: &str) -> Vec<mboxturbo::Predicate> {
+        self.methods
+            .iter()
+            .map(|&method| mboxturbo::Predicate::Verdict {
+                method,
+                equals: result.to_owned(),
+            })
+            .collect()
+    }
 }
 
 #[pymethods]
 impl VerdictBuilder {
-    /// The trusted result reads ``result`` (``pass``, ``fail``, ``softfail``, ``none`` ...).
+    /// Every chosen method's trusted result reads ``result``; with one method this is
+    /// ``equals``.
+    fn all_equal(&self, result: &Bound<'_, PyAny>) -> PyResult<Predicate> {
+        let mut each = self.each(&text(result)?);
+        let inner = if each.len() == 1 {
+            each.remove(0)
+        } else {
+            mboxturbo::Predicate::and(each).map_err(|error| invalid(&error))?
+        };
+        Ok(Predicate { inner })
+    }
+
+    /// The one chosen method's trusted result reads ``result`` (``pass``, ``fail``,
+    /// ``softfail``, ``none`` ...); ``ValueError`` pointing at ``all_equal`` when several
+    /// methods were chosen, so "every one matches" is always spelled out.
     fn equals(&self, result: &Bound<'_, PyAny>) -> PyResult<Predicate> {
+        let [method] = self.methods.as_slice() else {
+            return Err(PyValueError::new_err(format!(
+                "verdict() was given {} methods ({}); use .all_equal(result) to require every one",
+                self.methods.len(),
+                self.methods
+                    .iter()
+                    .map(|&chosen| word(chosen))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        };
         Ok(Predicate {
             inner: mboxturbo::Predicate::Verdict {
-                method: self.method,
+                method: *method,
                 equals: text(result)?,
             },
         })
     }
 }
 
-/// The trusted hosts, IP ranges and authserv-ids whose ``Authentication-Results`` count for
-/// ``verdict`` predicates. An empty set trusts nothing.
+/// The relays you run, by host, IP range and authserv-id, whose ``Authentication-Results``
+/// headers count as evidence for the verdict columns and ``verdict`` predicates. An empty
+/// ``TrustedRelays()`` trusts nothing.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug, Clone)]
-pub(crate) struct Trust {
+pub(crate) struct TrustedRelays {
     /// The built trust set.
     inner: mboxturbo::TrustSet,
 }
 
-impl Trust {
+impl TrustedRelays {
     /// The core trust set, for the selection that filters with it.
     pub(crate) const fn trust_set(&self) -> &mboxturbo::TrustSet {
         &self.inner
@@ -222,7 +261,7 @@ impl Trust {
 }
 
 #[pymethods]
-impl Trust {
+impl TrustedRelays {
     /// Trusts the given hosts (and their subdomains), IP addresses or CIDR ranges and
     /// authserv-ids; a malformed range raises ``ValueError`` naming it and the byte offset.
     #[new]
@@ -274,21 +313,49 @@ pub(crate) fn header(name: &str) -> PyResult<HeaderBuilder> {
     })
 }
 
-/// A verdict predicate builder for ``method``, one of dmarc, spf, dkim and compauth.
+/// A verdict predicate builder for ``method``: one method word (``'dmarc'``, ``'spf'``,
+/// ``'dkim'``, ``'compauth'``) or an ``AuthMethod`` flag naming one or more, read by member
+/// name. ``ValueError`` for an unknown word or an empty flag, ``TypeError`` for anything else.
 #[pyfunction]
-pub(crate) fn verdict(method: &str) -> PyResult<VerdictBuilder> {
-    let parsed = match method {
-        "dmarc" => VerdictMethod::Dmarc,
-        "spf" => VerdictMethod::Spf,
-        "dkim" => VerdictMethod::Dkim,
-        "compauth" => VerdictMethod::Compauth,
-        unknown => {
-            return Err(PyValueError::new_err(format!(
-                "verdict method must be one of {METHODS}, got {unknown:?}"
-            )));
-        },
+pub(crate) fn verdict(method: &Bound<'_, PyAny>) -> PyResult<VerdictBuilder> {
+    if let Ok(word) = method.extract::<String>() {
+        return Ok(VerdictBuilder {
+            methods: vec![parse_method(&word)?],
+        });
+    }
+    let Ok(members) = method.try_iter() else {
+        return Err(PyTypeError::new_err(format!(
+            "verdict takes an AuthMethod or a method name, not {}",
+            method.get_type().name()?
+        )));
     };
-    Ok(VerdictBuilder { method: parsed })
+    let mut methods = Vec::new();
+    for member in members {
+        let name: String = member?.getattr("name")?.extract()?;
+        let parsed = parse_method(&name.to_ascii_lowercase())?;
+        if !methods.contains(&parsed) {
+            methods.push(parsed);
+        }
+    }
+    if methods.is_empty() {
+        return Err(PyValueError::new_err(
+            "verdict needs at least one AuthMethod; an empty flag names none",
+        ));
+    }
+    Ok(VerdictBuilder { methods })
+}
+
+/// The method `word` names, or `ValueError` listing the method words.
+fn parse_method(word: &str) -> PyResult<VerdictMethod> {
+    match word {
+        "dmarc" => Ok(VerdictMethod::Dmarc),
+        "spf" => Ok(VerdictMethod::Spf),
+        "dkim" => Ok(VerdictMethod::Dkim),
+        "compauth" => Ok(VerdictMethod::Compauth),
+        unknown => Err(PyValueError::new_err(format!(
+            "verdict method must be one of {METHODS}, got {unknown:?}"
+        ))),
+    }
 }
 
 /// The text of a ``str`` or UTF-8 ``bytes`` argument.
@@ -312,4 +379,10 @@ fn invalid(error: &mboxturbo::MboxTurboError) -> PyErr {
         cause = next.source();
     }
     MboxTurboError::new_err(message)
+}
+
+/// The word `verdict` accepts for `method`: its variant name in lower case, which is how
+/// `parse_method` spells every method.
+fn word(method: VerdictMethod) -> String {
+    format!("{method:?}").to_ascii_lowercase()
 }

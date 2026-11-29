@@ -113,7 +113,7 @@ impl ExportWriter {
     }
 }
 
-/// An [`Exporter`] that calls ``begin(schema, out)``, ``write_batch(batch, out)`` and
+/// An [`Exporter`] that calls ``begin(schema, out, extra)``, ``write_batch(batch, out)`` and
 /// ``finish(out)`` on a Python object. A raised exception is recorded in the shared
 /// [`Failure`] and a core error is returned, so the driver discards the staged output.
 pub(crate) struct PythonExporter {
@@ -126,25 +126,41 @@ pub(crate) struct PythonExporter {
     kind: DestinationKind,
     /// The user's exporter.
     object: Py<PyAny>,
+    /// The ``MailboxExporterOptions.extra`` mapping ``begin`` receives after ``out``.
+    options: Py<PyAny>,
+}
+
+/// What a call to the Python exporter passes after `out`.
+#[derive(Debug, Clone, Copy)]
+enum Last {
+    /// The extra options, as ``begin`` takes them.
+    Options,
+    /// Nothing: `out` is the last argument.
+    Out,
 }
 
 /// The `out` argument for a call, with the writer behind it when the destination is a file.
 type Out<'py> = (Bound<'py, PyAny>, Option<Bound<'py, ExportWriter>>);
 
 impl PythonExporter {
-    /// Calls `method` with the arguments `first` (when given) and the output, then moves what
-    /// the call wrote into the staged file; returns how many bytes that was.
+    /// Calls `method` with the arguments `first` (when given), the output and, for `Last::Options`,
+    /// the extra options, then moves what the call wrote into the staged file; returns how many
+    /// bytes that was.
     fn call(
         &self,
         staged: &mut Staged,
         method: &str,
         first: Option<PyResult<Py<PyAny>>>,
+        last: Last,
     ) -> Result<u64, Box<MboxTurboError>> {
         let outcome = Python::attach(|py| {
             let (out, writer) = output(py, staged)?;
             let mut arguments = vec![out];
             if let Some(subject) = first {
                 arguments.insert(0, subject?.into_bound(py));
+            }
+            if matches!(last, Last::Options) {
+                arguments.push(self.options.bind(py).clone());
             }
             drop(
                 self.object
@@ -181,17 +197,20 @@ impl PythonExporter {
         }
     }
 
-    /// An exporter of `kind` over `object` that records its exceptions in `failure`.
+    /// An exporter of `kind` over `object` that records its exceptions in `failure` and hands
+    /// `options` to ``begin``.
     pub(crate) const fn new(
         object: Py<PyAny>,
         kind: DestinationKind,
         failure: Arc<Failure>,
+        options: Py<PyAny>,
     ) -> Self {
         Self {
             carried: 0,
             failure,
             kind,
             object,
+            options,
         }
     }
 }
@@ -209,13 +228,15 @@ impl Exporter for PythonExporter {
             Py::new(py, wrapped).map(Py::into_any)
         });
         self.carried = self
-            .call(staged, "begin", Some(subject))
+            .call(staged, "begin", Some(subject), Last::Options)
             .map_err(|boxed| *boxed)?;
         Ok(())
     }
 
     fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-        let written = self.call(staged, "finish", None).map_err(|boxed| *boxed)?;
+        let written = self
+            .call(staged, "finish", None, Last::Out)
+            .map_err(|boxed| *boxed)?;
         Ok(written.saturating_add(take(&mut self.carried)))
     }
 
@@ -227,7 +248,7 @@ impl Exporter for PythonExporter {
             Py::new(py, wrapped).map(Py::into_any)
         });
         let written = self
-            .call(staged, "write_batch", Some(subject))
+            .call(staged, "write_batch", Some(subject), Last::Out)
             .map_err(|boxed| *boxed)?;
         Ok(written.saturating_add(take(&mut self.carried)))
     }
