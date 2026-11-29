@@ -215,11 +215,11 @@ jobs:
         run: |
           venv_python="$RUNNER_TEMP/cli-venv/bin/python"
           "$RUNNER_TEMP/cli-venv/bin/mboxturbo" --version
-          bin_path="$("$venv_python" -c 'import mboxturbo; print(mboxturbo.find_mboxturbo_bin())')"
-          echo "find_mboxturbo_bin: $bin_path"
+          bin_path="$("$venv_python" -c 'import mboxturbo; print(mboxturbo.find_mboxturbo_binary())')"
+          echo "find_mboxturbo_binary: $bin_path"
           case "$bin_path" in
             "$RUNNER_TEMP/cli-venv/"*) ;;
-            *) echo "::error::find_mboxturbo_bin is outside the venv: $bin_path"; exit 1 ;;
+            *) echo "::error::find_mboxturbo_binary is outside the venv: $bin_path"; exit 1 ;;
           esac
 
   cli-tests:

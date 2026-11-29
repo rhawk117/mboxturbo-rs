@@ -96,17 +96,6 @@ pub(crate) struct MailboxColumnSelection {
     rows: Option<Vec<usize>>,
 }
 
-/// Which catalogue columns `column_names` lists.
-#[derive(Clone, Copy, Debug)]
-enum ColumnGroup {
-    /// Every named column.
-    All,
-    /// The columns selected when none are named.
-    Defaults,
-    /// The columns left out of the defaults.
-    OptIn,
-}
-
 /// The narrowing one ``filter_messages`` call asks for, from its filter arguments.
 #[derive(Debug, Default)]
 struct Wanted {
@@ -433,20 +422,6 @@ impl ParquetExporter {
     }
 }
 
-impl ColumnGroup {
-    /// The group called `group`, or `ValueError` naming the allowed groups.
-    fn parse(group: &str) -> PyResult<Self> {
-        match group {
-            "all" => Ok(Self::All),
-            "defaults" => Ok(Self::Defaults),
-            "opt_in" => Ok(Self::OptIn),
-            other => Err(PyValueError::new_err(format!(
-                "unknown column group {other:?}; expected 'all', 'defaults' or 'opt_in'"
-            ))),
-        }
-    }
-}
-
 /// `exporter` called with no arguments when it is a class, else `exporter` itself.
 fn instantiated<'py>(exporter: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if exporter.cast::<PyType>().is_ok() {
@@ -614,25 +589,6 @@ fn report_progress(
             }
         }
     });
-}
-
-/// The catalogue column names in order: every named column for `all`, the defaults for
-/// `defaults` and the opt-in columns for `opt_in`; `ValueError` for any other group.
-#[pyfunction]
-#[pyo3(signature = (group="all"))]
-pub(crate) fn column_names(group: &str) -> PyResult<Vec<String>> {
-    let columns = match ColumnGroup::parse(group)? {
-        ColumnGroup::Defaults => Column::defaults(),
-        ColumnGroup::All => Column::catalogue(),
-        ColumnGroup::OptIn => Column::catalogue()
-            .into_iter()
-            .filter(Column::is_opt_in)
-            .collect(),
-    };
-    Ok(columns
-        .iter()
-        .map(|column| column.name().into_owned())
-        .collect())
 }
 
 /// A selection of `requested` over every message of `mailbox`, read as `options` says;

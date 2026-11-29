@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from mboxturbo import Mailbox, Message, build_index
+from mboxturbo import Mailbox, Message, index_mbox_file
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pytestmark = pytest.mark.integration
@@ -180,21 +180,21 @@ class TestLeakWarning:
         assert 'ResourceWarning' not in finished.stderr
 
 
-class TestBuildIndex:
+class TestIndexMboxFile:
     def test_the_index_lands_beside_the_mailbox_and_is_reused(
         self, mailbox_writer: MailboxWriter
     ) -> None:
         path = mailbox_writer.write(DRAFTS)
-        written = build_index(path)
+        written = index_mbox_file(path)
         assert written == Path(f'{path}.mbxidx')
         assert written.is_file()
         with Mailbox(path) as reopened:
             assert len(reopened) == len(DRAFTS)
 
-    def test_out_names_the_index_file(self, mailbox_writer: MailboxWriter) -> None:
+    def test_dest_names_the_index_file(self, mailbox_writer: MailboxWriter) -> None:
         path = mailbox_writer.write(DRAFTS)
         target = mailbox_writer.index_path()
-        assert build_index(path, target) == target
+        assert index_mbox_file(path, target) == target
         with Mailbox(path, index=target) as reopened:
             assert [message.subject for message in reopened] == [
                 'first',
@@ -204,9 +204,9 @@ class TestBuildIndex:
 
     def test_a_missing_mailbox_raises_file_not_found(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):
-            build_index(tmp_path / 'absent.mbox')
+            index_mbox_file(tmp_path / 'absent.mbox')
 
     def test_an_unwritable_target_raises(self, mailbox_writer: MailboxWriter) -> None:
         path = mailbox_writer.write(DRAFTS)
         with pytest.raises(OSError):  # noqa: PT011
-            build_index(path, Path(mailbox_writer.directory, 'absent', 'out.mbxidx'))
+            index_mbox_file(path, Path(mailbox_writer.directory, 'absent', 'out.mbxidx'))

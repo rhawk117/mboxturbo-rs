@@ -9,17 +9,17 @@ See Also
 --------
 Mailbox : An indexed, memory-mapped mbox file, usable as a sequence of messages.
 MailboxColumnSelection : Columns and rows of a mailbox, readable as an Arrow stream.
-build_index : Write a mailbox's index file without opening it for reading.
+index_mbox_file : Write a mailbox's index file without opening it for reading.
 """
 
-from mboxturbo._auth import AuthMethod
-from mboxturbo._bin import MboxTurboBinNotFoundError, find_mboxturbo_bin
-from mboxturbo._columns import SOC_COLUMNS
+from mboxturbo._bin import MboxTurboBinNotFoundError, find_mboxturbo_binary
 from mboxturbo._core import (
     Address,
     Attachment,
+    AuthenticationMethod,
     Cancelled,
     CancelToken,
+    Column,
     CorruptIndexError,
     DatetimeRange,
     HeaderBuilder,
@@ -35,10 +35,9 @@ from mboxturbo._core import (
     StaleIndexError,
     TrustedRelays,
     VerdictBuilder,
-    build_index,
-    column_names,
     disable_memory_leak_warnings,
     header,
+    index_mbox_file,
     verdict,
 )
 from mboxturbo._interfaces import (
@@ -50,15 +49,15 @@ from mboxturbo._interfaces import (
 from mboxturbo._type_shed import ColumnSelectionOptions, Compression, ParquetOptions
 
 __all__ = (
-    'SOC_COLUMNS',
     'Address',
     'ArrowBatchLike',
     'ArrowSchemaLike',
     'Attachment',
-    'AuthMethod',
+    'AuthenticationMethod',
     'ByteSink',
     'CancelToken',
     'Cancelled',
+    'Column',
     'ColumnSelectionOptions',
     'Compression',
     'CorruptIndexError',
@@ -79,10 +78,9 @@ __all__ = (
     'StaleIndexError',
     'TrustedRelays',
     'VerdictBuilder',
-    'build_index',
-    'column_names',
     'disable_memory_leak_warnings',
-    'find_mboxturbo_bin',
+    'find_mboxturbo_binary',
     'header',
+    'index_mbox_file',
     'verdict',
 )
