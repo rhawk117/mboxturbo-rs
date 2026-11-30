@@ -48,7 +48,8 @@ table = pa.table(selection)
 frame = pl.DataFrame(selection)
 duckdb.sql('select subject, len(received) as hops from selection')
 selection.use_exporter(
-    ParquetExporter, MailboxExporterOptions('inbox.parquet', extra={'compression': 'zstd'})
+    ParquetExporter,
+    MailboxExporterOptions('inbox.parquet', extra={'compression': 'zstd'}),
 )
 
 from datetime import UTC, datetime
@@ -145,7 +146,7 @@ UV_PROJECT_ENVIRONMENT=.venv-ft uv run -p 3.14t --no-group polars pytest
 
 Workflows follow the same shape as `mightymodels`:
 - `ci.yml` runs on pull requests to `main` and as a reusable workflow. Lint: `uv run prek run --all-files` (rustfmt, clippy, rustdoc, cargo-deny, cargo-machete, ruff, ty, typos, taplo, shellcheck, actionlint, zizmor). Rust: `cargo test --workspace` and a dry-run package of `mboxturbo-headers`. Python on 3.14 and 3.14t: pytest, plus a `pysentry` audit. CLI: `CLI Extra Install` builds the wheels, installs `mboxturbo[cli]` from them and runs the installed binary, and `CLI Tests` runs `cargo test -p mboxturbo-cli` on Ubuntu, macOS and Windows. It also runs the labeler and the workflow narrator.
-- `cd.yml` (Release) is a manual dispatch from `main` with `recover`, `patch`, `minor` or `major`. It runs CI, then `.github/scripts/release.sh` bumps `pyproject.toml` (the version source of truth) and syncs the Cargo workspace version and both lockfiles. It commits, tags and pushes atomically, builds abi-specific wheels for CPython 3.14 and 3.14t on Linux x86_64/aarch64, macOS arm64/x86_64 and Windows x64, and attaches them to the GitHub Release.
+- `cd.yml` (Release) is a manual dispatch from `main` with `recover`, `alpha`, `patch`, `minor` or `major`. It runs CI, then `.github/scripts/release.sh` bumps `pyproject.toml` (the version source of truth) and syncs the Cargo workspace version and both lockfiles. Cargo gets the SemVer form of the PEP 440 version, for example `0.1.0-alpha.1` for `0.1.0a1`. It commits, tags and pushes atomically, then builds abi-specific wheels for CPython 3.14 and 3.14t on Linux x86_64/aarch64, macOS arm64/x86_64 and Windows x64, plus the `mboxturbo-cli` wheel and an sdist of `mboxturbo`. The `publish-pypi` job publishes them to PyPI, then the `publish-crates` job publishes `mboxturbo-headers` and `mboxturbo` to crates.io. Both jobs skip a version that is already published. The wheels are also attached to the GitHub Release.
 - `weekly-security-scan.yml` audits the uv lockfile with `pysentry` and Cargo dependencies against RustSec, then opens or updates a tracking issue.
 
 Before the first release:
@@ -155,3 +156,12 @@ Before the first release:
 ```sh
 git tag -a v0.1.0 -m "Release v0.1.0" && git push origin v0.1.0
 ```
+
+Before the first publish, the owner sets up PyPI and crates.io once:
+1. Create the GitHub environments `pypi` and `crates-io` in the repository settings.
+   - Limit the `pypi` environment to deployments from the `main` branch.
+   - Limit the `crates-io` environment to deployments from the `main` branch.
+   - Optionally add yourself as a required reviewer on each environment.
+2. On PyPI, add a pending publisher for `mboxturbo` and another for `mboxturbo-cli`. Use the repository owner and name, workflow `cd.yml` and environment `pypi` for both.
+3. Publish `mboxturbo-headers` and then `mboxturbo` to crates.io by hand once, with `cargo publish --package mboxturbo-headers` and then `cargo publish --package mboxturbo`. Publish the version the first Release dispatch will release: the Cargo workspace version (SemVer, for example `0.1.0-alpha.0`) at the commit that dispatch runs from. Run `cargo publish` from a checkout of that commit, so that `publish-crates` finds that version on crates.io and skips it. The first release is a recover dispatch of this hand-set version, so the version published by hand is the one it releases; a bump mode (alpha, patch, minor, major) releases a newly bumped version instead. crates.io trusted publishing can only be set on a crate that already exists.
+4. On crates.io, configure trusted publishing for both crates: the repository, workflow `cd.yml` and environment `crates-io`. The workflow then skips the hand-published version and publishes later ones.
