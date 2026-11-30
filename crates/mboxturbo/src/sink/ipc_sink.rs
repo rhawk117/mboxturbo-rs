@@ -6,10 +6,10 @@ use arrow_array::RecordBatch;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{ArrowError, SchemaRef};
 
-use crate::encode::{encode_failure, write_stream};
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
-use crate::staging::{DestinationKind, Staged};
+use crate::sink::encode::{encode_failure, write_stream};
+use crate::sink::staging::{DestinationKind, Staged};
 
 /// What error messages call this sink.
 const SINK: &str = "Arrow IPC";

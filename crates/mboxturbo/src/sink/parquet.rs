@@ -9,11 +9,11 @@ use parquet::basic::{Compression as ParquetCompression, ZstdLevel};
 use parquet::errors::ParquetError;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 
-use crate::encode::write_stream;
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
 use crate::pipeline::Compression;
-use crate::staging::{DestinationKind, Staged};
+use crate::sink::encode::write_stream;
+use crate::sink::staging::{DestinationKind, Staged};
 
 /// Rows per row group: 16 batches of the default 8192.
 const ROW_GROUP_ROWS: usize = 0x0002_0000;

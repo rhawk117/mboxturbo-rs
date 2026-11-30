@@ -18,10 +18,10 @@ use memchr::memmem;
 use serde_json::{Value, json};
 
 use crate::columns::Column;
-use crate::encode::{column_index, optional_index};
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
-use crate::staging::{DestinationKind, MANIFEST, Output, Staged};
+use crate::sink::encode::{column_index, optional_index};
+use crate::sink::staging::{DestinationKind, MANIFEST, Output, Staged};
 use crate::width::{narrow, widen};
 
 /// What error messages call this sink.

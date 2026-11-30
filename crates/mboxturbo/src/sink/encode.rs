@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
-use crate::staging::{Output, Staged};
+use crate::sink::staging::{Output, Staged};
 use crate::width::widen;
 
 /// Whether a sink writes binary columns.

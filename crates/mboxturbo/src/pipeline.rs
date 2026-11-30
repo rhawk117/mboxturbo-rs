@@ -327,7 +327,7 @@ mod tests {
     use crate::export::{Export, Exporter};
     use crate::mailbox::Mailbox;
     use crate::selection::Selection;
-    use crate::staging::{Destination, DestinationKind, Staged};
+    use crate::sink::staging::{Destination, DestinationKind, Staged};
 
     /// A bound only a broken implementation reaches: it turns a hang into a failure.
     const STUCK: Duration = Duration::from_secs(60);

@@ -6,10 +6,10 @@ use arrow_array::{Array as _, PrimitiveArray, RecordBatch};
 use arrow_schema::{ArrowError, SchemaRef};
 
 use crate::columns::Column;
-use crate::encode::{column_index, encode_failure, optional_index, write_stream};
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
-use crate::staging::{DestinationKind, Staged};
+use crate::sink::encode::{column_index, encode_failure, optional_index, write_stream};
+use crate::sink::staging::{DestinationKind, Staged};
 use crate::width::narrow;
 
 /// What error messages call this sink.
@@ -106,7 +106,7 @@ mod tests {
     use super::MboxExporter;
     use crate::error::MboxTurboError;
     use crate::export::Exporter as _;
-    use crate::staging::{Destination, Overwrite};
+    use crate::sink::staging::{Destination, Overwrite};
 
     /// A batch of two messages at mailbox positions 40 and 41, the second with no raw value.
     fn batch_with_a_null() -> RecordBatch {

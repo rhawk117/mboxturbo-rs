@@ -4,10 +4,10 @@ use arrow_array::RecordBatch;
 use arrow_schema::{ArrowError, SchemaRef};
 use serde_json::Value;
 
-use crate::encode::{Binary, cell_value, check_encodable, encode_failure, write_stream};
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
-use crate::staging::{DestinationKind, Staged};
+use crate::sink::encode::{Binary, cell_value, check_encodable, encode_failure, write_stream};
+use crate::sink::staging::{DestinationKind, Staged};
 
 /// What error messages call this sink.
 const SINK: &str = "JSONL";
@@ -91,8 +91,8 @@ mod tests {
     use arrow_schema::{Field, Schema};
 
     use super::encode_batch;
-    use crate::encode::fixtures::sets_column;
-    use crate::encode::{Binary, is_encodable};
+    use crate::sink::encode::fixtures::sets_column;
+    use crate::sink::encode::{Binary, is_encodable};
 
     #[test]
     fn a_list_of_structs_is_an_array_of_objects_with_null_fields_and_nested_lists() {

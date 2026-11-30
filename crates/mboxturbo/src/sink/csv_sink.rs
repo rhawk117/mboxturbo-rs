@@ -4,10 +4,10 @@ use arrow_array::{Array, RecordBatch};
 use arrow_schema::{ArrowError, SchemaRef};
 use serde_json::Value;
 
-use crate::encode::{Binary, cell_value, check_encodable, encode_failure, write_stream};
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
-use crate::staging::{DestinationKind, Staged};
+use crate::sink::encode::{Binary, cell_value, check_encodable, encode_failure, write_stream};
+use crate::sink::staging::{DestinationKind, Staged};
 
 /// What error messages call this sink.
 const SINK: &str = "CSV";
@@ -126,8 +126,8 @@ fn push_field(buffer: &mut Vec<u8>, index: usize, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::{FormulaEscaping, cell_text};
-    use crate::encode::fixtures::sets_column;
-    use crate::encode::{Binary, is_encodable};
+    use crate::sink::encode::fixtures::sets_column;
+    use crate::sink::encode::{Binary, is_encodable};
 
     #[test]
     fn a_list_of_structs_is_one_compact_json_cell() {
