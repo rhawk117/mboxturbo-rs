@@ -8,7 +8,7 @@ mod ipc_sink;
 mod jsonl_sink;
 mod mbox_sink;
 mod parquet;
-pub(crate) mod staging;
+mod staging;
 
 pub use self::csv_sink::{CsvExporter, FormulaEscaping};
 pub use self::eml_sink::EmlExporter;

@@ -12,7 +12,7 @@ use arrow_schema::SchemaRef;
 use crate::error::MboxTurboError;
 use crate::mailbox::{Mailbox, Selection};
 use crate::pipeline::{BatchReader, Pipeline};
-use crate::sink::staging::{Destination, DestinationKind, ExportSummary, Overwrite, Staged};
+use crate::sink::{Destination, DestinationKind, ExportSummary, Overwrite, Staged};
 use crate::width::widen;
 
 /// A flag that asks a running export to stop, shared between clones and threads.

@@ -331,7 +331,7 @@ mod tests {
     use crate::error::MboxTurboError;
     use crate::export::{Export, Exporter};
     use crate::mailbox::{Mailbox, Selection};
-    use crate::sink::staging::{Destination, DestinationKind, Staged};
+    use crate::sink::{Destination, DestinationKind, Staged};
 
     /// A bound only a broken implementation reaches: it turns a hang into a failure.
     const STUCK: Duration = Duration::from_secs(60);
