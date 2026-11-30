@@ -34,7 +34,6 @@ mod selection;
 mod sink;
 mod stream;
 mod structured;
-mod verdict;
 mod width;
 
 pub use builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};

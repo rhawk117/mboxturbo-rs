@@ -2,6 +2,7 @@
 //! headers. The field layouts are defined here once and documented on the `Column` variants.
 
 mod received;
+pub(crate) mod verdict;
 
 use std::sync::Arc;
 
@@ -20,9 +21,9 @@ pub(crate) use received::{
     received_hops_type, received_spf_parsed_type,
 };
 
+use self::verdict::{decide_results, trusted_entry};
 use crate::message::fields::{Mail, strip_line_break};
 use crate::message::record::{ColumnBuilder, Record};
-use crate::verdict::{decide_results, trusted_entry};
 use crate::width::widen;
 
 /// The `ARC-Authentication-Results` header name, lowercase.

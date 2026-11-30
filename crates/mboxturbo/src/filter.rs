@@ -16,7 +16,7 @@ use crate::mailbox::{DateRange, Mailbox};
 use crate::message::fields::{raw_headers, unfold};
 use crate::predicates::Predicate;
 use crate::selection::Selection;
-use crate::verdict::{AUTHENTICATION_RESULTS, RECEIVED, verdict_is};
+use crate::structured::verdict::{AUTHENTICATION_RESULTS, RECEIVED, verdict_is};
 #[cfg(feature = "test-probes")]
 use crate::width::widen;
 
