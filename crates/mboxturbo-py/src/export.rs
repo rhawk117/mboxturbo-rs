@@ -13,6 +13,8 @@
               signature in this module has that many"
 )]
 
+mod exporter;
+
 use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,8 +31,8 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyMapping, PyTuple, PyType};
 
+use self::exporter::{Failure, PythonExporter};
 use crate::errors::into_py_err;
-use crate::exporter::{Failure, PythonExporter};
 use crate::policy::{
     DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions, Seconds, SelectionOptions,
     relays_of,
