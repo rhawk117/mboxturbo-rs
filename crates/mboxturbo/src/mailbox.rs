@@ -9,13 +9,13 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 
 use crate::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
-use crate::date_bounds::DateBounds;
 use crate::error::MboxTurboError;
+use crate::filter::date_bounds::DateBounds;
+use crate::filter::selection::Selection;
 use crate::hint;
 use crate::index::{BlockSize, Cursor, Fingerprint, Index};
 use crate::mapping::map_read_only;
 use crate::message::Message;
-use crate::selection::Selection;
 
 /// The line that opens every message.
 const SEPARATOR: &[u8; 5] = b"From ";

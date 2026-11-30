@@ -4,8 +4,8 @@
 use mboxturbo_headers::AuthMethod;
 use serde::{Deserialize, Serialize};
 
+use super::Compiled;
 use crate::error::{MboxTurboError, PredicateFault};
-use crate::filter::Compiled;
 
 /// The authentication method a [`Predicate::Verdict`] reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

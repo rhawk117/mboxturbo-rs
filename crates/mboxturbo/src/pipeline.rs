@@ -16,12 +16,12 @@ use mboxturbo_headers::TrustSet;
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
+use crate::filter::selection::{Plan, Selection};
 use crate::mailbox::Mailbox;
 use crate::message::fields::{
     Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator,
 };
 use crate::message::record::{ColumnBuilder, Record};
-use crate::selection::{Plan, Selection};
 use crate::stream::Ordered;
 
 /// Parquet page compression.
@@ -327,8 +327,8 @@ mod tests {
     use crate::columns::Column;
     use crate::error::MboxTurboError;
     use crate::export::{Export, Exporter};
+    use crate::filter::selection::Selection;
     use crate::mailbox::Mailbox;
-    use crate::selection::Selection;
     use crate::sink::staging::{Destination, DestinationKind, Staged};
 
     /// A bound only a broken implementation reaches: it turns a hang into a failure.

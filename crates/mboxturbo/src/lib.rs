@@ -19,7 +19,6 @@
 
 mod builder;
 mod columns;
-mod date_bounds;
 mod error;
 mod export;
 mod filter;
@@ -29,8 +28,6 @@ mod mailbox;
 mod mapping;
 mod message;
 mod pipeline;
-mod predicates;
-mod selection;
 mod sink;
 mod stream;
 mod structured;
@@ -38,17 +35,17 @@ mod width;
 
 pub use builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
 pub use columns::{Column, UnknownColumn};
-pub use date_bounds::DateBounds;
 pub use error::{Corruption, MboxTurboError, PredicateFault};
 pub use export::{CancelToken, Export, Exporter, Progress};
+pub use filter::date_bounds::DateBounds;
+pub use filter::predicates::{Predicate, VerdictMethod};
+pub use filter::selection::Selection;
 pub use filter::{Filter, Narrowed, Narrowing};
 pub use index::{BlockSize, Fingerprint, Index, IndexBytes};
 pub use mailbox::{DateRange, Mailbox, ParsedBatch};
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{Address, Attachment, Message, Timestamp};
 pub use pipeline::{BatchReader, Compression, Pipeline};
-pub use predicates::{Predicate, VerdictMethod};
-pub use selection::Selection;
 pub use sink::csv_sink::{CsvExporter, FormulaEscaping};
 pub use sink::eml_sink::EmlExporter;
 pub use sink::ipc_sink::IpcExporter;
