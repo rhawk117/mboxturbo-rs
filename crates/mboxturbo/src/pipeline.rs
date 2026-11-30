@@ -3,6 +3,7 @@
 //! [`ParquetExporter`](crate::ParquetExporter) for files.
 
 mod builders;
+mod stream;
 
 use std::fmt::Debug;
 use std::ops::Range;
@@ -13,6 +14,7 @@ use arrow_schema::{ArrowError, Schema, SchemaRef};
 use builders::column_builder;
 use mail_parser::{HeaderForm, HeaderName, MessageParser};
 use mboxturbo_headers::TrustSet;
+use stream::Ordered;
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
@@ -22,7 +24,6 @@ use crate::message::fields::{
     Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator,
 };
 use crate::message::record::{ColumnBuilder, Record};
-use crate::stream::Ordered;
 
 /// Parquet page compression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

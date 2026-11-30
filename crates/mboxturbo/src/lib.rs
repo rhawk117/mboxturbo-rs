@@ -29,7 +29,6 @@ mod mapping;
 mod message;
 mod pipeline;
 mod sink;
-mod stream;
 mod structured;
 mod width;
 
