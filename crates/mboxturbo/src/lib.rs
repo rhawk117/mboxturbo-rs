@@ -17,7 +17,6 @@
               uses syn 3"
 )]
 
-mod builder;
 mod columns;
 mod error;
 mod export;
@@ -32,7 +31,6 @@ mod sink;
 mod structured;
 mod width;
 
-pub use builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
 pub use columns::{Column, UnknownColumn};
 pub use error::{Corruption, MboxTurboError, PredicateFault};
 pub use export::{CancelToken, Export, Exporter, Progress};
@@ -41,6 +39,7 @@ pub use filter::predicates::{Predicate, VerdictMethod};
 pub use filter::selection::Selection;
 pub use filter::{Filter, Narrowed, Narrowing};
 pub use index::{BlockSize, Fingerprint, Index, IndexBytes};
+pub use mailbox::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
 pub use mailbox::{DateRange, Mailbox, ParsedBatch};
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{Address, Attachment, Message, Timestamp};
