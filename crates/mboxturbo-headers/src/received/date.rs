@@ -8,8 +8,7 @@
 
 use std::ops::RangeInclusive;
 
-use crate::issue::{Issue, IssueKind, Parsed};
-use crate::tokenize::{Token, TokenKind, bound, slice_checked, tokenize};
+use crate::shared::{Issue, IssueKind, Parsed, Token, TokenKind, bound, slice_checked, tokenize};
 
 /// Seconds in a day.
 const DAY_SECONDS: i64 = 86_400;
@@ -988,8 +987,7 @@ mod tests {
     use super::{
         Instant, civil_from_days, clean_instant, parse_date, parse_general, rfc3339, rfc3339_micros,
     };
-    use crate::caps::{Cap, MAX_HEADER_BYTES};
-    use crate::issue::{Issue, IssueKind};
+    use crate::shared::{Cap, Issue, IssueKind, MAX_HEADER_BYTES};
 
     /// 2024-01-01T12:00:00Z.
     const NOON: i64 = 1_704_110_400;

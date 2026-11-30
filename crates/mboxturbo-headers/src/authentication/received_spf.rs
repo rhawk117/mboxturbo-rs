@@ -10,9 +10,7 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 use std::str::from_utf8;
 
-use crate::caps::{Cap, MAX_ENTRIES};
-use crate::issue::{Issue, IssueKind, Parsed};
-use crate::tokenize::{Token, TokenKind, tokenize};
+use crate::shared::{Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, Token, TokenKind, tokenize};
 
 /// Results with a dedicated variant, matched ASCII case-insensitively.
 static RESULTS: [(&str, SpfResult<'static>); 7] = [
@@ -382,8 +380,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
     use super::{ReceivedSpf, SpfResult, parse_received_spf};
-    use crate::caps::{Cap, MAX_ENTRIES};
-    use crate::issue::{IssueKind, Parsed};
+    use crate::shared::{Cap, IssueKind, MAX_ENTRIES, Parsed};
 
     const GREETING_KEY: &str = "helo";
 

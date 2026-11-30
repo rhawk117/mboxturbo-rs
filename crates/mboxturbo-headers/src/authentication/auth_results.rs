@@ -8,10 +8,9 @@
 use std::borrow::Cow;
 use std::str::from_utf8;
 
-use crate::caps::{Cap, MAX_ENTRIES};
-use crate::issue::{Issue, IssueKind, Parsed};
-use crate::tokenize::{Token, TokenKind, tokenize};
-use crate::trust::TrustSet;
+use crate::shared::{
+    Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, Token, TokenKind, TrustSet, tokenize,
+};
 
 /// Authentication methods with a dedicated variant, matched ASCII case-insensitively.
 static METHODS: [(&str, AuthMethod<'static>); 9] = [
@@ -588,9 +587,7 @@ mod tests {
         AuthMethod, AuthResult, AuthenticationResults, METHODS, RESULTS, ResInfo, TrustStatus,
         parse_authentication_results,
     };
-    use crate::caps::{Cap, MAX_ENTRIES};
-    use crate::issue::{IssueKind, Parsed};
-    use crate::trust::TrustSet;
+    use crate::shared::{Cap, IssueKind, MAX_ENTRIES, Parsed, TrustSet};
 
     const MEBIBYTE: usize = 1 << 20;
 

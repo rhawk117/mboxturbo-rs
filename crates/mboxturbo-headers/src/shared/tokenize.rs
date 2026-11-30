@@ -7,8 +7,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::caps::{Cap, MAX_COMMENT_DEPTH, MAX_HEADER_BYTES};
-use crate::issue::{Issue, IssueKind, Parsed};
+use crate::shared::{Cap, Issue, IssueKind, MAX_COMMENT_DEPTH, MAX_HEADER_BYTES, Parsed};
 
 /// What a [`Token`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -401,8 +400,7 @@ mod tests {
     use std::iter::repeat_n;
 
     use super::{Token, TokenKind, slice_checked, tokenize};
-    use crate::caps::{Cap, MAX_COMMENT_DEPTH, MAX_HEADER_BYTES};
-    use crate::issue::{Issue, IssueKind};
+    use crate::shared::{Cap, Issue, IssueKind, MAX_COMMENT_DEPTH, MAX_HEADER_BYTES};
 
     fn shape(value: &[u8]) -> Vec<(TokenKind, String)> {
         tokenize(value)

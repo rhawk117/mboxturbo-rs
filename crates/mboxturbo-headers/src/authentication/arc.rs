@@ -7,12 +7,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use crate::auth_results::{AuthenticationResults, parse_authentication_results};
-use crate::caps::{Cap, MAX_ENTRIES};
-use crate::dkim::{TagList, parse_tag_list};
-use crate::issue::{ArcPart, ArcProblem, Issue, IssueKind, Parsed};
-use crate::tokenize::bound;
-use crate::trust::TrustSet;
+use super::{AuthenticationResults, TagList, parse_authentication_results, parse_tag_list};
+use crate::shared::{
+    ArcPart, ArcProblem, Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, TrustSet, bound,
+};
 
 /// Highest instance number RFC 8617 allows.
 const MAX_INSTANCE: u8 = 50;
@@ -363,9 +361,10 @@ pub fn parse_arc_sets<'src>(
 #[cfg(test)]
 mod tests {
     use super::{ArcHeader, ArcSet, ChainValidation, parse_arc_sets};
-    use crate::caps::{Cap, MAX_ENTRIES, MAX_HEADER_BYTES};
-    use crate::dkim::Tag;
-    use crate::issue::{ArcPart, ArcProblem, Issue, IssueKind};
+    use crate::authentication::Tag;
+    use crate::shared::{
+        ArcPart, ArcProblem, Cap, Issue, IssueKind, MAX_ENTRIES, MAX_HEADER_BYTES,
+    };
 
     fn seal(instance: u8, cv: &str) -> Vec<u8> {
         format!("i={instance}; a=rsa-sha256; d=hop{instance}.example; s=arc; cv={cv}; b=AAAA")

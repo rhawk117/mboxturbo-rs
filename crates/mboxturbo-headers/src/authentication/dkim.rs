@@ -8,10 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::str::from_utf8;
 
-use crate::caps::{Cap, MAX_ENTRIES};
-use crate::issue::{Issue, IssueKind, Parsed};
-use crate::shared::RequiredTag;
-use crate::tokenize::bound;
+use crate::shared::{Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, RequiredTag, bound};
 
 /// Tags every `DKIM-Signature` must carry (RFC 6376 section 3.5).
 const REQUIRED_TAGS: [RequiredTag; 7] = [
@@ -259,8 +256,8 @@ impl<'src> Pair<'src> {
 /// reports [`IssueKind::RepeatedTag`] at the repeat. Text that is not UTF-8 is decoded lossily
 /// with [`IssueKind::InvalidUtf8`]. Tags beyond [`MAX_ENTRIES`] are dropped and reported once as
 /// [`IssueKind::CapExceeded`] at the first dropped tag. Input past
-/// [`crate::caps::MAX_HEADER_BYTES`] is dropped and reported once as [`IssueKind::CapExceeded`] at
-/// that offset.
+/// [`crate::shared::MAX_HEADER_BYTES`] is dropped and reported once as [`IssueKind::CapExceeded`]
+/// at that offset.
 #[must_use]
 pub fn parse_tag_list(value: &[u8]) -> Parsed<TagList<'_>> {
     let (head, cut) = bound(value);
@@ -335,9 +332,7 @@ const fn trim(bytes: &[u8], base: usize) -> (&[u8], usize) {
 #[cfg(test)]
 mod tests {
     use super::{parse_dkim_signature, parse_tag_list};
-    use crate::caps::{Cap, MAX_ENTRIES, MAX_HEADER_BYTES};
-    use crate::issue::IssueKind;
-    use crate::shared::RequiredTag;
+    use crate::shared::{Cap, IssueKind, MAX_ENTRIES, MAX_HEADER_BYTES, RequiredTag};
 
     const RFC_6376_SECTION_3_5: &str = concat!(
         "v=1; a=rsa-sha256; d=example.net; s=brisbane;\r\n",

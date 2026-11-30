@@ -6,16 +6,19 @@
 //! `for` clauses, and the text after the `;` is the date. The hops are then put in path
 //! order and each is compared with the one before it.
 
+mod date;
+
 use std::borrow::Cow;
 use std::net::IpAddr;
 use std::ops::Range;
 use std::str::from_utf8;
 
-use crate::caps::{Cap, MAX_RECEIVED_HOPS};
-use crate::date::{Instant, parse_date};
-use crate::issue::{Issue, IssueKind, Parsed};
-use crate::tokenize::{Token, TokenKind, bound, tokenize};
-use crate::trust::TrustSet;
+pub use self::date::{
+    Instant, civil_from_days, days_from_civil, parse_date, rfc3339, rfc3339_micros,
+};
+use crate::shared::{
+    Cap, Issue, IssueKind, MAX_RECEIVED_HOPS, Parsed, Token, TokenKind, TrustSet, bound, tokenize,
+};
 
 /// Clause keywords, matched ASCII case-insensitively. `via` names a clause nothing reads.
 static KEYWORDS: [(&str, Clause); 6] = [
@@ -703,9 +706,9 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use super::{Hop, ReceivedHops, parse_received_hops};
-    use crate::caps::{Cap, MAX_HEADER_BYTES, MAX_RECEIVED_HOPS};
-    use crate::issue::{Issue, IssueKind, Parsed};
-    use crate::trust::TrustSet;
+    use crate::shared::{
+        Cap, Issue, IssueKind, MAX_HEADER_BYTES, MAX_RECEIVED_HOPS, Parsed, TrustSet,
+    };
 
     const POSTFIX: &str = concat!(
         "from mail.example.org (mail.example.org [192.0.2.10])\r\n",

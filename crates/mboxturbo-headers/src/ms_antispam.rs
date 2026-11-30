@@ -4,15 +4,13 @@
 //! Both headers are `KEY:VALUE` entries separated by `;`, such as `SCL:1;CIP:192.0.2.10;SRV:;`.
 //! The values are not RFC 5322 structured text (an `SFS` value is a run of parenthesised rule
 //! numbers, not a comment), so the value is split on raw bytes instead of going through
-//! [`crate::tokenize`].
+//! [`crate::shared::tokenize`].
 
 use std::borrow::Cow;
 use std::net::IpAddr;
 use std::str::FromStr;
 
-use crate::caps::{Cap, MAX_ENTRIES};
-use crate::issue::{Issue, IssueKind, Parsed};
-use crate::tokenize::bound;
+use crate::shared::{Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, bound};
 
 /// One `KEY:VALUE` entry, such as `SCL:1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,8 +148,8 @@ impl MsAntispam<'_> {
 /// (`SCL:abc`, `CIP:999.1.1.1`) stays in the list as text and is reported the same way at its
 /// key. Bytes that are not UTF-8 are decoded lossily and reported as [`IssueKind::InvalidUtf8`]
 /// at the entry. More than [`MAX_ENTRIES`] entries are dropped and reported once as
-/// [`IssueKind::CapExceeded`]. Input past [`crate::caps::MAX_HEADER_BYTES`] is dropped and reported
-/// once as [`IssueKind::CapExceeded`]. Work is linear in the length of `value`.
+/// [`IssueKind::CapExceeded`]. Input past [`crate::shared::MAX_HEADER_BYTES`] is dropped and
+/// reported once as [`IssueKind::CapExceeded`]. Work is linear in the length of `value`.
 #[must_use]
 pub fn parse_ms_antispam(value: &[u8]) -> Parsed<MsAntispam<'_>> {
     let (head, mut issues) = bound(value);
@@ -251,8 +249,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use super::parse_ms_antispam;
-    use crate::caps::{Cap, MAX_ENTRIES, MAX_HEADER_BYTES};
-    use crate::issue::{Issue, IssueKind};
+    use crate::shared::{Cap, Issue, IssueKind, MAX_ENTRIES, MAX_HEADER_BYTES};
 
     const FOREFRONT: &str = concat!(
         "CIP:192.0.2.10;CTRY:US;LANG:en;SCL:1;SRV:;IPV:NLI;SFV:NSPM;H:mail.example.com;",
