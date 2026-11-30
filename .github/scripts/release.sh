@@ -51,7 +51,7 @@ validate_release_context() {
   [[ "${REPOSITORY_IS_FORK:-true}" == false ]] || panic "Releases are disabled in forks."
 
   case "${VERSION_BUMP}" in
-    recover | major | minor | patch) ;;
+    recover | alpha | major | minor | patch) ;;
     *) panic "Invalid version bump: ${VERSION_BUMP}" ;;
   esac
 }
@@ -66,17 +66,32 @@ cargo_workspace_version() {
   printf '%s\n' "${version}"
 }
 
+cargo_version_for() {
+  local pep440_version="$1"
+  local base='[0-9]+\.[0-9]+\.[0-9]+'
+  local -A prereleases=([a]=alpha [b]=beta [rc]=rc)
+
+  if [[ "${pep440_version}" =~ ^(${base})$ ]]; then
+    printf '%s\n' "${pep440_version}"
+  elif [[ "${pep440_version}" =~ ^(${base})(a|b|rc)(0|[1-9][0-9]*)$ ]]; then
+    printf '%s-%s.%s\n' "${BASH_REMATCH[1]}" "${prereleases[${BASH_REMATCH[2]}]}" "${BASH_REMATCH[3]}"
+  else
+    panic "Version ${pep440_version} has no SemVer form for Cargo (expected X.Y.Z, X.Y.ZaN, X.Y.ZbN or X.Y.ZrcN)."
+  fi
+}
+
 validate_current_release() {
   log::step "Validate Current Release"
 
   release_version=$(uv version --project "${PYTHON_PROJECT}" --short)
   release_tag="v${release_version}"
 
-  local cargo_version
+  local expected_cargo_version cargo_version
+  expected_cargo_version=$(cargo_version_for "${release_version}")
   cargo_version=$(cargo_workspace_version)
 
-  [[ "${cargo_version}" == "${release_version}" ]] ||
-    panic "Cargo workspace (${cargo_version}) and Python package (${release_version}) versions differ."
+  [[ "${cargo_version}" == "${expected_cargo_version}" ]] ||
+    panic "Cargo workspace (${cargo_version}) and Python package (${release_version}, Cargo ${expected_cargo_version}) versions differ."
 
   git show-ref --verify --quiet "refs/tags/${release_tag}" ||
     panic "Previous release tag does not exist: ${release_tag}"
@@ -109,7 +124,10 @@ bump_release() {
 synchronize_cargo_version() {
   log::step "Synchronize Cargo Workspace Version"
 
-  awk -v version="${release_version}" '/^\[workspace\.package\]$/ { in_package = 1 }
+  local cargo_version
+  cargo_version=$(cargo_version_for "${release_version}")
+
+  awk -v version="${cargo_version}" '/^\[workspace\.package\]$/ { in_package = 1 }
     /^\[/ && !/^\[workspace\.package\]$/ { in_package = 0 }
     in_package && /^version = / { $0 = "version = \"" version "\"" }
     { print }' "${CARGO_MANIFEST}" >"${CARGO_MANIFEST}.tmp"
@@ -118,10 +136,10 @@ synchronize_cargo_version() {
 
   local updated_cargo_version
   updated_cargo_version=$(cargo_workspace_version)
-  [[ "${updated_cargo_version}" == "${release_version}" ]] ||
-    panic "Cargo workspace version did not update to ${release_version}."
+  [[ "${updated_cargo_version}" == "${cargo_version}" ]] ||
+    panic "Cargo workspace version did not update to ${cargo_version}."
 
-  synchronize_headers_pin
+  synchronize_headers_pin "${cargo_version}"
 
   cargo update --workspace
 
@@ -146,7 +164,9 @@ synchronize_cli_extra_pin() {
 }
 
 synchronize_headers_pin() {
-  awk -v version="${release_version}" '/^mboxturbo-headers = / {
+  local cargo_version="$1"
+
+  awk -v version="${cargo_version}" '/^mboxturbo-headers = / {
       sub(/version = "[^"]*"/, "version = \"=" version "\"")
     }
     { print }' "${CORE_MANIFEST}" >"${CORE_MANIFEST}.tmp"
@@ -159,8 +179,8 @@ synchronize_headers_pin() {
       print substr($0, RSTART + 12, RLENGTH - 13)
       exit
     }' "${CORE_MANIFEST}")
-  [[ "${pinned_version}" == "${release_version}" ]] ||
-    panic "mboxturbo-headers pin did not update to ${release_version}."
+  [[ "${pinned_version}" == "${cargo_version}" ]] ||
+    panic "mboxturbo-headers pin did not update to ${cargo_version}."
 }
 
 record_version_bump() {
