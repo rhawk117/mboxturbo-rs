@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use clap::Args;
 use mboxturbo::MboxTurboError;
 
-use crate::events::Report;
-use crate::failure::{self, Failure};
-use crate::open::open;
-use crate::progress::{self, Feedback};
+use crate::input::open::open;
+use crate::process::failure::{self, Failure};
+use crate::report::events::Report;
+use crate::report::progress::{self, Feedback};
 
 /// The arguments of `mboxturbo show`.
 #[derive(Debug, Args)]

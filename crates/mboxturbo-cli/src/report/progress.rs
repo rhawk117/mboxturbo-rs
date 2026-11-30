@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use mboxturbo::{ExportSummary, IndexOrigin};
 
-use crate::events::{Counts, Throttle};
+use crate::report::events::{Counts, Throttle};
 
 /// The least time between two redraws of the bar.
 const REDRAW_INTERVAL: Duration = Duration::from_millis(250);

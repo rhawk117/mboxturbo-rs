@@ -24,17 +24,10 @@
               uses syn 3"
 )]
 
-mod dates;
-mod events;
-mod exit;
-mod export;
-mod failure;
-mod info;
-mod open;
-mod progress;
-mod select;
-mod show;
-mod signals;
+mod command;
+mod input;
+mod process;
+mod report;
 
 use std::env;
 use std::io::{self, Write as _};
@@ -42,12 +35,13 @@ use std::process::ExitCode;
 
 use clap::{ColorChoice, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
-use crate::events::Report;
-use crate::export::ExportArgs;
-use crate::failure::Failure;
-use crate::info::InfoArgs;
-use crate::progress::{Environment, Feedback};
-use crate::show::ShowArgs;
+use crate::command::export::ExportArgs;
+use crate::command::info::InfoArgs;
+use crate::command::show::ShowArgs;
+use crate::process::exit;
+use crate::process::failure::Failure;
+use crate::report::events::{self, Report};
+use crate::report::progress::{Environment, Feedback};
 
 /// Exports large mbox files to analysis-friendly formats.
 #[derive(Debug, Parser)]
@@ -102,9 +96,9 @@ fn main() -> ExitCode {
         Report::Text
     };
     let outcome = match &cli.command {
-        Command::Export(args) => export::run(args, report, feedback),
-        Command::Info(args) => info::run(args, report, feedback),
-        Command::Show(args) => show::run(args, report, feedback),
+        Command::Export(args) => command::export::run(args, report, feedback),
+        Command::Info(args) => command::info::run(args, report, feedback),
+        Command::Show(args) => command::show::run(args, report, feedback),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

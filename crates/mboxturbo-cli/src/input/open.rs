@@ -5,8 +5,8 @@ use std::path::Path;
 
 use mboxturbo::{IndexPolicy, Mailbox, MailboxBuilder, MboxTurboError};
 
-use crate::exit::Stage;
-use crate::failure::Failure;
+use crate::process::exit::Stage;
+use crate::process::failure::Failure;
 
 /// Opens the mailbox, with the index at `index` when one is named.
 pub(crate) fn open(path: &Path, index: Option<&Path>) -> Result<Mailbox, Failure> {

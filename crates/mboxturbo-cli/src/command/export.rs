@@ -14,12 +14,12 @@ use mboxturbo::{
     Overwrite, ParquetExporter, Pipeline, Predicate, Progress,
 };
 
-use crate::events::{self, Counts, File, Report, Start, Summary, Throttle};
-use crate::failure::{Failure, signal_failure, stderr_failure, stdout_failure};
-use crate::open::open;
-use crate::progress::{self, Bar, Feedback};
-use crate::signals::Interrupts;
-use crate::{dates, select};
+use crate::input::open::open;
+use crate::input::{dates, select};
+use crate::process::failure::{Failure, signal_failure, stderr_failure, stdout_failure};
+use crate::process::signals::Interrupts;
+use crate::report::events::{self, Counts, File, Report, Start, Summary, Throttle};
+use crate::report::progress::{self, Bar, Feedback};
 
 /// Messages per batch: the unit the pipeline extracts and a sink writes at a time.
 const BATCH_SIZE: usize = 4096;
