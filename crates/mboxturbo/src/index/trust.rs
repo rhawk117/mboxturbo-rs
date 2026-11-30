@@ -8,9 +8,8 @@ use std::sync::Arc;
 use memmap2::Mmap;
 
 use super::format::Layout;
-use super::{Backing, Index};
+use super::{Backing, Fingerprint, Index};
 use crate::error::MboxTurboError;
-use crate::fingerprint::Fingerprint;
 use crate::mapping::map_read_only;
 
 /// Why a sidecar is not mapped.

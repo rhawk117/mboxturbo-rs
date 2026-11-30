@@ -46,9 +46,8 @@ use std::ops::Range;
 
 use xxhash_rust::xxh3::xxh3_64;
 
-use super::{BlockSize, MAGIC, Rejection, codec};
+use super::{BlockSize, Fingerprint, MAGIC, Rejection, codec};
 use crate::error::Corruption;
-use crate::fingerprint::Fingerprint;
 use crate::width::{narrow, widen};
 
 /// Bytes of the header covered by its checksum.
@@ -563,8 +562,8 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
+    use super::super::scan;
     use super::*;
-    use crate::scan;
 
     /// `left + right` for test positions that cannot overflow.
     fn plus(left: usize, right: usize) -> usize {

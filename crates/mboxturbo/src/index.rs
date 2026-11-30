@@ -7,7 +7,9 @@ mod cache;
 mod codec;
 mod cursor;
 mod date;
+mod fingerprint;
 mod format;
+mod scan;
 mod trust;
 
 use std::io::{self, Write as _};
@@ -25,10 +27,10 @@ pub use self::block::BlockSize;
 use self::build::encoded;
 use self::cache::{Cell, Parsed};
 pub(crate) use self::cursor::Cursor;
+pub use self::fingerprint::Fingerprint;
 use self::format::{Layout, Section};
+use self::scan::Parallelism;
 use crate::error::{Corruption, MboxTurboError};
-use crate::fingerprint::Fingerprint;
-use crate::scan::Parallelism;
 use crate::width::{narrow, widen};
 
 /// First eight bytes of every index file.
@@ -731,11 +733,9 @@ mod tests {
     use proptest::prelude::*;
     use tempfile::TempDir;
 
-    use super::{BlockSize, Index, Section, format};
+    use super::{BlockSize, Fingerprint, Index, Section, format, scan};
     use crate::error::MboxTurboError;
-    use crate::fingerprint::Fingerprint;
     use crate::mapping::map_read_only;
-    use crate::scan;
     use crate::width::{narrow, widen};
 
     /// Messages in the fixture: two full blocks of 256 and a short third block.

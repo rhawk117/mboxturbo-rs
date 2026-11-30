@@ -141,7 +141,7 @@ fn starts_in_segment(contents: &[u8], segment: Range<usize>, finder: &Finder<'_>
 /// Declared beside `tests` because a path attribute inside an inline module resolves through a
 /// directory that does not exist.
 #[cfg(test)]
-#[path = "../tests/common/mod.rs"]
+#[path = "../../tests/common/mod.rs"]
 mod common;
 
 #[cfg(test)]
