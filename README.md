@@ -48,7 +48,8 @@ table = pa.table(selection)
 frame = pl.DataFrame(selection)
 duckdb.sql('select subject, len(received) as hops from selection')
 selection.use_exporter(
-    ParquetExporter, MailboxExporterOptions('inbox.parquet', extra={'compression': 'zstd'})
+    ParquetExporter,
+    MailboxExporterOptions('inbox.parquet', extra={'compression': 'zstd'}),
 )
 
 from datetime import UTC, datetime

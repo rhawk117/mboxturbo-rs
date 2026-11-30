@@ -30,7 +30,7 @@ import subprocess
 import mboxturbo
 
 binary = mboxturbo.find_mboxturbo_binary()
-subprocess.run([binary, "info", "mail.mbox"], check=True)
+subprocess.run([binary, 'info', 'mail.mbox'], check=True)
 ```
 
 <!-- Source: crates/mboxturbo-py/src/mboxturbo/_bin.py and crates/mboxturbo-py/tests/integration/packaging/test_find_bin.py. -->
