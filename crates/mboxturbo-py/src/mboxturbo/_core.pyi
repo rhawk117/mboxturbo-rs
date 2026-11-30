@@ -6,13 +6,8 @@ from pathlib import Path
 from types import CapsuleType
 from typing import ClassVar, Literal, Self, final, overload
 
-from mboxturbo import (
-    AuthMethod,
-    ByteSink,
-    ColumnSelectionOptions,
-    MailboxExporter,
-    ParquetOptions,
-)
+from mboxturbo._interfaces import ByteSink, MailboxExporter
+from mboxturbo._type_shed import ColumnSelectionOptions, ParquetOptions
 
 type StrPath = str | PathLike[str]
 type AuthMethodName = Literal['dmarc', 'spf', 'dkim', 'compauth']
@@ -231,8 +226,8 @@ class VerdictBuilder:
 
     Use ``equals`` for one method and ``all_equal`` for several::
 
-        verdict(AuthMethod.DMARC).equals('pass')
-        verdict(AuthMethod.DMARC | AuthMethod.SPF).all_equal('pass')
+        verdict(AuthenticationMethod.DMARC).equals('pass')
+        verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal('pass')
 
     For "any of them", combine single-method predicates with ``|``.
     """
@@ -273,6 +268,50 @@ class VerdictBuilder:
             same predicate ``equals`` gives.
         """
 
+@final
+class AuthenticationMethod:
+    """A set of the authentication methods ``verdict`` reads, held in one byte.
+
+    Start from the class attributes and combine them with ``|``:
+    ``verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal('pass')``
+    holds only when both trusted verdicts are ``pass``. ``&`` intersects two sets,
+    iteration yields the single methods in the order below, and an empty set is falsy.
+    The class cannot be instantiated, so a set never holds an unknown method.
+
+    Attributes
+    ----------
+    DMARC
+        The ``dmarc`` result.
+    SPF
+        The ``spf`` result.
+    DKIM
+        The ``dkim`` result.
+    COMPAUTH
+        The ``compauth`` result of Microsoft's composite authentication.
+    ALL
+        Every method above.
+    """
+
+    DMARC: ClassVar[AuthenticationMethod]
+    SPF: ClassVar[AuthenticationMethod]
+    DKIM: ClassVar[AuthenticationMethod]
+    COMPAUTH: ClassVar[AuthenticationMethod]
+    ALL: ClassVar[AuthenticationMethod]
+    @property
+    def name(self) -> str | None:
+        """The member names joined by ``|``, such as ``'DMARC|SPF'``.
+
+        ``None`` for an empty set.
+        """
+    def __or__(self, other: AuthenticationMethod) -> AuthenticationMethod: ...
+    def __and__(self, other: AuthenticationMethod) -> AuthenticationMethod: ...
+    def __contains__(self, other: AuthenticationMethod) -> bool: ...
+    def __iter__(self) -> Iterator[AuthenticationMethod]: ...
+    def __len__(self) -> int: ...
+    def __bool__(self) -> bool: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+
 def header(name: str) -> HeaderBuilder:
     """Start a predicate on header ``name``.
 
@@ -287,14 +326,14 @@ def header(name: str) -> HeaderBuilder:
         The builder whose methods return predicates.
     """
 
-def verdict(method: AuthMethod | AuthMethodName) -> VerdictBuilder:
+def verdict(method: AuthenticationMethod | AuthMethodName) -> VerdictBuilder:
     """Start a predicate on one or more authentication verdicts.
 
     Parameters
     ----------
-    method : AuthMethod or {'dmarc', 'spf', 'dkim', 'compauth'}
-        The methods to read: an ``AuthMethod`` flag, combined with ``|`` for several
-        (``AuthMethod.ALL`` for every one), or one method name.
+    method : AuthenticationMethod or {'dmarc', 'spf', 'dkim', 'compauth'}
+        The methods to read: an ``AuthenticationMethod``, combined with ``|`` for
+        several (``AuthenticationMethod.ALL`` for every one), or one method name.
 
     Returns
     -------
@@ -307,30 +346,87 @@ def verdict(method: AuthMethod | AuthMethodName) -> VerdictBuilder:
     ValueError
         For an unknown method name or an empty flag.
     TypeError
-        For anything but an ``AuthMethod`` or a string.
+        For anything but an ``AuthenticationMethod`` or a string.
     """
 
-def column_names(group: Literal['all', 'defaults', 'opt_in'] = 'all') -> list[str]:
-    """List catalogue column names in order.
+@final
+class Column:
+    """A fixed column of the catalogue, for ``Mailbox.select``.
 
-    Parameters
-    ----------
-    group : {'all', 'defaults', 'opt_in'}, default 'all'
-        Every named column, the columns selected when none are named, or the columns left
-        out of the defaults (``raw`` among them).
+    ``str(member)`` and ``member.value`` give the catalogue name (``'subject'``,
+    ``'verdict_dmarc'``, ...). The static methods return the named groups as tuples in
+    catalogue order. Columns of arbitrary headers have no member; select them as
+    ``'header:<Name>'`` strings. The class cannot be instantiated.
 
-    Returns
-    -------
-    list of str
-        The names, as ``Mailbox.select`` accepts them.
-
-    Raises
-    ------
-    ValueError
-        For any other group.
+    Examples
+    --------
+    ``mailbox.select(Column.security())`` for triage,
+    ``mailbox.select([Column.SUBJECT, Column.FROM, 'header:X-Mailer'])`` for a few.
     """
 
-def build_index(path: StrPath, out: StrPath | None = None) -> Path:
+    POSITION: ClassVar[Column]
+    OFFSET: ClassVar[Column]
+    SIZE: ClassVar[Column]
+    RAW: ClassVar[Column]
+    FROM: ClassVar[Column]
+    TO: ClassVar[Column]
+    CC: ClassVar[Column]
+    REPLY_TO: ClassVar[Column]
+    SUBJECT: ClassVar[Column]
+    DATE: ClassVar[Column]
+    DATE_OFFSET_MINUTES: ClassVar[Column]
+    MESSAGE_ID: ClassVar[Column]
+    RECEIVED: ClassVar[Column]
+    AUTHENTICATION_RESULTS: ClassVar[Column]
+    RECEIVED_SPF: ClassVar[Column]
+    DKIM_SIGNATURE: ClassVar[Column]
+    RETURN_PATH: ClassVar[Column]
+    TEXT: ClassVar[Column]
+    HTML: ClassVar[Column]
+    ATTACHMENT_NAMES: ClassVar[Column]
+    ATTACHMENT_TYPES: ClassVar[Column]
+    ATTACHMENT_SIZES: ClassVar[Column]
+    ATTACHMENT_SHA256: ClassVar[Column]
+    AUTH_RESULTS: ClassVar[Column]
+    ARC_SETS: ClassVar[Column]
+    DKIM_SIGNATURES: ClassVar[Column]
+    RECEIVED_HOPS: ClassVar[Column]
+    RECEIVED_SPF_PARSED: ClassVar[Column]
+    MICROSOFT_ANTISPAM: ClassVar[Column]
+    VERDICT_DMARC: ClassVar[Column]
+    VERDICT_SPF: ClassVar[Column]
+    VERDICT_DKIM: ClassVar[Column]
+    VERDICT_COMPAUTH: ClassVar[Column]
+    @property
+    def value(self) -> str:
+        """The catalogue name, as ``Mailbox.select`` accepts it."""
+    @staticmethod
+    def all() -> tuple[Column, ...]:
+        """Every catalogue column."""
+    @staticmethod
+    def defaults() -> tuple[Column, ...]:
+        """The columns ``select()`` takes with no argument: those needing only headers."""
+    @staticmethod
+    def body() -> tuple[Column, ...]:
+        """The body and attachment columns, which need the full MIME parse.
+
+        They are in neither the defaults nor the opt-in group.
+        """
+    @staticmethod
+    def opt_in() -> tuple[Column, ...]:
+        """The columns never selected unless named: ``raw`` and the structured ones."""
+    @staticmethod
+    def security() -> tuple[Column, ...]:
+        """The columns for security triage.
+
+        The defaults plus every opt-in column but ``raw``.
+
+        The verdict columns need ``TrustedRelays`` and are null without them.
+        """
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+
+def index_mbox_file(path: StrPath, dest: StrPath | None = None, /) -> Path:
     """Index an mbox file and write the index.
 
     The mailbox is indexed afresh, in parallel, and the index is written atomically. The
@@ -340,7 +436,7 @@ def build_index(path: StrPath, out: StrPath | None = None) -> Path:
     ----------
     path : str or os.PathLike
         The mbox file.
-    out : str or os.PathLike, optional
+    dest : str or os.PathLike, optional
         Where to write the index. Defaults to ``<path>.mbxidx``, the sidecar
         ``Mailbox(path)`` reuses.
 
@@ -806,7 +902,7 @@ class Mailbox(Sequence[Message]):
 
     def select(
         self,
-        columns: Sequence[str] | None = None,
+        columns: Sequence[Column | str] | None = None,
         *,
         options: ColumnSelectionOptions | None = None,
     ) -> MailboxColumnSelection:
@@ -814,10 +910,11 @@ class Mailbox(Sequence[Message]):
 
         Parameters
         ----------
-        columns : sequence of str, optional
-            Catalogue names (``subject``, ``received``, ``attachment_sha256``, …) or
-            ``header:<Name>`` for any header's raw values. Defaults to every column that
-            needs only headers; ``raw`` is opt-in and never a default.
+        columns : sequence of Column or str, optional
+            ``Column`` members (``Column.security()`` for triage), catalogue names
+            (``'subject'``, ``'received'``, ...) or ``'header:<Name>'`` for any header's
+            raw values. Defaults to ``Column.defaults()``; ``raw`` is opt-in and never a
+            default.
         options : ColumnSelectionOptions, optional
             ``batch_size`` (default 8192) and ``trusted_relays`` (default none). The
             ``batch_size`` and ``trusted_relays`` methods of the result set them too.
@@ -833,8 +930,8 @@ class Mailbox(Sequence[Message]):
             For an unknown column, an unknown option key or a zero ``batch_size``, or once
             closed.
         TypeError
-            When ``options`` is not a mapping or ``trusted_relays`` is not a
-            ``TrustedRelays``.
+            When a column is neither a ``Column`` nor a string, ``options`` is not a
+            mapping or ``trusted_relays`` is not a ``TrustedRelays``.
         """
 
     def save_index(self, path: StrPath) -> None:

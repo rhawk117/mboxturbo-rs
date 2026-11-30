@@ -17,12 +17,30 @@ use std::error::Error;
 use mboxturbo::VerdictMethod;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyIterator, PyList};
 
 use crate::errors::MboxTurboError;
 
 /// The method words `verdict` accepts, in the order its error message lists them.
 const METHODS: &str = "dmarc, spf, dkim, compauth";
+
+/// The `AuthenticationMethod` bit of each single method.
+const DMARC_BIT: u8 = 1;
+/// See [`DMARC_BIT`].
+const SPF_BIT: u8 = 2;
+/// See [`DMARC_BIT`].
+const DKIM_BIT: u8 = 4;
+/// See [`DMARC_BIT`].
+const COMPAUTH_BIT: u8 = 8;
+
+/// Each single method: its bit, its attribute name and the core method it reads, in the order
+/// iteration and `verdict` use.
+const MEMBERS: [(u8, &str, VerdictMethod); 4] = [
+    (DMARC_BIT, "DMARC", VerdictMethod::Dmarc),
+    (SPF_BIT, "SPF", VerdictMethod::Spf),
+    (DKIM_BIT, "DKIM", VerdictMethod::Dkim),
+    (COMPAUTH_BIT, "COMPAUTH", VerdictMethod::Compauth),
+];
 
 /// Which combination `&` or `|` builds.
 #[derive(Debug, Clone, Copy)]
@@ -302,6 +320,107 @@ impl TrustedRelays {
     }
 }
 
+/// A set of the authentication methods ``verdict`` reads, held in one byte. Start from the class
+/// attributes (``DMARC``, ``SPF``, ``DKIM``, ``COMPAUTH``, ``ALL``); ``|`` unites two sets and
+/// ``&`` intersects them, iteration yields the single methods in that order, and an empty set is
+/// falsy. Not constructible, so it never holds a bit outside those four.
+#[pyclass(frozen, eq, module = "mboxturbo")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AuthenticationMethod {
+    /// One bit per method, as in `MEMBERS`.
+    bits: u8,
+}
+
+impl AuthenticationMethod {
+    /// The single methods in this set, in `MEMBERS` order.
+    fn members(self) -> impl Iterator<Item = (u8, &'static str, VerdictMethod)> {
+        MEMBERS
+            .into_iter()
+            .filter(move |&(bit, ..)| self.bits & bit != 0)
+    }
+}
+
+#[pymethods]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "#[pymethods] receivers must be &self or PyRef; pyo3 cannot take a pyclass by value"
+)]
+impl AuthenticationMethod {
+    /// Every method below.
+    #[classattr]
+    const ALL: Self = Self {
+        bits: DMARC_BIT | SPF_BIT | DKIM_BIT | COMPAUTH_BIT,
+    };
+    /// The ``compauth`` result of Microsoft's composite authentication.
+    #[classattr]
+    const COMPAUTH: Self = Self { bits: COMPAUTH_BIT };
+    /// The ``dkim`` result.
+    #[classattr]
+    const DKIM: Self = Self { bits: DKIM_BIT };
+    /// The ``dmarc`` result.
+    #[classattr]
+    const DMARC: Self = Self { bits: DMARC_BIT };
+    /// The ``spf`` result.
+    #[classattr]
+    const SPF: Self = Self { bits: SPF_BIT };
+
+    /// The methods in both sets; empty when they share none.
+    fn __and__(&self, other: &Bound<'_, Self>) -> Self {
+        Self {
+            bits: self.bits & other.get().bits,
+        }
+    }
+
+    /// Whether the set names any method.
+    const fn __bool__(&self) -> bool {
+        self.bits != 0
+    }
+
+    /// Whether every method of ``other`` is in this set.
+    fn __contains__(&self, other: &Bound<'_, Self>) -> bool {
+        other.get().bits & !self.bits == 0
+    }
+
+    /// The bits themselves: equal sets hash equal and distinct sets never collide.
+    fn __hash__(&self) -> u64 {
+        u64::from(self.bits)
+    }
+
+    /// The single methods in the set, in ``MEMBERS`` order.
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
+        let singles = self.members().map(|(bits, ..)| Self { bits });
+        PyList::new(py, singles)?.try_iter()
+    }
+
+    /// The number of single methods in the set.
+    fn __len__(&self) -> usize {
+        self.members().count()
+    }
+
+    /// The methods in either set.
+    fn __or__(&self, other: &Bound<'_, Self>) -> Self {
+        Self {
+            bits: self.bits | other.get().bits,
+        }
+    }
+
+    /// ``<AuthenticationMethod.DMARC|SPF>``, or ``<AuthenticationMethod: empty>``.
+    fn __repr__(&self) -> String {
+        self.name().map_or_else(
+            || "<AuthenticationMethod: empty>".to_owned(),
+            |name| format!("<AuthenticationMethod.{name}>"),
+        )
+    }
+
+    /// The member names joined by ``|`` in ``MEMBERS`` order, such as ``'DMARC|SPF'``; ``None`` for
+    /// an empty set.
+    #[getter]
+    fn name(&self) -> Option<String> {
+        let names: Vec<&str> = self.members().map(|(_, name, _)| name).collect();
+        (!names.is_empty()).then(|| names.join("|"))
+    }
+}
+
 /// A header predicate builder for ``name``; an empty name raises ``ValueError``.
 #[pyfunction]
 pub(crate) fn header(name: &str) -> PyResult<HeaderBuilder> {
@@ -314,8 +433,9 @@ pub(crate) fn header(name: &str) -> PyResult<HeaderBuilder> {
 }
 
 /// A verdict predicate builder for ``method``: one method word (``'dmarc'``, ``'spf'``,
-/// ``'dkim'``, ``'compauth'``) or an ``AuthMethod`` flag naming one or more, read by member
-/// name. ``ValueError`` for an unknown word or an empty flag, ``TypeError`` for anything else.
+/// ``'dkim'``, ``'compauth'``) or an ``AuthenticationMethod`` naming one or more, read in
+/// ``MEMBERS`` order. ``ValueError`` for an unknown word or an empty set, ``TypeError`` for
+/// anything else.
 #[pyfunction]
 pub(crate) fn verdict(method: &Bound<'_, PyAny>) -> PyResult<VerdictBuilder> {
     if let Ok(word) = method.extract::<String>() {
@@ -323,23 +443,16 @@ pub(crate) fn verdict(method: &Bound<'_, PyAny>) -> PyResult<VerdictBuilder> {
             methods: vec![parse_method(&word)?],
         });
     }
-    let Ok(members) = method.try_iter() else {
+    let Ok(set) = method.cast::<AuthenticationMethod>() else {
         return Err(PyTypeError::new_err(format!(
-            "verdict takes an AuthMethod or a method name, not {}",
+            "verdict takes an AuthenticationMethod or a method name, not {}",
             method.get_type().name()?
         )));
     };
-    let mut methods = Vec::new();
-    for member in members {
-        let name: String = member?.getattr("name")?.extract()?;
-        let parsed = parse_method(&name.to_ascii_lowercase())?;
-        if !methods.contains(&parsed) {
-            methods.push(parsed);
-        }
-    }
+    let methods: Vec<VerdictMethod> = set.get().members().map(|(.., verdict)| verdict).collect();
     if methods.is_empty() {
         return Err(PyValueError::new_err(
-            "verdict needs at least one AuthMethod; an empty flag names none",
+            "verdict needs at least one AuthenticationMethod; an empty set names none",
         ));
     }
     Ok(VerdictBuilder { methods })

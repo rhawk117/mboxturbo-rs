@@ -4,13 +4,14 @@ round trips."""
 import json
 import operator
 from collections.abc import Callable
+from typing import Literal
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from mboxturbo import (
-    AuthMethod,
+    AuthenticationMethod,
     MboxTurboError,
     Predicate,
     TrustedRelays,
@@ -100,19 +101,30 @@ def test_verdict_rejects_unknown_method() -> None:
         verdict('arc')  # ty: ignore[invalid-argument-type]
 
 
-@pytest.mark.parametrize('member', list(AuthMethod))
-def test_each_flag_member_reads_the_method_of_its_name(member: AuthMethod) -> None:
-    by_flag = verdict(member).equals('pass')
-    assert by_flag == verdict(member.name.lower()).equals('pass')  # ty: ignore[invalid-argument-type]
+@pytest.mark.parametrize(
+    ('member', 'word'),
+    [
+        (AuthenticationMethod.DMARC, 'dmarc'),
+        (AuthenticationMethod.SPF, 'spf'),
+        (AuthenticationMethod.DKIM, 'dkim'),
+        (AuthenticationMethod.COMPAUTH, 'compauth'),
+    ],
+)
+def test_each_member_reads_the_method_of_its_name(
+    member: AuthenticationMethod, word: Literal['dmarc', 'spf', 'dkim', 'compauth']
+) -> None:
+    assert verdict(member).equals('pass') == verdict(word).equals('pass')
 
 
 def test_several_flags_require_every_method_with_all_equal() -> None:
-    both = verdict(AuthMethod.DMARC | AuthMethod.SPF).all_equal('pass')
+    both = verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal(
+        'pass'
+    )
     assert both == verdict('dmarc').equals('pass') & verdict('spf').equals('pass')
 
 
 def test_all_flag_names_every_method() -> None:
-    every = json.loads(verdict(AuthMethod.ALL).all_equal('pass').to_json())
+    every = json.loads(verdict(AuthenticationMethod.ALL).all_equal('pass').to_json())
     assert [arg['method'] for arg in every['args']] == [
         'dmarc',
         'spf',
@@ -123,20 +135,64 @@ def test_all_flag_names_every_method() -> None:
 
 def test_equals_on_several_methods_points_at_all_equal() -> None:
     with pytest.raises(ValueError, match=r'2 methods \(dmarc, spf\).*all_equal'):
-        verdict(AuthMethod.DMARC | AuthMethod.SPF).equals('pass')
+        verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).equals('pass')
 
 
 def test_all_equal_on_one_method_is_equals() -> None:
-    assert verdict(AuthMethod.DKIM).all_equal('fail') == verdict('dkim').equals('fail')
+    assert verdict(AuthenticationMethod.DKIM).all_equal('fail') == verdict('dkim').equals(
+        'fail'
+    )
 
 
 def test_an_empty_flag_is_refused() -> None:
-    with pytest.raises(ValueError, match='at least one AuthMethod'):
-        verdict(AuthMethod(0))
+    with pytest.raises(ValueError, match='at least one AuthenticationMethod'):
+        verdict(AuthenticationMethod.DMARC & AuthenticationMethod.SPF)
+
+
+class TestAuthenticationMethod:
+    def test_or_unites_and_and_intersects(self) -> None:
+        both = AuthenticationMethod.DMARC | AuthenticationMethod.SPF
+        assert both & AuthenticationMethod.SPF == AuthenticationMethod.SPF
+
+    def test_iteration_yields_single_methods_in_member_order(self) -> None:
+        assert list(AuthenticationMethod.ALL) == [
+            AuthenticationMethod.DMARC,
+            AuthenticationMethod.SPF,
+            AuthenticationMethod.DKIM,
+            AuthenticationMethod.COMPAUTH,
+        ]
+
+    def test_name_joins_the_members_in_member_order(self) -> None:
+        both = AuthenticationMethod.SPF | AuthenticationMethod.DMARC
+        assert both.name == 'DMARC|SPF'
+
+    def test_an_empty_set_is_falsy_and_unnamed(self) -> None:
+        empty = AuthenticationMethod.DMARC & AuthenticationMethod.SPF
+        assert (bool(empty), len(empty), empty.name) == (False, 0, None)
+
+    def test_contains_requires_every_method_of_the_operand(self) -> None:
+        both = AuthenticationMethod.DMARC | AuthenticationMethod.SPF
+        assert both in AuthenticationMethod.ALL
+        assert both not in AuthenticationMethod.DMARC
+
+    def test_equal_sets_hash_alike(self) -> None:
+        sets = {
+            AuthenticationMethod.DMARC | AuthenticationMethod.SPF,
+            AuthenticationMethod.SPF | AuthenticationMethod.DMARC,
+        }
+        assert len(sets) == 1
+
+    def test_it_cannot_be_constructed(self) -> None:
+        with pytest.raises(TypeError):
+            AuthenticationMethod()
+
+    def test_or_with_an_int_is_a_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            AuthenticationMethod.DMARC | 1  # ty: ignore[unsupported-operator]
 
 
 def test_verdict_rejects_other_types() -> None:
-    with pytest.raises(TypeError, match='AuthMethod or a method name'):
+    with pytest.raises(TypeError, match='AuthenticationMethod or a method name'):
         verdict(3.5)  # ty: ignore[invalid-argument-type]
 
 

@@ -5,6 +5,7 @@
     reason = "contradicts rustc's unreachable_pub, which is the lint this workspace keeps"
 )]
 
+mod columns;
 mod errors;
 mod export;
 mod exporter;
@@ -18,18 +19,32 @@ use pyo3::prelude::*;
 /// Offset-indexed random access, parallel indexing and Rust-parsed messages for mbox files.
 #[pymodule]
 mod _core {
+    use pyo3::prelude::*;
+    use pyo3::types::PySequence;
+
+    #[pymodule_export]
+    use super::columns::CatalogueColumn;
     #[pymodule_export]
     use super::errors::{Cancelled, CorruptIndexError, MboxTurboError, StaleIndexError};
     #[pymodule_export]
-    use super::export::{CancelToken, MailboxColumnSelection, ParquetExporter, column_names};
+    use super::export::{CancelToken, MailboxColumnSelection, ParquetExporter};
     #[pymodule_export]
-    use super::mailbox::{Mailbox, build_index, disable_memory_leak_warnings};
+    use super::mailbox::{Mailbox, disable_memory_leak_warnings, index_mbox_file};
     #[pymodule_export]
     use super::message::{Address, Attachment, Message};
     #[pymodule_export]
     use super::policy::{DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions};
     #[pymodule_export]
     use super::predicates::{
-        HeaderBuilder, Predicate, TrustedRelays, VerdictBuilder, header, verdict,
+        AuthenticationMethod, HeaderBuilder, Predicate, TrustedRelays, VerdictBuilder, header,
+        verdict,
     };
+
+    /// Registers ``Mailbox`` as a virtual subclass of ``collections.abc.Sequence``, so
+    /// ``isinstance(mailbox, Sequence)`` holds as soon as ``mboxturbo._core`` is imported.
+    /// Raises whatever importing ``collections.abc`` or calling ``register`` raises.
+    #[pymodule_init]
+    fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        PySequence::register::<Mailbox>(module.py())
+    }
 }

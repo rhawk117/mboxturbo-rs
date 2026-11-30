@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import mboxturbo
-from mboxturbo import Mailbox
+from mboxturbo import Column, Mailbox
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pytestmark = pytest.mark.integration
@@ -29,7 +29,7 @@ GUIDE_COLUMNS = (
 
 
 def opt_in_names() -> set[str]:
-    return set(mboxturbo.column_names(group='opt_in'))
+    return {column.value for column in Column.opt_in()}
 
 
 class TestGuide:
@@ -49,19 +49,16 @@ class TestGuide:
         assert opt_in_names() - {'raw'} == set(GUIDE_COLUMNS)
 
 
-class TestSocColumns:
+class TestSecurityColumns:
     def test_select_accepts_the_preset(self, mailbox_writer: MailboxWriter) -> None:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
         mailbox = Mailbox(mailbox_writer.write(drafts))
-        assert mailbox.select(mboxturbo.SOC_COLUMNS).columns == list(
-            mboxturbo.SOC_COLUMNS
-        )
+        assert mailbox.select(Column.security()).columns == [
+            column.value for column in Column.security()
+        ]
 
     def test_the_preset_covers_every_opt_in_column_the_catalogue_knows(self) -> None:
-        assert opt_in_names() - {'raw'} <= set(mboxturbo.SOC_COLUMNS)
-
-    def test_the_preset_is_exported(self) -> None:
-        assert 'SOC_COLUMNS' in mboxturbo.__all__
+        assert opt_in_names() - {'raw'} <= {column.value for column in Column.security()}
 
 
 def documented(owner: object, names: list[str]) -> list[str]:
@@ -80,10 +77,11 @@ class TestDocstrings:
             'HeaderBuilder',
             'VerdictBuilder',
             'TrustedRelays',
-            'AuthMethod',
+            'AuthenticationMethod',
             'ColumnSelectionOptions',
             'CancelToken',
             'Cancelled',
+            'Column',
             'MailboxColumnSelection',
             'DatetimeRange',
             'HeaderFilters',
@@ -91,7 +89,7 @@ class TestDocstrings:
             'MailboxExporterOptions',
             'ParquetExporter',
             'MailboxExporter',
-            'build_index',
+            'index_mbox_file',
             'disable_memory_leak_warnings',
             'header',
             'verdict',

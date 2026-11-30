@@ -19,10 +19,10 @@ from pathlib import Path
 import pyarrow as pa
 
 from mboxturbo import (
-    SOC_COLUMNS,
-    AuthMethod,
+    AuthenticationMethod,
     Cancelled,
     CancelToken,
+    Column,
     DatetimeRange,
     HeaderFilters,
     Mailbox,
@@ -102,7 +102,7 @@ only_mx = TrustedRelays(authserv_ids=['mx.example.org'])
 `header(name)` matches the values of one header (names are case-insensitive) with
 `exists()`, `equals(value)`, `contains(value)`, `startswith(value)` and `matches(pattern)`
 (a regular expression found anywhere in the value). `verdict(method)` matches trusted
-authentication results: pass one `AuthMethod` (`DMARC`, `SPF`, `DKIM`, `COMPAUTH`, or its
+authentication results: pass one `AuthenticationMethod` (`DMARC`, `SPF`, `DKIM`, `COMPAUTH`, or its
 name as a string) and call `equals(result)`, or combine flags with `|` and call
 `all_equal(result)` to require every one of them; `equals` on several methods raises and
 points at `all_equal`. Combine predicates with `&` (both), `|` (either) and `~` (not). A
@@ -113,8 +113,8 @@ predicate never matches without `TrustedRelays`.
 hunt can be stored and shared; predicates compare equal when their JSON is equal.
 
 ```python
-passing = verdict(AuthMethod.DMARC).equals('pass')
-aligned = verdict(AuthMethod.DMARC | AuthMethod.SPF).all_equal('pass')
+passing = verdict(AuthenticationMethod.DMARC).equals('pass')
+aligned = verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal('pass')
 assert aligned == verdict('dmarc').equals('pass') & verdict('spf').equals('pass')
 suspicious = header('Subject').contains('forged') | ~header('Date').exists()
 hunt = passing & ~suspicious
@@ -143,11 +143,11 @@ The verdict columns hold one result word (`pass`, `fail`, `none` ...) each:
 without `TrustedRelays`, and null when no trusted header carries that method, so a forged header
 never sets a verdict.
 
-`mboxturbo.SOC_COLUMNS` is the default columns plus every structured and verdict column,
+`Column.security()` is the default columns plus every structured and verdict column,
 for one call that selects them all:
 
 ```python
-table = pa.table(mailbox.select(SOC_COLUMNS).trusted_relays(only_mx))
+table = pa.table(mailbox.select(Column.security()).trusted_relays(only_mx))
 assert table.column('verdict_dmarc').to_pylist() == ['pass', None, 'fail']
 untrusted = pa.table(mailbox.select(['verdict_dmarc']))
 assert untrusted.column('verdict_dmarc').to_pylist() == [None, None, None]
@@ -179,7 +179,7 @@ selection = (
     .select(['position', 'subject', 'verdict_dmarc'])
     .filter_messages(
         DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 3, tzinfo=UTC)),
-        HeaderFilters(verdict(AuthMethod.DMARC).equals('pass')),
+        HeaderFilters(verdict(AuthenticationMethod.DMARC).equals('pass')),
     )
     .trusted_relays(only_mx)
 )
@@ -205,9 +205,11 @@ reusing one.
 seen: list[tuple[int, int]] = []
 target = work / 'hunt.parquet'
 assert (
-    mailbox.select(SOC_COLUMNS, options={'trusted_relays': only_mx}).use_exporter(
+    mailbox.select(Column.security(), options={'trusted_relays': only_mx}).use_exporter(
         ParquetExporter,
-        MailboxExporterOptions(target, progress=lambda done, total: seen.append((done, total))),
+        MailboxExporterOptions(
+            target, progress=lambda done, total: seen.append((done, total))
+        ),
     )
     == 3
 )

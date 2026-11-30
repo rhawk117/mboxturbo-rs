@@ -25,6 +25,7 @@ use pyo3::exceptions::{PyIndexError, PyOverflowError, PyResourceWarning, PyValue
 use pyo3::prelude::*;
 use pyo3::types::{PySlice, PyTuple};
 
+use crate::columns::requested_name;
 use crate::errors::{closed, into_py_err};
 use crate::export::{MailboxColumnSelection, select_columns};
 use crate::message::Message;
@@ -295,17 +296,26 @@ impl Mailbox {
 
     /// Selects columns over every message, read as ``options`` (a ``ColumnSelectionOptions``
     /// mapping) says; ``None`` columns selects every column that needs only headers. Name columns
-    /// from the catalogue (``subject``, ``received``, ``attachment_sha256``…) or as
-    /// ``header:<Name>`` for any header's raw values; ``ValueError`` for an unknown column or
-    /// option key. Narrow the rows with ``filter_messages``.
+    /// with ``Column`` members, catalogue names (``subject``, ``received``…) or ``header:<Name>``
+    /// for any header's raw values; ``ValueError`` for an unknown column or option key,
+    /// ``TypeError`` for a column that is neither a member nor a string. Narrow the rows with
+    /// ``filter_messages``.
     #[pyo3(signature = (columns = None, *, options = None))]
     fn select(
         &self,
-        columns: Option<Vec<String>>,
+        columns: Option<Vec<Bound<'_, PyAny>>>,
         options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<MailboxColumnSelection> {
         let chosen = SelectionOptions::from_python(options)?;
-        select_columns(self.slot.get()?, columns, chosen)
+        let names = columns
+            .map(|requested| {
+                requested
+                    .iter()
+                    .map(requested_name)
+                    .collect::<PyResult<Vec<_>>>()
+            })
+            .transpose()?;
+        select_columns(self.slot.get()?, names, chosen)
     }
 }
 
@@ -460,17 +470,18 @@ fn clamp(at: isize, len: usize) -> usize {
     len.saturating_sub(at.unsigned_abs())
 }
 
-/// Indexes the mbox at ``path`` afresh and writes the index to ``out`` (``<path>.mbxidx`` when
-/// ``None``) atomically; returns the index path. ``OSError`` when the mbox cannot be read or the
-/// index cannot be written. The interpreter is released while it works.
+/// Indexes the mbox at ``path`` afresh and writes the index to ``dest`` (``<path>.mbxidx`` when
+/// ``None``) atomically; both arguments are positional-only; returns the index path. ``OSError``
+/// when the mbox cannot be read or the index cannot be written. The interpreter is released while
+/// it works.
 #[pyfunction]
-#[pyo3(signature = (path, out = None))]
-pub(crate) fn build_index(
+#[pyo3(signature = (path, dest = None, /))]
+pub(crate) fn index_mbox_file(
     py: Python<'_>,
     path: PathBuf,
-    out: Option<PathBuf>,
+    dest: Option<PathBuf>,
 ) -> PyResult<PathBuf> {
-    let target = out.unwrap_or_else(|| sidecar(&path));
+    let target = dest.unwrap_or_else(|| sidecar(&path));
     py.detach(move || {
         let mailbox = MailboxBuilder::new()
             .index(IndexPolicy::Memory)

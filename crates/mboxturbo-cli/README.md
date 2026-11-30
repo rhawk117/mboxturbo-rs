@@ -22,14 +22,14 @@ cargo install --path crates/mboxturbo-cli
 
 <!-- Source: crates/mboxturbo-cli/Cargo.toml (the mboxturbo bin target), installed from a checkout by cargo install --path. -->
 
-To find the binary from Python, call `mboxturbo.find_mboxturbo_bin()`. It searches the interpreter's scripts directory, the user scripts directory and the scripts directory beside the package. It does not read `PATH`. When nothing is found it raises `mboxturbo.MboxTurboBinNotFoundError`, a `FileNotFoundError` that also derives from `MboxTurboError`.
+To find the binary from Python, call `mboxturbo.find_mboxturbo_binary()`. It searches the interpreter's scripts directory, the user scripts directory and the scripts directory beside the package. It does not read `PATH`. When nothing is found it raises `mboxturbo.MboxTurboBinNotFoundError`, a `FileNotFoundError` that also derives from `MboxTurboError`.
 
 ```python
 import subprocess
 
 import mboxturbo
 
-binary = mboxturbo.find_mboxturbo_bin()
+binary = mboxturbo.find_mboxturbo_binary()
 subprocess.run([binary, "info", "mail.mbox"], check=True)
 ```
 

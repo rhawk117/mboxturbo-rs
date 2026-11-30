@@ -1,4 +1,4 @@
-"""find_mboxturbo_bin locates the CLI in the environment's script directories."""
+"""find_mboxturbo_binary locates the CLI in the environment's script directories."""
 
 import os
 import sysconfig
@@ -41,7 +41,7 @@ def make_executable(directory: Path, mode: int = 0o755) -> Path:
 def test_returns_executable_in_scripts_directory(scripts_dirs: tuple[Path, Path]) -> None:
     expected = make_executable(scripts_dirs[0])
 
-    assert mboxturbo.find_mboxturbo_bin() == expected
+    assert mboxturbo.find_mboxturbo_binary() == expected
 
 
 def test_scripts_directory_wins_over_user_directory(
@@ -50,13 +50,13 @@ def test_scripts_directory_wins_over_user_directory(
     primary = make_executable(scripts_dirs[0])
     make_executable(scripts_dirs[1])
 
-    assert mboxturbo.find_mboxturbo_bin() == primary
+    assert mboxturbo.find_mboxturbo_binary() == primary
 
 
 def test_falls_back_to_user_directory(scripts_dirs: tuple[Path, Path]) -> None:
     expected = make_executable(scripts_dirs[1])
 
-    assert mboxturbo.find_mboxturbo_bin() == expected
+    assert mboxturbo.find_mboxturbo_binary() == expected
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX permission bits')
@@ -64,7 +64,7 @@ def test_non_executable_file_is_skipped(scripts_dirs: tuple[Path, Path]) -> None
     make_executable(scripts_dirs[0], mode=0o644)
     expected = make_executable(scripts_dirs[1])
 
-    assert mboxturbo.find_mboxturbo_bin() == expected
+    assert mboxturbo.find_mboxturbo_binary() == expected
 
 
 def test_finds_executable_in_bin_beside_the_package(
@@ -84,14 +84,14 @@ def test_finds_executable_in_bin_beside_the_package(
     expected = make_executable(bin_dir)
 
     assert not any(primary.iterdir())
-    assert mboxturbo.find_mboxturbo_bin() == expected
+    assert mboxturbo.find_mboxturbo_binary() == expected
 
 
 def test_missing_binary_raises_with_every_searched_directory(
     scripts_dirs: tuple[Path, Path],
 ) -> None:
     with pytest.raises(FileNotFoundError) as caught:
-        mboxturbo.find_mboxturbo_bin()
+        mboxturbo.find_mboxturbo_binary()
 
     assert isinstance(caught.value, mboxturbo.MboxTurboBinNotFoundError)
     assert isinstance(caught.value, mboxturbo.MboxTurboError)
@@ -102,4 +102,4 @@ def test_missing_binary_raises_with_every_searched_directory(
 
 def test_error_class_is_exported() -> None:
     assert 'MboxTurboBinNotFoundError' in mboxturbo.__all__
-    assert 'find_mboxturbo_bin' in mboxturbo.__all__
+    assert 'find_mboxturbo_binary' in mboxturbo.__all__

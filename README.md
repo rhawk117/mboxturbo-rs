@@ -52,23 +52,23 @@ selection.use_exporter(
 )
 
 from datetime import UTC, datetime
-from mboxturbo import DatetimeRange, MailboxExporterOptions, ParquetExporter, column_names
+from mboxturbo import Column, DatetimeRange, MailboxExporterOptions, ParquetExporter
 
-january = mailbox.select(column_names(group='defaults')).filter_messages(
+january = mailbox.select(Column.defaults()).filter_messages(
     DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 2, 1, tzinfo=UTC))
 )
 ```
 
 - `select` returns a reusable selection that any Arrow consumer reads through `__arrow_c_stream__` (verified with pyarrow 26, polars 2.1, DuckDB 2.0, and pandas 3.1 through `DataFrame.from_arrow`). Every read extracts in parallel in Rust; no Python object is created per message.
 - Parsing follows the projection: `position`, `offset` and `size` read only the index, header columns run a header-only parser that skips every header no column needs, and only body or attachment columns pay for the full MIME parse.
-- Columns, in three groups that `mboxturbo.column_names(group=...)` returns (`'defaults'`, `'opt_in'` or `'all'`, the default):
-  - `'defaults'` (what `select()` takes with no argument: every column that needs only headers): `position`, `offset`, `size`, `from`, `to`, `cc`, `reply_to`, `subject`, `date` (UTC, microseconds), `date_offset_minutes`, `message_id`, `received`, `authentication_results`, `received_spf`, `dkim_signature`, `return_path`.
-  - `'opt_in'` (never selected unless named): `raw` (each message's stored bytes, as LargeBinary) and the structured columns `auth_results`, `arc_sets`, `dkim_signatures`, `received_hops`, `received_spf_parsed`, `microsoft_antispam`, `verdict_dmarc`, `verdict_spf`, `verdict_dkim`, `verdict_compauth`; [docs/soc-guide.md](docs/soc-guide.md) describes them.
-  - `'all'` is both groups plus the body and attachment columns that are in neither, which need the full MIME parse and are also never defaulted: `text`, `html`, `attachment_names`, `attachment_types`, `attachment_sizes`, `attachment_sha256`.
+- Columns, as `mboxturbo.Column` members (`Column.SUBJECT`, ...; `str(member)` is the name) or name strings, in groups that `Column`'s static methods return in catalogue order (`Column.security()` is the defaults plus every opt-in column but `raw`):
+  - `Column.defaults()` (what `select()` takes with no argument: every column that needs only headers): `position`, `offset`, `size`, `from`, `to`, `cc`, `reply_to`, `subject`, `date` (UTC, microseconds), `date_offset_minutes`, `message_id`, `received`, `authentication_results`, `received_spf`, `dkim_signature`, `return_path`.
+  - `Column.opt_in()` (never selected unless named): `raw` (each message's stored bytes, as LargeBinary) and the structured columns `auth_results`, `arc_sets`, `dkim_signatures`, `received_hops`, `received_spf_parsed`, `microsoft_antispam`, `verdict_dmarc`, `verdict_spf`, `verdict_dkim`, `verdict_compauth`; [docs/soc-guide.md](docs/soc-guide.md) describes them.
+  - `Column.all()` is both groups plus the `Column.body()` columns that are in neither, which need the full MIME parse and are also never defaulted: `text`, `html`, `attachment_names`, `attachment_types`, `attachment_sizes`, `attachment_sha256`.
   - `header:<Name>` selects the raw values of any header and is not in any list.
-- `select(columns, *, options=ColumnSelectionOptions(batch_size=, trusted_relays=))` picks the columns; `.batch_size(n)` and `.trusted_relays(TrustedRelays(...))` on the selection set the same values, and setting the relays replays earlier filters under them. `verdict(AuthMethod.DMARC).equals('pass')` reads one verdict and `verdict(AuthMethod.DMARC | AuthMethod.SPF).all_equal('pass')` requires several. `MailboxColumnSelection.filter_messages(DatetimeRange(since, until), HeaderFilters(*predicates), Positions([...]))` returns a new, narrower selection: `DatetimeRange` takes timezone-aware datetimes (`since <= date < until` on the index date, so an undated message is dropped once either is given), and filters of one kind intersect.
+- `select(columns, *, options=ColumnSelectionOptions(batch_size=, trusted_relays=))` picks the columns; `.batch_size(n)` and `.trusted_relays(TrustedRelays(...))` on the selection set the same values, and setting the relays replays earlier filters under them. `verdict(AuthenticationMethod.DMARC).equals('pass')` reads one verdict and `verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal('pass')` requires several. `MailboxColumnSelection.filter_messages(DatetimeRange(since, until), HeaderFilters(*predicates), Positions([...]))` returns a new, narrower selection: `DatetimeRange` takes timezone-aware datetimes (`since <= date < until` on the index date, so an undated message is dropped once either is given), and filters of one kind intersect.
 - `use_exporter(ParquetExporter, MailboxExporterOptions(path, ...))` writes atomically while the next batches are extracted on other threads; `extra={'compression': ...}` is `zstd` (default, level 1), `snappy` or `none`. An existing file raises `FileExistsError` unless `overwrite=True`. Any object with `begin(schema, out, extra)`, `write_batch(batch, out)` and `finish(out)` works as an exporter too, passed as an instance or a class.
-- `Mailbox` is a `collections.abc.Sequence` of `Message` (messages compare by raw bytes). Use it with `with` or call `close()`: one garbage-collected while still open raises `ResourceWarning`, which `disable_memory_leak_warnings()` turns off. `build_index(path, out=None)` writes the index file without keeping a mailbox open.
+- `Mailbox` is a `collections.abc.Sequence` of `Message` (messages compare by raw bytes). Use it with `with` or call `close()`: one garbage-collected while still open raises `ResourceWarning`, which `disable_memory_leak_warnings()` turns off. `index_mbox_file(path, out=None)` writes the index file without keeping a mailbox open.
 
 ## Command line
 
