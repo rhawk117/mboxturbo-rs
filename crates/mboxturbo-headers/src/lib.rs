@@ -10,7 +10,7 @@ mod authentication;
 mod encoded_word;
 mod ms_antispam;
 mod received;
-mod shared;
+pub mod shared;
 
 pub use authentication::{
     ArcHeader, ArcSet, AuthMethod, AuthProperty, AuthResult, AuthenticationResults,

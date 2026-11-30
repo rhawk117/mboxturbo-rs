@@ -20,34 +20,30 @@
 mod columns;
 mod error;
 mod export;
-mod filter;
+pub mod filter;
 mod hint;
 mod index;
 mod mailbox;
 mod mapping;
-mod message;
-mod pipeline;
-mod sink;
+pub mod message;
+pub mod pipeline;
+pub mod sink;
 mod structured;
 mod width;
 
 pub use columns::{Column, UnknownColumn};
 pub use error::{Corruption, MboxTurboError, PredicateFault};
 pub use export::{CancelToken, Export, Exporter, Progress};
-pub use filter::date_bounds::DateBounds;
-pub use filter::predicates::{Predicate, VerdictMethod};
-pub use filter::selection::Selection;
-pub use filter::{Filter, Narrowed, Narrowing};
+pub use filter::{DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod};
 pub use index::{BlockSize, Fingerprint, Index, IndexBytes};
-pub use mailbox::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
-pub use mailbox::{DateRange, Mailbox, ParsedBatch};
+pub use mailbox::{
+    BoundaryCheck, DateRange, IndexOrigin, IndexPolicy, IndexSource, Mailbox, MailboxBuilder,
+    ParsedBatch,
+};
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{Address, Attachment, Message, Timestamp};
 pub use pipeline::{BatchReader, Compression, Pipeline};
-pub use sink::csv_sink::{CsvExporter, FormulaEscaping};
-pub use sink::eml_sink::EmlExporter;
-pub use sink::ipc_sink::IpcExporter;
-pub use sink::jsonl_sink::JsonlExporter;
-pub use sink::mbox_sink::MboxExporter;
-pub use sink::parquet::ParquetExporter;
-pub use sink::staging::{Destination, DestinationKind, ExportSummary, Output, Overwrite, Staged};
+pub use sink::{
+    CsvExporter, Destination, DestinationKind, EmlExporter, ExportSummary, FormulaEscaping,
+    IpcExporter, JsonlExporter, MboxExporter, Output, Overwrite, ParquetExporter, Staged,
+};

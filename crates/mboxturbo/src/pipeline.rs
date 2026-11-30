@@ -1,5 +1,7 @@
 //! Columnar extraction: parse only what the selected columns need, in parallel, into Arrow
-//! record batches, and stream them to a consumer. See [`Export`](crate::Export) and
+//! record batches.
+//!
+//! The batches stream to a consumer. See [`Export`](crate::Export) and
 //! [`ParquetExporter`](crate::ParquetExporter) for files.
 
 mod builders;

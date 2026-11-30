@@ -1,7 +1,7 @@
 //! A pass over a mailbox that keeps the messages whose headers satisfy a [`Predicate`].
 
 pub(crate) mod date_bounds;
-pub(crate) mod predicates;
+mod predicates;
 pub(crate) mod selection;
 
 use std::borrow::Cow;
@@ -13,9 +13,9 @@ use mboxturbo_headers::{AuthMethod, TrustSet};
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
 
-use self::date_bounds::DateBounds;
-use self::predicates::Predicate;
-use self::selection::Selection;
+pub use self::date_bounds::DateBounds;
+pub use self::predicates::{Predicate, VerdictMethod};
+pub use self::selection::Selection;
 use crate::error::{MboxTurboError, PredicateFault};
 use crate::export::CancelToken;
 use crate::mailbox::{DateRange, Mailbox};

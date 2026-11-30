@@ -12,9 +12,5 @@ pub use self::caps::{
 pub use self::issue::{ArcPart, ArcProblem, Issue, IssueKind, Parsed};
 pub use self::required_tag::RequiredTag;
 pub use self::tokenize::{Token, TokenKind, tokenize};
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "shared with sibling parsers; `pub` would trip unreachable_pub"
-)]
-pub(crate) use self::tokenize::{bound, slice_checked};
+pub(super) use self::tokenize::{bound, slice_checked};
 pub use self::trust::{InvalidIpRange, TrustSet};
