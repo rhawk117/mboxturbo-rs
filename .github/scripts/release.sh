@@ -208,4 +208,6 @@ write_release_outputs() {
   } >>"${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
