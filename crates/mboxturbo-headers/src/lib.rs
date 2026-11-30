@@ -16,6 +16,7 @@ mod issue;
 mod ms_antispam;
 mod received;
 mod received_spf;
+mod shared;
 mod tokenize;
 mod trust;
 
@@ -28,11 +29,12 @@ pub use caps::{
     Cap, MAX_COMMENT_DEPTH, MAX_ENCODED_WORDS, MAX_ENTRIES, MAX_HEADER_BYTES, MAX_RECEIVED_HOPS,
 };
 pub use date::{Instant, civil_from_days, days_from_civil, parse_date, rfc3339, rfc3339_micros};
-pub use dkim::{DkimSignature, RequiredTag, Tag, TagList, parse_dkim_signature, parse_tag_list};
+pub use dkim::{DkimSignature, Tag, TagList, parse_dkim_signature, parse_tag_list};
 pub use encoded_word::decode_encoded_words;
 pub use issue::{ArcPart, ArcProblem, Issue, IssueKind, Parsed};
 pub use ms_antispam::{MsAntispam, MsEntry, parse_ms_antispam};
 pub use received::{Hop, ReceivedHops, Tls, parse_received_hops};
 pub use received_spf::{ReceivedSpf, SpfPair, SpfResult, parse_received_spf};
+pub use shared::RequiredTag;
 pub use tokenize::{Token, TokenKind, tokenize};
 pub use trust::{InvalidIpRange, TrustSet};

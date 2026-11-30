@@ -1,7 +1,7 @@
 //! The value-plus-issues result every parser returns.
 
 use crate::caps::Cap;
-use crate::dkim::RequiredTag;
+use crate::shared::RequiredTag;
 
 /// Which of the three ARC headers of a set an [`ArcProblem`] concerns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -204,7 +204,7 @@ impl<T> Parsed<T> {
 mod tests {
     use super::{ArcPart, ArcProblem, Issue, IssueKind, Parsed};
     use crate::caps::Cap;
-    use crate::dkim::RequiredTag;
+    use crate::shared::RequiredTag;
 
     #[test]
     fn a_parsed_value_reads_back_its_value_and_each_issue_kind_and_offset() {

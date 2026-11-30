@@ -10,6 +10,7 @@ use std::str::from_utf8;
 
 use crate::caps::{Cap, MAX_ENTRIES};
 use crate::issue::{Issue, IssueKind, Parsed};
+use crate::shared::RequiredTag;
 use crate::tokenize::bound;
 
 /// Tags every `DKIM-Signature` must carry (RFC 6376 section 3.5).
@@ -87,42 +88,6 @@ impl<'src> TagList<'src> {
     #[must_use]
     pub fn tags(&self) -> &[Tag<'src>] {
         &self.tags
-    }
-}
-
-/// A tag a `DKIM-Signature` must carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum RequiredTag {
-    /// `a`, the signing algorithm.
-    Algorithm,
-    /// `bh`, the body hash.
-    BodyHash,
-    /// `d`, the signing domain.
-    Domain,
-    /// `h`, the signed header names.
-    Headers,
-    /// `s`, the selector.
-    Selector,
-    /// `b`, the signature.
-    Signature,
-    /// `v`, the version.
-    Version,
-}
-
-impl RequiredTag {
-    /// The tag name as it appears in a signature, such as `bh`.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Algorithm => "a",
-            Self::BodyHash => "bh",
-            Self::Domain => "d",
-            Self::Headers => "h",
-            Self::Selector => "s",
-            Self::Signature => "b",
-            Self::Version => "v",
-        }
     }
 }
 
@@ -369,9 +334,10 @@ const fn trim(bytes: &[u8], base: usize) -> (&[u8], usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{RequiredTag, parse_dkim_signature, parse_tag_list};
+    use super::{parse_dkim_signature, parse_tag_list};
     use crate::caps::{Cap, MAX_ENTRIES, MAX_HEADER_BYTES};
     use crate::issue::IssueKind;
+    use crate::shared::RequiredTag;
 
     const RFC_6376_SECTION_3_5: &str = concat!(
         "v=1; a=rsa-sha256; d=example.net; s=brisbane;\r\n",
