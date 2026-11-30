@@ -15,9 +15,9 @@ use mboxturbo_headers::AuthMethod;
 use sha2::{Digest as _, Sha256};
 
 use crate::columns::Column;
-use crate::fields::{self, Mail};
 use crate::message::Attachment;
-use crate::record::{ColumnBuilder, Record};
+use crate::message::fields::{self, Mail};
+use crate::message::record::{ColumnBuilder, Record};
 use crate::structured::{
     ArcSetsColumn, AuthResultsColumn, DkimSignaturesColumn, MicrosoftAntispamColumn,
     ReceivedHopsColumn, ReceivedSpfColumn, VerdictColumn,
@@ -424,9 +424,9 @@ mod tests {
         html_body, joined, micros, text_body,
     };
     use crate::columns::Column;
-    use crate::fields;
-    use crate::fields::Mail;
-    use crate::record::Record;
+    use crate::message::fields;
+    use crate::message::fields::Mail;
+    use crate::message::record::Record;
 
     const MULTIPART: &[u8] = b"From: a@example.org\r\nTo: b@example.org, c@example.org\r\n\
 Cc: d@example.org\r\nReply-To: e@example.org\r\nReceived: first\r\nReceived: second\r\n\

@@ -16,9 +16,11 @@ use mboxturbo_headers::TrustSet;
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
-use crate::fields::{Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator};
 use crate::mailbox::Mailbox;
-use crate::record::{ColumnBuilder, Record};
+use crate::message::fields::{
+    Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator,
+};
+use crate::message::record::{ColumnBuilder, Record};
 use crate::selection::{Plan, Selection};
 use crate::stream::Ordered;
 

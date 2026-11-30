@@ -8,8 +8,8 @@ use arrow_array::ArrayRef;
 use arrow_schema::ArrowError;
 use mboxturbo_headers::TrustSet;
 
-use crate::fields::{self, Mail};
 use crate::message::Timestamp;
+use crate::message::fields::{self, Mail};
 
 /// Typed builder for one selected column; each message appends exactly one entry per builder.
 pub(crate) trait ColumnBuilder: Debug + Send {

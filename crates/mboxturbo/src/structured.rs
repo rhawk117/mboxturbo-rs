@@ -20,8 +20,8 @@ pub(crate) use received::{
     received_hops_type, received_spf_parsed_type,
 };
 
-use crate::fields::{Mail, strip_line_break};
-use crate::record::{ColumnBuilder, Record};
+use crate::message::fields::{Mail, strip_line_break};
+use crate::message::record::{ColumnBuilder, Record};
 use crate::verdict::{decide_results, trusted_entry};
 use crate::width::widen;
 

@@ -1,7 +1,7 @@
 //! Header-only `Date:` extraction: the unix seconds `Message::date` reports, without parsing
 //! the whole message.
 
-use crate::fields;
+use crate::message::fields;
 
 /// The unix seconds `Message::date` reports for `message`, or `None` when it has no usable date.
 ///
