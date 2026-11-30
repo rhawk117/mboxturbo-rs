@@ -20,8 +20,8 @@ use stream::Ordered;
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
-use crate::filter::selection::{Plan, Selection};
 use crate::mailbox::Mailbox;
+use crate::mailbox::selection::{Plan, Selection};
 use crate::message::fields::{
     Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator,
 };
@@ -330,8 +330,7 @@ mod tests {
     use crate::columns::Column;
     use crate::error::MboxTurboError;
     use crate::export::{Export, Exporter};
-    use crate::filter::selection::Selection;
-    use crate::mailbox::Mailbox;
+    use crate::mailbox::{Mailbox, Selection};
     use crate::sink::staging::{Destination, DestinationKind, Staged};
 
     /// A bound only a broken implementation reaches: it turns a hang into a failure.

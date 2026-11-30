@@ -1,6 +1,8 @@
 //! An mbox file mapped read-only together with its message index.
 
 mod builder;
+mod date_bounds;
+pub(crate) mod selection;
 
 use std::fs::File;
 use std::ops::Range;
@@ -11,9 +13,9 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 
 pub use self::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
+pub use self::date_bounds::DateBounds;
+pub use self::selection::Selection;
 use crate::error::MboxTurboError;
-use crate::filter::date_bounds::DateBounds;
-use crate::filter::selection::Selection;
 use crate::hint;
 use crate::index::{BlockSize, Cursor, Fingerprint, Index};
 use crate::mapping::map_read_only;
