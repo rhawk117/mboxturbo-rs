@@ -86,8 +86,12 @@ validate_current_release() {
   release_version=$(uv version --project "${PYTHON_PROJECT}" --short)
   release_tag="v${release_version}"
 
-  local expected_cargo_version cargo_version
+  local expected_cargo_version cargo_version status
+  set +e
   expected_cargo_version=$(cargo_version_for "${release_version}")
+  status=$?
+  set -e
+  ((status == 0)) || panic "Version ${release_version} has no SemVer form for Cargo."
   cargo_version=$(cargo_workspace_version)
 
   [[ "${cargo_version}" == "${expected_cargo_version}" ]] ||
@@ -124,8 +128,12 @@ bump_release() {
 synchronize_cargo_version() {
   log::step "Synchronize Cargo Workspace Version"
 
-  local cargo_version
+  local cargo_version status
+  set +e
   cargo_version=$(cargo_version_for "${release_version}")
+  status=$?
+  set -e
+  ((status == 0)) || panic "Version ${release_version} has no SemVer form for Cargo."
 
   awk -v version="${cargo_version}" '/^\[workspace\.package\]$/ { in_package = 1 }
     /^\[/ && !/^\[workspace\.package\]$/ { in_package = 0 }
