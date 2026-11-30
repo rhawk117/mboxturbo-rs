@@ -1,4 +1,7 @@
-//! Items shared between the header parsers so none of them has to import another.
+//! [`Parsed`] and its [`Issue`]s, the size caps, the tokenizer and [`TrustSet`].
+//!
+//! The parsers in this crate return and use these items. Nothing under
+//! `shared/` depends on a parser module.
 
 mod caps;
 mod issue;
