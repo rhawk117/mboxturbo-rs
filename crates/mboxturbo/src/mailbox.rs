@@ -111,7 +111,7 @@ pub(crate) struct Mapped {
 impl Mapped {
     /// Builds a fresh index over the mapping, with blocks of `block_size` messages.
     pub(crate) fn build(&self, block_size: BlockSize) -> Index {
-        Index::build_with(Arc::clone(&self.contents), self.fingerprint, block_size)
+        Index::build_in_blocks(Arc::clone(&self.contents), self.fingerprint, block_size)
     }
 
     /// Loads the index saved at `index_path`, which must match this mapping's fingerprint.

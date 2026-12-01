@@ -279,12 +279,12 @@ impl Index {
     /// epoch is `Some(0)`.
     #[must_use]
     pub fn build(contents: Arc<Mmap>, fingerprint: Fingerprint) -> Self {
-        Self::build_with(contents, fingerprint, BlockSize::default())
+        Self::build_in_blocks(contents, fingerprint, BlockSize::default())
     }
 
     /// As [`Index::build`], with blocks of `block_size.entries()` messages.
     #[must_use]
-    pub fn build_with(
+    pub fn build_in_blocks(
         contents: Arc<Mmap>,
         fingerprint: Fingerprint,
         block_size: BlockSize,
@@ -883,7 +883,7 @@ mod tests {
             let mailbox = Arc::new(map_read_only(&file).expect("the mailbox maps"));
             let fingerprint = Fingerprint::new(contents, None);
             let block_size = BlockSize::from_shift(shift).expect("the shift is within the range");
-            let good = Index::build_with(Arc::clone(&mailbox), fingerprint, block_size)
+            let good = Index::build_in_blocks(Arc::clone(&mailbox), fingerprint, block_size)
                 .active()
                 .0
                 .to_vec();
@@ -1356,7 +1356,7 @@ mod tests {
         fs::write(&path, &contents).expect("the dated mailbox is written");
         let file = File::open(&path).expect("the dated mailbox reopens");
         let mailbox = Arc::new(map_read_only(&file).expect("the dated mailbox maps"));
-        let index = Index::build_with(
+        let index = Index::build_in_blocks(
             mailbox,
             fingerprint,
             BlockSize::from_shift(5).expect("5 is within the range"),
