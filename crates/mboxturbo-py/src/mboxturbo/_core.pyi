@@ -70,7 +70,7 @@ class Attachment:
         """The decoded bytes."""
 
 @final
-class Message:
+class MboxMessage:
     """One message from a mailbox, parsed in Rust on first access.
 
     Two messages are equal, and hash alike, when their raw bytes are equal.
@@ -810,10 +810,10 @@ class MailboxColumnSelection:
         """Write the selection through a Python exporter; see the first overload."""
 
 @final
-class Mailbox(Sequence[Message]):
+class Mailbox(Sequence[MboxMessage]):
     """An mbox file mapped read-only and indexed in parallel.
 
-    A ``collections.abc.Sequence`` of ``Message``: it supports ``len``, indexing and
+    A ``collections.abc.Sequence`` of ``MboxMessage``: it supports ``len``, indexing and
     slicing, iteration, ``reversed``, ``in``, ``index`` and ``count`` (messages compare
     by raw bytes).
 
@@ -847,13 +847,13 @@ class Mailbox(Sequence[Message]):
         """The number of messages; ``ValueError`` once closed."""
 
     @overload
-    def __getitem__(self, key: int) -> Message: ...
+    def __getitem__(self, key: int) -> MboxMessage: ...
     @overload
-    def __getitem__(self, key: slice) -> list[Message]: ...
-    def __iter__(self) -> Iterator[Message]:
+    def __getitem__(self, key: slice) -> list[MboxMessage]: ...
+    def __iter__(self) -> Iterator[MboxMessage]:
         """Iterate every message in file order; ``ValueError`` once closed."""
 
-    def __reversed__(self) -> Iterator[Message]:
+    def __reversed__(self) -> Iterator[MboxMessage]:
         """Iterate every message from last to first; ``ValueError`` once closed."""
 
     def __contains__(self, value: object) -> bool:
@@ -864,7 +864,7 @@ class Mailbox(Sequence[Message]):
 
         Parameters
         ----------
-        value : Message
+        value : MboxMessage
             The message to look for.
         start, stop : int, optional
             Slice bounds of the search; negative values count from the end.
@@ -883,7 +883,7 @@ class Mailbox(Sequence[Message]):
     def count(self, value: object) -> int:
         """Return how many messages have ``value``'s raw bytes."""
 
-    def batches(self, size: int) -> Iterator[list[Message]]:
+    def batches(self, size: int) -> Iterator[list[MboxMessage]]:
         """Iterate lists of up to ``size`` messages with bodies already decoded.
 
         Bodies and attachments are decoded in parallel in Rust while the next batch is

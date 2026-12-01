@@ -28,7 +28,7 @@ use pyo3::types::{PySlice, PyTuple};
 use crate::columns::requested_name;
 use crate::errors::{closed, into_py_err};
 use crate::export::{MailboxColumnSelection, select_columns};
-use crate::message::Message;
+use crate::message::PyMboxMessage;
 use crate::policy::SelectionOptions;
 
 /// Whether dropping an open `Mailbox` warns; cleared for good by `disable_memory_leak_warnings`.
@@ -150,7 +150,7 @@ impl Mailbox {
     /// message or none matches.
     fn find(&self, item: &Bound<'_, PyAny>, range: Range<usize>) -> PyResult<Option<usize>> {
         let mailbox = self.slot.get()?;
-        let Ok(message) = item.cast::<Message>() else {
+        let Ok(message) = item.cast::<PyMboxMessage>() else {
             return Ok(None);
         };
         let raw = message.get().raw_bytes();
@@ -163,7 +163,7 @@ impl Mailbox {
 #[pymethods]
 impl Mailbox {
     /// Whether a message with ``item``'s raw bytes is in the mailbox; ``False`` for anything
-    /// that is not a ``Message``, ``ValueError`` once closed.
+    /// that is not a ``MboxMessage``, ``ValueError`` once closed.
     fn __contains__(&self, item: &Bound<'_, PyAny>) -> PyResult<bool> {
         let len = self.__len__()?;
         Ok(self.find(item, 0..len)?.is_some())
@@ -193,7 +193,7 @@ impl Mailbox {
         let message = resolve(position, mailbox.len())
             .and_then(|resolved| mailbox.message(resolved))
             .ok_or_else(out_of_range)?;
-        Message::from(message).into_py_any(py)
+        PyMboxMessage::from(message).into_py_any(py)
     }
 
     /// A fresh iterator over every message; ``ValueError`` once closed.
@@ -249,7 +249,7 @@ impl Mailbox {
     /// The number of messages whose raw bytes are ``item``'s; ``ValueError`` once closed.
     fn count(&self, item: &Bound<'_, PyAny>) -> PyResult<usize> {
         let mailbox = self.slot.get()?;
-        let Ok(message) = item.cast::<Message>() else {
+        let Ok(message) = item.cast::<PyMboxMessage>() else {
             return Ok(0);
         };
         let raw = message.get().raw_bytes();
@@ -343,10 +343,10 @@ impl MessageIterator {
     }
 
     /// The next unclaimed message, or ``None`` (ending iteration) after the last.
-    fn __next__(&self) -> Option<Message> {
+    fn __next__(&self) -> Option<PyMboxMessage> {
         self.mailbox
             .message(self.cursor.advance(1))
-            .map(Message::from)
+            .map(PyMboxMessage::from)
     }
 }
 
@@ -372,7 +372,7 @@ impl BatchIterator {
 
     /// The next unclaimed batch, shorter at the end of the file, or ``None`` (ending iteration)
     /// once all are claimed. The interpreter is released while the batch is parsed.
-    fn __next__(&self, py: Python<'_>) -> Option<Vec<Message>> {
+    fn __next__(&self, py: Python<'_>) -> Option<Vec<PyMboxMessage>> {
         let start = self.cursor.advance(self.size);
         if start >= self.mailbox.len() {
             return None;
@@ -382,7 +382,7 @@ impl BatchIterator {
             self.mailbox.prefetch(end..end.saturating_add(self.size));
             self.mailbox.parse_batch(start..end).messages
         });
-        Some(parsed.into_iter().map(Message::from).collect())
+        Some(parsed.into_iter().map(PyMboxMessage::from).collect())
     }
 }
 
@@ -406,10 +406,10 @@ impl ReversedIterator {
     }
 
     /// The previous message, or ``StopIteration`` past the first.
-    fn __next__(&self) -> Option<Message> {
+    fn __next__(&self) -> Option<PyMboxMessage> {
         let claimed = self.cursor.advance(1);
         let position = self.remaining.checked_sub(claimed)?.checked_sub(1)?;
-        self.mailbox.message(position).map(Message::from)
+        self.mailbox.message(position).map(PyMboxMessage::from)
     }
 }
 
@@ -419,14 +419,17 @@ impl ReversedIterator {
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
               index, so every index is non-negative and below len and none is dropped"
 )]
-fn select(mailbox: &mboxturbo::Mailbox, slice: &Bound<'_, PySlice>) -> PyResult<Vec<Message>> {
+fn select(
+    mailbox: &mboxturbo::Mailbox,
+    slice: &Bound<'_, PySlice>,
+) -> PyResult<Vec<PyMboxMessage>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
     Ok(
         successors(Some(selection.start), |at| at.checked_add(selection.step))
             .take(selection.slicelength)
             .filter_map(|at| usize::try_from(at).ok())
             .filter_map(|at| mailbox.message(at))
-            .map(Message::from)
+            .map(PyMboxMessage::from)
             .collect(),
     )
 }

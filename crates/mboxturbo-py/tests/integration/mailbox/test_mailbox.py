@@ -12,7 +12,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from mboxturbo import CorruptIndexError, Mailbox, Message
+from mboxturbo import CorruptIndexError, Mailbox, MboxMessage
 from mboxturbo.tests.drafts import (
     MailboxWriter,
     MessageDraft,
@@ -23,7 +23,7 @@ from mboxturbo.tests.drafts import (
 pytestmark = pytest.mark.integration
 
 
-def raw_of(message: Message) -> bytes:
+def raw_of(message: MboxMessage) -> bytes:
     return message.raw
 
 
@@ -131,7 +131,7 @@ class TestSharedIteration:
         ]
         return Mailbox(mailbox_writer.write(drafts))
 
-    def drain_concurrently(self, iterator: Iterator[Message]) -> Counter[str | None]:
+    def drain_concurrently(self, iterator: Iterator[MboxMessage]) -> Counter[str | None]:
         with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
             drained = [pool.submit(list, iterator) for _ in range(self.WORKERS)]
         return Counter(
