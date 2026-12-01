@@ -225,7 +225,7 @@ impl Pipeline {
     /// Sets the trust set that decides the `trusted` flag of the `auth_results` and `arc_sets`
     /// columns and the `verdict_*` columns. Without one every flag and verdict is null.
     #[must_use]
-    pub fn with_trust(mut self, trust: TrustSet) -> Self {
+    pub fn trust(mut self, trust: TrustSet) -> Self {
         self.trust = Some(Arc::new(trust));
         self
     }

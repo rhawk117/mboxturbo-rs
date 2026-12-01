@@ -164,7 +164,7 @@ pub enum Column {
     /// struct with the fields of [`Column::AuthResults`] except `issues`, null when the set
     /// lacks that header; `chain_validation: Utf8`, the seal's `cv` tag, null when absent.
     /// `trusted` inside `authentication_results` is true or false when a trust set was given
-    /// to [`Pipeline::with_trust`](crate::Pipeline::with_trust) and null otherwise.
+    /// to [`Pipeline::trust`](crate::Pipeline::trust) and null otherwise.
     ArcSets,
     /// Attachment file names; unnamed attachments are null.
     AttachmentNames,
@@ -181,7 +181,7 @@ pub enum Column {
     /// `version: UInt32`, null when absent; `entries: List<Struct<method: Utf8, result: Utf8,
     /// reason: Utf8 (nullable), properties: List<Struct<ptype: Utf8, property: Utf8, value:
     /// Utf8>>>>`; `trusted: Boolean`, true when the authserv-id is in the trust set given to
-    /// [`Pipeline::with_trust`](crate::Pipeline::with_trust), false when it is not and null
+    /// [`Pipeline::trust`](crate::Pipeline::trust), false when it is not and null
     /// when no trust set was given; `issues: List<Struct<kind: Utf8, offset: UInt64>>`, where
     /// `kind` is the `snake_case` name of the issue and `offset` a byte offset into the
     /// header value.
@@ -249,7 +249,7 @@ pub enum Column {
     /// missing or unreadable; `delay_seconds: Int64` from the previous hop's date, null when
     /// either date is missing; `first_external: Boolean`, true on the first external hop
     /// found with the trust set given to
-    /// [`Pipeline::with_trust`](crate::Pipeline::with_trust), false on every other hop and null
+    /// [`Pipeline::trust`](crate::Pipeline::trust), false on every other hop and null
     /// when no trust set was given.
     ReceivedHops,
     /// Every raw `Received-SPF:` value.
@@ -286,7 +286,7 @@ pub enum Column {
     /// topmost trusted `Authentication-Results` that has one; opt-in, never a default.
     ///
     /// Utf8, null when no trust set was given to
-    /// [`Pipeline::with_trust`](crate::Pipeline::with_trust) or no trusted header has such an
+    /// [`Pipeline::trust`](crate::Pipeline::trust) or no trusted header has such an
     /// entry, so a forged header outside the trust set never sets a verdict. Trust is decided as
     /// for the `trusted` flag of [`Column::AuthResults`], including the positional rule of
     /// [`TrustSet::trust_idless_inside`](crate::TrustSet::trust_idless_inside).

@@ -629,7 +629,7 @@ fn unfiltered(
 fn pipeline_for(columns: Vec<Column>, options: &SelectionOptions) -> Pipeline {
     options.trust_set().cloned().into_iter().fold(
         Pipeline::new(columns, options.rows_per_batch()),
-        Pipeline::with_trust,
+        Pipeline::trust,
     )
 }
 
