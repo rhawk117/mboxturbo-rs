@@ -257,7 +257,7 @@ impl Filter {
 
     /// This filter deciding verdicts by `trust`.
     #[must_use]
-    pub fn with_trust(mut self, trust: TrustSet) -> Self {
+    pub fn trust(mut self, trust: TrustSet) -> Self {
         self.trust = Some(trust);
         self
     }

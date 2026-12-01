@@ -178,7 +178,7 @@ body\n";
         let fixture = Fixture::with(VERDICTS);
         let plain = Filter::new(predicate).expect("the predicate is valid");
         let filter = match trust {
-            Some(set) => plain.with_trust(set),
+            Some(set) => plain.trust(set),
             None => plain,
         };
         selected(&fixture.mailbox, &filter)
@@ -400,7 +400,7 @@ body\n";
         let fixture = Fixture::with(VERDICTS);
         let filter = Filter::new(&verdict(VerdictMethod::Dmarc, "pass"))
             .expect("the predicate is valid")
-            .with_trust(trust_mx_relay());
+            .trust(trust_mx_relay());
         let _found = selected(&fixture.mailbox, &filter);
         assert_eq!(
             filter.headers_collected(),

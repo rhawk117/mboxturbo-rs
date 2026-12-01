@@ -143,9 +143,7 @@ impl Wanted {
             _ => mboxturbo::Predicate::and(self.predicates.clone())?,
         };
         let filter = Filter::new(&combined)?;
-        Ok(Some(
-            trust.cloned().into_iter().fold(filter, Filter::with_trust),
-        ))
+        Ok(Some(trust.cloned().into_iter().fold(filter, Filter::trust)))
     }
 
     /// The narrowing `filters` ask for; `TypeError` for an argument that is not a
