@@ -44,6 +44,6 @@ pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339,
 pub use message::{Address, Attachment, MboxMessage, Timestamp};
 pub use pipeline::{BatchReader, Compression, Pipeline};
 pub use sink::{
-    CsvExporter, Destination, DestinationKind, EmlExporter, ExportSummary, FormulaEscaping,
-    IpcExporter, JsonlExporter, MboxExporter, Output, Overwrite, ParquetExporter, Staged,
+    CsvExporter, Destination, DestinationKind, DestinationSink, EmlExporter, ExportSummary,
+    FormulaEscaping, IpcExporter, JsonlExporter, MboxExporter, Overwrite, ParquetExporter, Staged,
 };

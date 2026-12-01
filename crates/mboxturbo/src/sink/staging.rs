@@ -59,7 +59,7 @@ impl fmt::Display for DestinationKind {
     clippy::exhaustive_enums,
     reason = "a sink matches every output kind and must not need a wildcard arm"
 )]
-pub enum Output<'staged> {
+pub enum DestinationSink<'staged> {
     /// The staging directory of a directory destination; the sink creates its files inside it.
     Directory(&'staged Path),
     /// The writer of a file or stream destination; the sink writes its bytes to it.
@@ -136,7 +136,7 @@ impl fmt::Debug for Destination {
     }
 }
 
-impl fmt::Debug for Output<'_> {
+impl fmt::Debug for DestinationSink<'_> {
     #[expect(
         clippy::renamed_function_params,
         reason = "the trait calls it `f`, a one-letter name the min_ident_chars lint bans"
@@ -257,13 +257,13 @@ impl Staged {
 
     /// The destination to write to, matching the kind this sink accepted.
     ///
-    /// A directory destination yields [`Output::Directory`]; a file or stream destination
-    /// yields [`Output::Writer`].
-    pub fn output(&mut self) -> Output<'_> {
+    /// A directory destination yields [`DestinationSink::Directory`]; a file or stream destination
+    /// yields [`DestinationSink::Writer`].
+    pub fn output(&mut self) -> DestinationSink<'_> {
         match &mut self.kind {
-            Kind::Directory { staging, .. } => Output::Directory(staging.path()),
-            Kind::File { staging, .. } => Output::Writer(staging),
-            Kind::Stream(writer) => Output::Writer(writer.as_mut()),
+            Kind::Directory { staging, .. } => DestinationSink::Directory(staging.path()),
+            Kind::File { staging, .. } => DestinationSink::Writer(staging),
+            Kind::Stream(writer) => DestinationSink::Writer(writer.as_mut()),
         }
     }
 

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use arrow_array::ffi::{FFI_ArrowSchema, to_ffi};
 use arrow_array::{Array as _, RecordBatch, StructArray};
 use arrow_schema::{ArrowError, Schema, SchemaRef};
-use mboxturbo::{DestinationKind, Exporter, MboxTurboError, Output, Staged};
+use mboxturbo::{DestinationKind, DestinationSink, Exporter, MboxTurboError, Staged};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
@@ -267,10 +267,10 @@ fn arrow_error(error: &ArrowError) -> PyErr {
 fn append(staged: &mut Staged, bytes: &[u8]) -> Result<u64, Box<MboxTurboError>> {
     let target = staged.target().map(Path::to_path_buf);
     match staged.output() {
-        Output::Writer(writer) => writer
+        DestinationSink::Writer(writer) => writer
             .write_all(bytes)
             .map_err(|source| Box::new(MboxTurboError::write_failure(target.as_deref(), source)))?,
-        Output::Directory(_) => return Ok(0),
+        DestinationSink::Directory(_) => return Ok(0),
     }
     Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
 }
@@ -288,11 +288,11 @@ fn drain(writer: &ExportWriter) -> Vec<u8> {
 /// The `out` argument for the staged destination, with the writer behind it for a file.
 fn output<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<Out<'py>> {
     match staged.output() {
-        Output::Directory(path) => {
+        DestinationSink::Directory(path) => {
             let made = py.import("pathlib")?.getattr("Path")?.call1((path,))?;
             Ok((made, None))
         },
-        Output::Writer(_) => {
+        DestinationSink::Writer(_) => {
             let writer = Bound::new(py, ExportWriter::default())?;
             Ok((writer.clone().into_any(), Some(writer)))
         },

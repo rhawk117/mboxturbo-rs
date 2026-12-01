@@ -14,8 +14,8 @@ mod export {
     use arrow_array::cast::AsArray as _;
     use arrow_schema::SchemaRef;
     use mboxturbo::{
-        CancelToken, Column, Compression, Destination, DestinationKind, Export, Exporter,
-        JsonlExporter, Mailbox, MboxTurboError, Output, Overwrite, ParquetExporter, Pipeline,
+        CancelToken, Column, Compression, Destination, DestinationKind, DestinationSink, Export,
+        Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite, ParquetExporter, Pipeline,
         Progress, Selection, Staged,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -54,7 +54,7 @@ mod export {
             batch: &RecordBatch,
             staged: &mut Staged,
         ) -> Result<u64, MboxTurboError> {
-            let Output::Directory(directory) = staged.output() else {
+            let DestinationSink::Directory(directory) = staged.output() else {
                 return Err(staged.unsupported());
             };
             let mut bytes = 0_u64;
@@ -94,7 +94,7 @@ mod export {
             staged: &mut Staged,
         ) -> Result<u64, MboxTurboError> {
             let target = staged.target().map_or_else(PathBuf::new, Path::to_path_buf);
-            let Output::Writer(writer) = staged.output() else {
+            let DestinationSink::Writer(writer) = staged.output() else {
                 return Err(staged.unsupported());
             };
             let mut bytes = 0_u64;

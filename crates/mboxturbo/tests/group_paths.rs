@@ -6,8 +6,8 @@ use mboxturbo::filter::{
 use mboxturbo::message::{Address, Attachment, MboxMessage, Timestamp};
 use mboxturbo::pipeline::{BatchReader, Compression, Pipeline};
 use mboxturbo::sink::{
-    CsvExporter, Destination, DestinationKind, EmlExporter, ExportSummary, FormulaEscaping,
-    IpcExporter, JsonlExporter, MboxExporter, Output, Overwrite, ParquetExporter, Staged,
+    CsvExporter, Destination, DestinationKind, DestinationSink, EmlExporter, ExportSummary,
+    FormulaEscaping, IpcExporter, JsonlExporter, MboxExporter, Overwrite, ParquetExporter, Staged,
 };
 use mboxturbo_headers::shared::{
     ArcPart, ArcProblem, Cap, InvalidIpRange, Issue, IssueKind, MAX_COMMENT_DEPTH,
@@ -71,7 +71,10 @@ mod tests {
             item!(IpcExporter, ::mboxturbo::IpcExporter),
             item!(JsonlExporter, ::mboxturbo::JsonlExporter),
             item!(MboxExporter, ::mboxturbo::MboxExporter),
-            item!(Output<'static>, ::mboxturbo::Output<'static>),
+            item!(
+                DestinationSink<'static>,
+                ::mboxturbo::DestinationSink<'static>
+            ),
             item!(Overwrite, ::mboxturbo::Overwrite),
             item!(ParquetExporter, ::mboxturbo::ParquetExporter),
             item!(Staged, ::mboxturbo::Staged),
