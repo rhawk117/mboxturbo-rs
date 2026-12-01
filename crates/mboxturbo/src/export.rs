@@ -59,13 +59,13 @@ pub struct Progress {
 /// existing target, stages the output, streams batches, reports progress, honours
 /// cancellation and commits. Implementations only encode.
 ///
-/// The driver calls [`accepts`](Self::accepts) first, then [`begin`](Self::begin) once,
-/// [`write`](Self::write) once per batch in selection order, and [`finish`](Self::finish)
-/// once if every batch was written.
+/// The driver calls [`accepts_destination_kind`](Self::accepts_destination_kind) first, then
+/// [`begin`](Self::begin) once, [`write_batch`](Self::write_batch) once per batch in selection
+/// order, and [`finish`](Self::finish) once if every batch was written.
 pub trait Exporter: Send {
     /// Whether this format can be written to a destination of `kind`. Checked before anything
     /// is staged or extracted.
-    fn accepts(&self, kind: DestinationKind) -> bool;
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool;
 
     /// Prepares to receive batches of `schema`, for example by writing a header.
     ///
@@ -87,7 +87,11 @@ pub trait Exporter: Send {
     /// # Errors
     ///
     /// Any [`MboxTurboError`]; the driver discards the staged output and returns it.
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError>;
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError>;
 }
 
 /// A callback the export calls with running totals after each batch it writes.
@@ -153,7 +157,7 @@ impl Export {
         let started = Instant::now();
         let reader = self.pipeline.select(&self.mailbox, self.selection)?;
         let kind = self.destination.kind();
-        if !exporter.accepts(kind) {
+        if !exporter.accepts_destination_kind(kind) {
             return Err(MboxTurboError::UnsupportedDestination {
                 kind,
                 target: self.destination.path(),
@@ -265,7 +269,7 @@ impl Run {
 
     /// Writes one batch, then counts it and reports progress.
     fn write(&mut self, batch: &RecordBatch) -> Result<(), MboxTurboError> {
-        let written = self.exporter.write(batch, &mut self.staged)?;
+        let written = self.exporter.write_batch(batch, &mut self.staged)?;
         self.bytes = self.bytes.saturating_add(written);
         self.done = self.done.saturating_add(widen(batch.num_rows()));
         if let Some(hook) = &mut self.progress {

@@ -428,7 +428,9 @@ fn columns(format: Format, requested: Option<&[String]>) -> Result<Vec<Column>, 
 
 /// Whether the format's sink can write to standard output.
 fn streams(format: Format) -> bool {
-    format.exporter(0).accepts(DestinationKind::Stream)
+    format
+        .exporter(0)
+        .accepts_destination_kind(DestinationKind::Stream)
 }
 
 /// Where the output goes: standard output for `-`, otherwise a directory for eml and a file for

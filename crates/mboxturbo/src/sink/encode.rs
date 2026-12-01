@@ -188,10 +188,10 @@ pub(crate) fn encode_failure(
 /// # Errors
 ///
 /// [`MboxTurboError::UnsupportedDestination`] for a directory, which the sinks that call this
-/// refuse in `accepts`, and [`MboxTurboError::Io`] when the write fails.
+/// refuse in `accepts_destination_kind`, and [`MboxTurboError::Io`] when the write fails.
 pub(crate) fn write_stream(staged: &mut Staged, bytes: &[u8]) -> Result<u64, MboxTurboError> {
     let DestinationSink::Writer(destination) = staged.output() else {
-        // `accepts` refuses directory destinations
+        // `accepts_destination_kind` refuses directory destinations
         return Err(staged.unsupported());
     };
     let written = destination.write_all(bytes);

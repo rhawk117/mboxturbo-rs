@@ -371,7 +371,7 @@ mod tests {
     struct Discard;
 
     impl Exporter for Discard {
-        fn accepts(&self, _kind: DestinationKind) -> bool {
+        fn accepts_destination_kind(&self, _kind: DestinationKind) -> bool {
             true
         }
 
@@ -387,7 +387,7 @@ mod tests {
             Ok(0)
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             _batch: &RecordBatch,
             _staged: &mut Staged,

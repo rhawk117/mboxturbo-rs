@@ -59,7 +59,7 @@ impl fmt::Debug for IpcExporter {
 }
 
 impl Exporter for IpcExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind != DestinationKind::Directory
     }
 
@@ -79,7 +79,11 @@ impl Exporter for IpcExporter {
         drain(writer, staged)
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let writer = self.encoder(staged)?;
         writer
             .write(batch)

@@ -33,7 +33,7 @@ mod export {
     }
 
     impl Exporter for DirectorySink {
-        fn accepts(&self, kind: DestinationKind) -> bool {
+        fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
             kind == DestinationKind::Directory
         }
 
@@ -49,7 +49,7 @@ mod export {
             Ok(0)
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             batch: &RecordBatch,
             staged: &mut Staged,
@@ -72,7 +72,7 @@ mod export {
     struct StreamSink;
 
     impl Exporter for StreamSink {
-        fn accepts(&self, kind: DestinationKind) -> bool {
+        fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
             kind != DestinationKind::Directory
         }
 
@@ -88,7 +88,7 @@ mod export {
             Ok(0)
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             batch: &RecordBatch,
             staged: &mut Staged,
@@ -116,8 +116,8 @@ mod export {
     }
 
     impl Exporter for FailAfter {
-        fn accepts(&self, kind: DestinationKind) -> bool {
-            self.inner.accepts(kind)
+        fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
+            self.inner.accepts_destination_kind(kind)
         }
 
         fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
@@ -128,7 +128,7 @@ mod export {
             self.inner.finish(staged)
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             batch: &RecordBatch,
             staged: &mut Staged,
@@ -140,7 +140,7 @@ mod export {
                 });
             }
             self.batches = self.batches.saturating_sub(1);
-            self.inner.write(batch, staged)
+            self.inner.write_batch(batch, staged)
         }
     }
 
@@ -150,8 +150,8 @@ mod export {
     }
 
     impl Exporter for FailFinish {
-        fn accepts(&self, kind: DestinationKind) -> bool {
-            self.inner.accepts(kind)
+        fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
+            self.inner.accepts_destination_kind(kind)
         }
 
         fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
@@ -165,12 +165,12 @@ mod export {
             })
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             batch: &RecordBatch,
             staged: &mut Staged,
         ) -> Result<u64, MboxTurboError> {
-            self.inner.write(batch, staged)
+            self.inner.write_batch(batch, staged)
         }
     }
 
@@ -606,7 +606,7 @@ mod export {
         sink.begin(batch.schema_ref(), &mut staged)
             .expect("the encoder starts without touching the output");
 
-        let refusal = sink.write(batch, &mut staged);
+        let refusal = sink.write_batch(batch, &mut staged);
 
         assert!(
             matches!(

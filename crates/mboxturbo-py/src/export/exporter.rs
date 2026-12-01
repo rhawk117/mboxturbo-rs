@@ -216,7 +216,7 @@ impl PythonExporter {
 }
 
 impl Exporter for PythonExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind == self.kind
     }
 
@@ -240,7 +240,11 @@ impl Exporter for PythonExporter {
         Ok(written.saturating_add(take(&mut self.carried)))
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let subject = Python::attach(|py| {
             let wrapped = ArrowBatch {
                 batch: batch.clone(),

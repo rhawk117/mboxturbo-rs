@@ -46,8 +46,8 @@ mod export_ipc {
     }
 
     impl Exporter for FailAfter {
-        fn accepts(&self, kind: mboxturbo::DestinationKind) -> bool {
-            self.inner.accepts(kind)
+        fn accepts_destination_kind(&self, kind: mboxturbo::DestinationKind) -> bool {
+            self.inner.accepts_destination_kind(kind)
         }
 
         fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
@@ -58,7 +58,7 @@ mod export_ipc {
             self.inner.finish(staged)
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             batch: &RecordBatch,
             staged: &mut Staged,
@@ -70,7 +70,7 @@ mod export_ipc {
                 });
             }
             self.batches = self.batches.saturating_sub(1);
-            self.inner.write(batch, staged)
+            self.inner.write_batch(batch, staged)
         }
     }
 

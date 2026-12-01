@@ -93,7 +93,7 @@ impl EmlExporter {
 }
 
 impl Exporter for EmlExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind == DestinationKind::Directory
     }
 
@@ -101,7 +101,7 @@ impl Exporter for EmlExporter {
         column_index(schema, &Column::Raw, SINK).map(drop)?;
         column_index(schema, &Column::Position, SINK).map(drop)?;
         let DestinationSink::Directory(directory) = staged.output() else {
-            // `accepts` refuses every other destination
+            // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
         let path = directory.join(MANIFEST);
@@ -118,11 +118,15 @@ impl Exporter for EmlExporter {
         Ok(0)
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let columns = Columns::new(batch)?;
         let label = staged.target().map(Path::to_path_buf);
         let DestinationSink::Directory(directory) = staged.output() else {
-            // `accepts` refuses every other destination
+            // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
         let mut files = Vec::with_capacity(batch.num_rows());

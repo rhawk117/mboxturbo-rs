@@ -77,7 +77,7 @@ impl ParquetExporter {
 }
 
 impl Exporter for ParquetExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind == DestinationKind::File
     }
 
@@ -102,7 +102,11 @@ impl Exporter for ParquetExporter {
         drain(writer, staged)
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let writer = self.encoder(staged)?;
         writer
             .write(batch)
