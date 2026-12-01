@@ -63,7 +63,7 @@ mod api {
         let destination = Destination::File(path.to_path_buf());
         let summary = Export::new(Arc::clone(pipeline), Arc::clone(mailbox), destination)
             .overwrite(Overwrite::Replace)
-            .run(Box::new(ParquetExporter::new(compression)))?;
+            .commit(Box::new(ParquetExporter::new(compression)))?;
         Ok(summary.messages)
     }
 }
@@ -160,7 +160,7 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
     ) -> Outcome<u64> {
         let summary = Export::new(Arc::clone(pipeline), Arc::clone(mailbox), destination)
             .overwrite(Overwrite::Replace)
-            .run(exporter)?;
+            .commit(exporter)?;
         Ok(summary.messages)
     }
 

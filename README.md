@@ -102,7 +102,7 @@ let range = mailbox.date_range(january);
 let pipeline = Arc::new(Pipeline::new(Column::defaults(), 8192));
 let summary = Export::new(pipeline, mailbox, Destination::File("inbox.parquet".into()))
     .selection(range.into())
-    .run(Box::new(
+    .commit(Box::new(
         ParquetExporter::new(Compression::Zstd).with_row_groups_for_batch_size(8192),
     ))?;
 ```

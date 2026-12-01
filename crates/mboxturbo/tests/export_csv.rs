@@ -135,7 +135,7 @@ mod export_csv {
         drop(
             fixture
                 .export(columns(), Destination::File(fixture.target()))
-                .run(Box::new(CsvExporter::new(escaping)))
+                .commit(Box::new(CsvExporter::new(escaping)))
                 .expect("the export succeeds"),
         );
         fs::read_to_string(fixture.target()).expect("the target is readable")
@@ -284,7 +284,7 @@ mod export_csv {
         drop(
             fixture
                 .export(columns(), Destination::File(file_target.clone()))
-                .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+                .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.csv");
@@ -292,7 +292,7 @@ mod export_csv {
         drop(
             fixture
                 .export(columns(), Destination::Stream(Box::new(stream)))
-                .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+                .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
                 .expect("the stream export succeeds"),
         );
 
@@ -308,7 +308,7 @@ mod export_csv {
         let fixture = Fixture::new();
         let error = fixture
             .export(columns(), Destination::Directory(fixture.target()))
-            .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -327,7 +327,7 @@ mod export_csv {
             .export(columns(), Destination::File(fixture.target()))
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
             .expect_err("the export is cancelled");
 
         assert!(
@@ -345,7 +345,7 @@ mod export_csv {
         let fixture = Fixture::new();
         let error = fixture
             .export(columns(), Destination::File(fixture.target()))
-            .run(Box::new(FailAfter {
+            .commit(Box::new(FailAfter {
                 batches: 1,
                 inner: CsvExporter::new(FormulaEscaping::Prefix),
             }))
@@ -369,7 +369,7 @@ mod export_csv {
                 vec![Column::Subject, Column::Raw],
                 Destination::File(fixture.target()),
             )
-            .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
             .expect_err("raw cannot be a CSV cell");
 
         let MboxTurboError::UnsupportedColumn { column, sink, .. } = error else {

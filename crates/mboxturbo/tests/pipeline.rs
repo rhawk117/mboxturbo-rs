@@ -224,7 +224,7 @@ body\n";
                 Arc::clone(&self.mailbox),
                 Destination::File(self.parquet_path()),
             )
-            .run(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
             .expect("parquet file is written")
             .messages
         }

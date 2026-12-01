@@ -550,7 +550,7 @@ fn run_on_worker(
     let worker = thread::spawn({
         let flag = Arc::clone(&done);
         move || {
-            let result = export.run(sink).map_err(Box::new);
+            let result = export.commit(sink).map_err(Box::new);
             flag.store(true, Ordering::Release);
             caller.unpark();
             result

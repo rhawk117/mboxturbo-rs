@@ -93,7 +93,7 @@ pub trait Exporter: Send {
 /// A callback the export calls with running totals after each batch it writes.
 type ProgressHook = Box<dyn FnMut(Progress) + Send>;
 
-/// An export of a selection of a mailbox to a destination, run with [`Export::run`].
+/// An export of a selection of a mailbox to a destination, run with [`Export::commit`].
 ///
 /// The defaults are every message and [`Overwrite::Refuse`].
 pub struct Export {
@@ -136,37 +136,6 @@ impl Export {
         self
     }
 
-    /// An export of every message of `mailbox` through `pipeline` to `destination`.
-    #[must_use]
-    pub fn new(pipeline: Arc<Pipeline>, mailbox: Arc<Mailbox>, destination: Destination) -> Self {
-        Self {
-            cancel: None,
-            destination,
-            mailbox,
-            overwrite: Overwrite::Refuse,
-            pipeline,
-            progress: None,
-            selection: Selection::All,
-        }
-    }
-
-    /// Calls `hook` after each written batch.
-    #[must_use]
-    pub fn on_progress<Hook>(mut self, hook: Hook) -> Self
-    where
-        Hook: FnMut(Progress) + Send + 'static,
-    {
-        self.progress = Some(Box::new(hook));
-        self
-    }
-
-    /// What to do when the target already exists.
-    #[must_use]
-    pub const fn overwrite(mut self, overwrite: Overwrite) -> Self {
-        self.overwrite = overwrite;
-        self
-    }
-
     /// Runs the export through `exporter`.
     ///
     /// The selection is validated and the destination kind checked before anything is staged.
@@ -180,7 +149,7 @@ impl Export {
     /// destination kind, [`MboxTurboError::TargetExists`] when the target exists and the
     /// policy is [`Overwrite::Refuse`], [`MboxTurboError::Cancelled`] when the token is
     /// cancelled, and whatever staging, extraction or the exporter fails with.
-    pub fn run(self, exporter: Box<dyn Exporter>) -> Result<ExportSummary, MboxTurboError> {
+    pub fn commit(self, exporter: Box<dyn Exporter>) -> Result<ExportSummary, MboxTurboError> {
         let started = Instant::now();
         let reader = self.pipeline.select(&self.mailbox, self.selection)?;
         let kind = self.destination.kind();
@@ -211,6 +180,37 @@ impl Export {
             messages: run.done,
             path,
         })
+    }
+
+    /// An export of every message of `mailbox` through `pipeline` to `destination`.
+    #[must_use]
+    pub fn new(pipeline: Arc<Pipeline>, mailbox: Arc<Mailbox>, destination: Destination) -> Self {
+        Self {
+            cancel: None,
+            destination,
+            mailbox,
+            overwrite: Overwrite::Refuse,
+            pipeline,
+            progress: None,
+            selection: Selection::All,
+        }
+    }
+
+    /// Calls `hook` after each written batch.
+    #[must_use]
+    pub fn on_progress<Hook>(mut self, hook: Hook) -> Self
+    where
+        Hook: FnMut(Progress) + Send + 'static,
+    {
+        self.progress = Some(Box::new(hook));
+        self
+    }
+
+    /// What to do when the target already exists.
+    #[must_use]
+    pub const fn overwrite(mut self, overwrite: Overwrite) -> Self {
+        self.overwrite = overwrite;
+        self
     }
 
     /// Exports only the messages `selection` names, in its order.

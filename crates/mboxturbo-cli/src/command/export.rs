@@ -321,7 +321,7 @@ fn run_export(
     );
     let result = export
         .on_progress(move |progress| observer.observe(progress))
-        .run(exporter);
+        .commit(exporter);
     if reported.feedback.draws() {
         Bar::new(io::stderr(), Instant::now())
             .clear()

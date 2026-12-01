@@ -216,7 +216,7 @@ mod export_jsonl {
             fixture
                 .export(all_columns(), Destination::File(fixture.target()))
                 .selection(Selection::Positions(positions.clone()))
-                .run(Box::new(JsonlExporter::new()))
+                .commit(Box::new(JsonlExporter::new()))
                 .expect("the export succeeds"),
         );
 
@@ -238,7 +238,7 @@ mod export_jsonl {
             fixture
                 .export(all_columns(), Destination::File(fixture.target()))
                 .selection(Selection::Positions(vec![position]))
-                .run(Box::new(JsonlExporter::new()))
+                .commit(Box::new(JsonlExporter::new()))
                 .expect("the export succeeds"),
         );
         fs::read_to_string(fixture.target()).expect("the target is readable")
@@ -293,7 +293,7 @@ mod export_jsonl {
         drop(
             fixture
                 .export(all_columns(), Destination::File(file_target.clone()))
-                .run(Box::new(JsonlExporter::new()))
+                .commit(Box::new(JsonlExporter::new()))
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.jsonl");
@@ -301,7 +301,7 @@ mod export_jsonl {
         drop(
             fixture
                 .export(all_columns(), Destination::Stream(Box::new(stream)))
-                .run(Box::new(JsonlExporter::new()))
+                .commit(Box::new(JsonlExporter::new()))
                 .expect("the stream export succeeds"),
         );
 
@@ -317,7 +317,7 @@ mod export_jsonl {
         let fixture = Fixture::new();
         let error = fixture
             .export(all_columns(), Destination::Directory(fixture.target()))
-            .run(Box::new(JsonlExporter::new()))
+            .commit(Box::new(JsonlExporter::new()))
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -336,7 +336,7 @@ mod export_jsonl {
             .export(all_columns(), Destination::File(fixture.target()))
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .run(Box::new(JsonlExporter::new()))
+            .commit(Box::new(JsonlExporter::new()))
             .expect_err("the export is cancelled");
 
         assert!(
@@ -354,7 +354,7 @@ mod export_jsonl {
         let fixture = Fixture::new();
         let error = fixture
             .export(all_columns(), Destination::File(fixture.target()))
-            .run(Box::new(FailAfter {
+            .commit(Box::new(FailAfter {
                 batches: 1,
                 inner: JsonlExporter::new(),
             }))

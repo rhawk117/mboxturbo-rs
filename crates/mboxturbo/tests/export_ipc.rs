@@ -155,7 +155,7 @@ mod export_ipc {
             fixture
                 .export(all_columns(), Destination::File(fixture.target()))
                 .selection(Selection::Positions(positions.clone()))
-                .run(Box::new(IpcExporter::new()))
+                .commit(Box::new(IpcExporter::new()))
                 .expect("the export succeeds"),
         );
 
@@ -180,7 +180,7 @@ mod export_ipc {
         drop(
             fixture
                 .export(all_columns(), Destination::File(file_target.clone()))
-                .run(Box::new(IpcExporter::new()))
+                .commit(Box::new(IpcExporter::new()))
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.arrows");
@@ -188,7 +188,7 @@ mod export_ipc {
         drop(
             fixture
                 .export(all_columns(), Destination::Stream(Box::new(stream)))
-                .run(Box::new(IpcExporter::new()))
+                .commit(Box::new(IpcExporter::new()))
                 .expect("the stream export succeeds"),
         );
 
@@ -205,7 +205,7 @@ mod export_ipc {
         drop(
             fixture
                 .export(all_columns(), Destination::File(fixture.target()))
-                .run(Box::new(IpcExporter::new()))
+                .commit(Box::new(IpcExporter::new()))
                 .expect("the export succeeds"),
         );
         let bytes = fs::read(fixture.target()).expect("the target is readable");
@@ -227,7 +227,7 @@ mod export_ipc {
         let fixture = Fixture::new();
         let error = fixture
             .export(all_columns(), Destination::Directory(fixture.target()))
-            .run(Box::new(IpcExporter::new()))
+            .commit(Box::new(IpcExporter::new()))
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -246,7 +246,7 @@ mod export_ipc {
             .export(all_columns(), Destination::File(fixture.target()))
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .run(Box::new(IpcExporter::new()))
+            .commit(Box::new(IpcExporter::new()))
             .expect_err("the export is cancelled");
 
         assert!(
@@ -264,7 +264,7 @@ mod export_ipc {
         let fixture = Fixture::new();
         let error = fixture
             .export(all_columns(), Destination::File(fixture.target()))
-            .run(Box::new(FailAfter {
+            .commit(Box::new(FailAfter {
                 batches: 1,
                 inner: IpcExporter::new(),
             }))

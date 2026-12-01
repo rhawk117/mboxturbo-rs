@@ -495,7 +495,7 @@ mod tests {
             Destination::Stream(Box::new(sink())),
         )
         .selection(Selection::Positions(vec![1, 2]))
-        .run(Box::new(Discard))
+        .commit(Box::new(Discard))
         .expect_err("a batch that cannot be assembled fails the export");
         assert!(
             matches!(&error, MboxTurboError::Arrow { positions, .. } if *positions == (1..3)),
