@@ -17,55 +17,33 @@
               uses syn 3"
 )]
 
-mod builder;
 mod columns;
-mod csv_sink;
-mod date_bounds;
-mod eml_sink;
-mod encode;
 mod error;
 mod export;
-mod fields;
-mod filter;
-mod fingerprint;
+pub mod filter;
 mod hint;
 mod index;
-mod ipc_sink;
-mod jsonl_sink;
 mod mailbox;
 mod mapping;
-mod mbox_sink;
-mod message;
-mod parquet;
-mod pipeline;
-mod predicates;
-mod record;
-mod scan;
-mod selection;
-mod staging;
-mod stream;
+pub mod message;
+pub mod pipeline;
+pub mod sink;
 mod structured;
-mod verdict;
 mod width;
 
-pub use builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
 pub use columns::{Column, UnknownColumn};
-pub use csv_sink::{CsvExporter, FormulaEscaping};
-pub use date_bounds::DateBounds;
-pub use eml_sink::EmlExporter;
 pub use error::{Corruption, MboxTurboError, PredicateFault};
 pub use export::{CancelToken, Export, Exporter, Progress};
-pub use filter::{Filter, Narrowed, Narrowing};
-pub use fingerprint::Fingerprint;
-pub use index::{BlockSize, Index, IndexBytes};
-pub use ipc_sink::IpcExporter;
-pub use jsonl_sink::JsonlExporter;
-pub use mailbox::{DateRange, Mailbox, ParsedBatch};
-pub use mbox_sink::MboxExporter;
+pub use filter::{DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod};
+pub use index::{BlockSize, Fingerprint, Index, IndexBytes};
+pub use mailbox::{
+    BoundaryCheck, DateRange, IndexOrigin, IndexPolicy, IndexSource, Mailbox, MailboxBuilder,
+    ParsedBatch,
+};
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{Address, Attachment, Message, Timestamp};
-pub use parquet::ParquetExporter;
 pub use pipeline::{BatchReader, Compression, Pipeline};
-pub use predicates::{Predicate, VerdictMethod};
-pub use selection::Selection;
-pub use staging::{Destination, DestinationKind, ExportSummary, Output, Overwrite, Staged};
+pub use sink::{
+    CsvExporter, Destination, DestinationKind, EmlExporter, ExportSummary, FormulaEscaping,
+    IpcExporter, JsonlExporter, MboxExporter, Output, Overwrite, ParquetExporter, Staged,
+};

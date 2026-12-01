@@ -8,9 +8,7 @@ use std::{iter, mem};
 
 use encoding_rs::{Encoding, REPLACEMENT};
 
-use crate::caps::{Cap, MAX_ENCODED_WORDS};
-use crate::issue::{Issue, IssueKind, Parsed};
-use crate::tokenize::{bound, slice_checked};
+use crate::shared::{Cap, Issue, IssueKind, MAX_ENCODED_WORDS, Parsed, bound, slice_checked};
 
 /// The output being built.
 struct Decoder {
@@ -131,7 +129,7 @@ fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
 /// not valid in the charset and became U+FFFD. Words beyond [`MAX_ENCODED_WORDS`] stay raw
 /// and are reported once as [`IssueKind::CapExceeded`] at the first such word.
 ///
-/// Input past [`crate::caps::MAX_HEADER_BYTES`] is dropped and reported once as
+/// Input past [`crate::shared::MAX_HEADER_BYTES`] is dropped and reported once as
 /// [`IssueKind::CapExceeded`].
 ///
 /// The result borrows `value` when it is valid UTF-8 and holds no encoded word.
@@ -306,8 +304,7 @@ mod tests {
     use std::borrow::Cow;
 
     use super::decode_encoded_words;
-    use crate::caps::{Cap, MAX_ENCODED_WORDS, MAX_HEADER_BYTES};
-    use crate::issue::IssueKind;
+    use crate::shared::{Cap, IssueKind, MAX_ENCODED_WORDS, MAX_HEADER_BYTES};
 
     /// An issue as `(kind, offset)`.
     type Found = (IssueKind, usize);

@@ -6,10 +6,9 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 
 use super::format::{Layout, Writer};
-use super::{BlockSize, date};
-use crate::fingerprint::Fingerprint;
+use super::scan::{self, Parallelism};
+use super::{BlockSize, Fingerprint, date};
 use crate::hint;
-use crate::scan::{self, Parallelism};
 use crate::width::widen;
 
 /// Encodes the messages whose starts arrive window by window, keeping only one block of starts
@@ -172,9 +171,8 @@ mod tests {
     use super::super::codec::DateLookup;
     use super::super::tests::dated_mailbox;
     use super::super::{date, format};
-    use super::{BlockSize, stream};
-    use crate::fingerprint::Fingerprint;
-    use crate::scan::{self, Parallelism};
+    use super::scan::{self, Parallelism};
+    use super::{BlockSize, Fingerprint, stream};
     use crate::width::widen;
 
     /// `format::encode` over the whole scan, the reference the streaming build must match.

@@ -1,5 +1,8 @@
 //! One message: raw bytes borrowed from the mailbox mapping, parsed once on first use.
 
+pub(crate) mod fields;
+pub(crate) mod record;
+
 /// Owner and dependent in one value: a parsed message together with the bytes it borrows.
 mod cell {
     #![expect(
@@ -33,7 +36,7 @@ use std::sync::{Arc, OnceLock};
 use cell::Parsed;
 use memmap2::Mmap;
 
-use crate::fields::{self, FULL_PARSER, contain_parser_panic, strip_separator};
+use self::fields::{FULL_PARSER, contain_parser_panic, strip_separator};
 
 /// A message's bytes: its span within the shared mapping.
 #[derive(Debug, Clone)]
@@ -255,7 +258,7 @@ mod tests {
 
     use super::Parsed;
     use crate::Mailbox;
-    use crate::fields::unfold;
+    use crate::message::fields::unfold;
 
     const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
 From: A <a@example.com>\nSubject: lazy\nMessage-ID: <m@example.com>\n\

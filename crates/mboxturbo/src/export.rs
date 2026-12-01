@@ -10,10 +10,9 @@ use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 
 use crate::error::MboxTurboError;
-use crate::mailbox::Mailbox;
+use crate::mailbox::{Mailbox, Selection};
 use crate::pipeline::{BatchReader, Pipeline};
-use crate::selection::Selection;
-use crate::staging::{Destination, DestinationKind, ExportSummary, Overwrite, Staged};
+use crate::sink::{Destination, DestinationKind, ExportSummary, Overwrite, Staged};
 use crate::width::widen;
 
 /// A flag that asks a running export to stop, shared between clones and threads.

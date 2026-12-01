@@ -39,7 +39,7 @@ subprocess.run([binary, 'info', 'mail.mbox'], check=True)
 
 `export`, `info` and `show` each create an index file named `<mailbox>.mbxidx` beside the mailbox (`mail.mbox` gets `mail.mbox.mbxidx`), even a read-only command such as `info`, unless `--index <PATH>` places it elsewhere. An existing sidecar is reused while it matches the mailbox. It is trusted only when it is a regular file owned by the same user as the mailbox file; a symlink, FIFO, directory or socket is refused without being opened, and a regular file owned by someone else is refused once its owner is checked. A refused sidecar is not used and is replaced by a rebuilt index. A sidecar that is stale or damaged is rebuilt. When the mailbox's directory cannot be written, nothing is left behind and the index is held in memory for that run. With `--index <PATH>`, a failed write of that file is an error instead.
 
-<!-- Source: crates/mboxturbo-cli/src/open.rs:14-18 (Sidecar by default, Path with --index), crates/mboxturbo/src/builder.rs:10-37 and 183-200 (name, trust rule, rebuild, in-memory fallback), crates/mboxturbo/src/index/trust.rs:20-36, 136, 163-165 and 177-187 (refusals, owner rule), and crates/mboxturbo-cli/src/{export,info,show}.rs (all call open). -->
+<!-- Source: crates/mboxturbo-cli/src/input/open.rs:14-18 (Sidecar by default, Path with --index), crates/mboxturbo/src/mailbox/builder.rs:10-37 and 183-200 (name, trust rule, rebuild, in-memory fallback), crates/mboxturbo/src/index/trust.rs:20-36, 136, 163-165 and 177-187 (refusals, owner rule), and crates/mboxturbo-cli/src/command/{export,info,show}.rs (all call open). -->
 
 ## Commands and flags
 
@@ -69,7 +69,7 @@ There is no colour flag. The choice comes from the environment and applies to he
 3. `CLICOLOR=0` turns colour off.
 4. Otherwise colour is on when standard error is a terminal.
 
-<!-- Source: crates/mboxturbo-cli/tests/progress.rs (forced_styling_reaches_clap_and_the_bar_line, no_color_beats_forced_styling) and src/progress.rs. -->
+<!-- Source: crates/mboxturbo-cli/tests/progress.rs (forced_styling_reaches_clap_and_the_bar_line, no_color_beats_forced_styling) and crates/mboxturbo-cli/src/report/progress.rs. -->
 
 ### `export`
 
@@ -259,7 +259,7 @@ mboxturbo: --columns cannot be used with Eml, which writes whole messages
 
 The defaults are every column that needs no body parsing, except `raw`, which is opt-in. `raw` can be written as `arrow`, `jsonl` and `parquet`, but the `csv` sink refuses it. An unknown column name exits 64 and names the column.
 
-<!-- Source: crates/mboxturbo/src/columns.rs (NAMED, defaults) and crates/mboxturbo/src/csv_sink.rs (is_encodable); crates/mboxturbo-cli/tests/export.rs (an_unknown_column_exits_64_naming_it). -->
+<!-- Source: crates/mboxturbo/src/columns.rs (NAMED, defaults) and crates/mboxturbo/src/sink/csv_sink.rs (is_encodable); crates/mboxturbo-cli/tests/export.rs (an_unknown_column_exits_64_naming_it). -->
 
 ### Structured columns
 
@@ -275,7 +275,7 @@ position,auth_results
 0,"[{""authserv_id"":""mx.example.org"",""entries"":[{""method"":""dmarc"",""properties"":[{""property"":""from"",""ptype"":""header"",""value"":""example.org""}],""reason"":null,""result"":""pass""}],""issues"":[],""trusted"":null,""version"":null}]"
 ```
 
-<!-- Source: ran the built binary on a message with one Authentication-Results header; crates/mboxturbo-cli/tests/structured.rs (jsonl_writes_the_structured_columns_as_objects, csv_writes_each_structured_column_as_one_json_cell) and the unit tests in crates/mboxturbo/src/jsonl_sink.rs and csv_sink.rs. -->
+<!-- Source: ran the built binary on a message with one Authentication-Results header; crates/mboxturbo-cli/tests/structured.rs (jsonl_writes_the_structured_columns_as_objects, csv_writes_each_structured_column_as_one_json_cell) and the unit tests in crates/mboxturbo/src/sink/jsonl_sink.rs and crates/mboxturbo/src/sink/csv_sink.rs. -->
 
 The CLI takes no trust set in this version. `trusted` inside `auth_results` and `arc_sets`, `first_external` inside `received_hops`, and every `verdict_*` column are therefore null. To get verdicts, use the Python package and its `Trust`.
 
@@ -301,7 +301,7 @@ $ mboxturbo export mail.mbox --format jsonl --columns position,verdict_dmarc -o 
 | 130 | Interrupted by SIGINT (Ctrl-C), or cancelled with no signal. |
 | 143 | Interrupted by SIGTERM. |
 
-<!-- Source: crates/mboxturbo-cli/src/main.rs (module docs) and crates/mboxturbo-cli/src/exit.rs; tests in crates/mboxturbo-cli/tests/export.rs, show_info.rs and json.rs. -->
+<!-- Source: crates/mboxturbo-cli/src/main.rs (module docs) and crates/mboxturbo-cli/src/process/exit.rs; tests in crates/mboxturbo-cli/tests/export.rs, show_info.rs and json.rs. -->
 
 ```console
 $ mboxturbo info nope.mbox
@@ -418,4 +418,4 @@ A second signal exits at once with that signal's code. It does not wait for the 
 
 On Windows, Ctrl-C and Ctrl-Break both exit 130. SIGTERM is not delivered from console events.
 
-<!-- Source: crates/mboxturbo-cli/tests/signals.rs (sigint_cancels_an_export_and_exits_130, sigterm_cancels_an_export_and_exits_143, sighup_cancels_an_export_and_exits_129, a_text_run_prints_one_interrupted_line_and_leaves_nothing, a_second_signal_ends_a_stuck_export_at_once), crates/mboxturbo-cli/tests/console_signals.rs (ctrl_break_cancels_an_export_and_exits_130, Windows only) and crates/mboxturbo-cli/src/signals.rs. -->
+<!-- Source: crates/mboxturbo-cli/tests/signals.rs (sigint_cancels_an_export_and_exits_130, sigterm_cancels_an_export_and_exits_143, sighup_cancels_an_export_and_exits_129, a_text_run_prints_one_interrupted_line_and_leaves_nothing, a_second_signal_ends_a_stuck_export_at_once), crates/mboxturbo-cli/tests/console_signals.rs (ctrl_break_cancels_an_export_and_exits_130, Windows only) and crates/mboxturbo-cli/src/process/signals.rs. -->

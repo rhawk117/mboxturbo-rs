@@ -13,13 +13,13 @@ use mboxturbo_headers::{
     Hop, MsAntispam, ReceivedSpf, Tls, parse_ms_antispam, parse_received_hops, parse_received_spf,
 };
 
+use super::verdict::RECEIVED;
 use super::{
     IssueLists, Shape, field, issue_fields, list_of_structs, raw_values, strip_line_break,
     struct_item, struct_list_field, with_issues,
 };
-use crate::fields::Mail;
-use crate::record::{ColumnBuilder, Record};
-use crate::verdict::RECEIVED;
+use crate::message::fields::Mail;
+use crate::message::record::{ColumnBuilder, Record};
 use crate::width::widen;
 
 /// The `Received-SPF` header name, lowercase.
