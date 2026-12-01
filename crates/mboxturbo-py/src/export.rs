@@ -365,8 +365,8 @@ impl MailboxColumnSelection {
         let settings = options.get();
         if instance.cast::<ParquetExporter>().is_ok() {
             let codec = parquet_compression(settings.extra_options().bind(py))?;
-            let sink = ParquetSink::new(codec)
-                .with_row_groups_for_batch_size(self.options.rows_per_batch());
+            let sink =
+                ParquetSink::new(codec).batch_aligned_row_groups(self.options.rows_per_batch());
             return self.run(
                 py,
                 Box::new(sink),

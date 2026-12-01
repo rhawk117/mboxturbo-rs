@@ -650,7 +650,7 @@ mod export {
             .export(Destination::File(fixture.target()))
             .commit(Box::new(
                 ParquetExporter::new(Compression::Uncompressed)
-                    .with_row_groups_for_batch_size(BATCH_SIZE),
+                    .batch_aligned_row_groups(BATCH_SIZE),
             ))
             .expect("the parquet export succeeds");
 

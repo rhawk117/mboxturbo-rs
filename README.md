@@ -103,11 +103,11 @@ let pipeline = Arc::new(Pipeline::new(Column::defaults(), 8192));
 let summary = Export::new(pipeline, mailbox, Destination::File("inbox.parquet".into()))
     .selection(range.into())
     .commit(Box::new(
-        ParquetExporter::new(Compression::Zstd).with_row_groups_for_batch_size(8192),
+        ParquetExporter::new(Compression::Zstd).batch_aligned_row_groups(8192),
     ))?;
 ```
 
-`with_row_groups_for_batch_size` sizes a row group as 16 batches, so it closes on a batch boundary.
+`batch_aligned_row_groups` sizes a row group as 16 batches, so it closes on a batch boundary.
 
 By default an opened mailbox checks each span its index stores against the mapped bytes before handing it out (`BoundaryCheck::Verified`), and a mismatch rebuilds the index. `MailboxBuilder::boundary_check(BoundaryCheck::Trusted)` skips that check, which suits a static archive; if the mailbox is rewritten in place while its index is kept, it returns stale slices with no error.
 
