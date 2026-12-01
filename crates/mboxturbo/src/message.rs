@@ -118,7 +118,11 @@ impl Attachment<'_> {
 /// parse on first access, borrowing from the mapping without copying: header fields parse the
 /// header block only, and bodies or attachments trigger the full MIME parse.
 #[derive(Debug)]
-pub struct Message {
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "MboxMessage is the frozen public name; the module stays message"
+)]
+pub struct MboxMessage {
     /// The header-only parse, filled on first header access.
     head: OnceLock<Parsed>,
     /// This message's bytes.
@@ -127,7 +131,7 @@ pub struct Message {
     whole: OnceLock<Parsed>,
 }
 
-impl Message {
+impl MboxMessage {
     /// Every attachment, decoded.
     pub fn attachments(&self) -> impl Iterator<Item = Attachment<'_>> {
         self.whole().into_iter().flat_map(fields::attachments)

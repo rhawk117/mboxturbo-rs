@@ -3,7 +3,7 @@
 use mboxturbo::filter::{
     DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod,
 };
-use mboxturbo::message::{Address, Attachment, Message, Timestamp};
+use mboxturbo::message::{Address, Attachment, MboxMessage, Timestamp};
 use mboxturbo::pipeline::{BatchReader, Compression, Pipeline};
 use mboxturbo::sink::{
     CsvExporter, Destination, DestinationKind, EmlExporter, ExportSummary, FormulaEscaping,
@@ -47,7 +47,7 @@ mod tests {
         vec![
             item!(Address<'static>, ::mboxturbo::Address<'static>),
             item!(Attachment<'static>, ::mboxturbo::Attachment<'static>),
-            item!(Message, ::mboxturbo::Message),
+            item!(MboxMessage, ::mboxturbo::MboxMessage),
             item!(Timestamp, ::mboxturbo::Timestamp),
         ]
     }

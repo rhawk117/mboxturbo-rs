@@ -1,4 +1,4 @@
-//! The column pipeline agrees with the `Message` API, keeps every row in order, and round-trips
+//! The column pipeline agrees with the `MboxMessage` API, keeps every row in order, and round-trips
 //! through Parquet.
 
 #[cfg(test)]
@@ -341,7 +341,7 @@ body\n";
         assert_eq!(
             text_lists(&batch, 0)[0],
             expected,
-            "column matches Message::header_values"
+            "column matches MboxMessage::header_values"
         );
     }
 
@@ -449,12 +449,12 @@ body\n";
         assert_eq!(
             stamp.map(|found| found.unix_seconds.saturating_mul(1_000_000)),
             indexed,
-            "message {position}: Message::date matches the index"
+            "message {position}: MboxMessage::date matches the index"
         );
         assert_eq!(
             offsets.is_valid(position).then(|| offsets.value(position)),
             stamp.map(|found| found.offset_minutes),
-            "message {position}: the offset column matches Message::date"
+            "message {position}: the offset column matches MboxMessage::date"
         );
     }
 

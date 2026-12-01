@@ -25,12 +25,12 @@ use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 #[derive(Debug)]
 pub(crate) struct Message {
     /// The core message every property reads from.
-    inner: mboxturbo::Message,
+    inner: mboxturbo::MboxMessage,
 }
 
-impl From<mboxturbo::Message> for Message {
+impl From<mboxturbo::MboxMessage> for Message {
     /// Wraps a core message without copying it.
-    fn from(inner: mboxturbo::Message) -> Self {
+    fn from(inner: mboxturbo::MboxMessage) -> Self {
         Self { inner }
     }
 }

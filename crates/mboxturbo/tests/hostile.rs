@@ -5,7 +5,7 @@ mod hostile {
     use std::fs;
     use std::hint::black_box;
 
-    use mboxturbo::{Mailbox, Message};
+    use mboxturbo::{Mailbox, MboxMessage};
     use proptest::collection;
     use proptest::prelude::*;
     use tempfile::TempDir;
@@ -20,7 +20,7 @@ mod hostile {
         (directory, mailbox)
     }
 
-    fn exercise(message: &Message) {
+    fn exercise(message: &MboxMessage) {
         let _envelope = black_box((message.subject(), message.message_id(), message.date()));
         let _headers = black_box((
             message.header("received"),
@@ -41,7 +41,7 @@ mod hostile {
         let _raw = black_box(message.raw());
     }
 
-    fn only_message(contents: &[u8]) -> (TempDir, Message) {
+    fn only_message(contents: &[u8]) -> (TempDir, MboxMessage) {
         let (directory, mailbox) = open(contents);
         let message = mailbox
             .message(0)

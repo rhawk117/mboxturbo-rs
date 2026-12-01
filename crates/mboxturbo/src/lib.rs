@@ -1,11 +1,11 @@
 //! Offset-indexed random access, parallel indexing and zero-copy parsing for large mbox files.
 //!
 //! [`Mailbox`] maps an mbox file read-only, finds every message boundary with a SIMD scan
-//! split across threads, and hands out raw slices or lazily parsed [`Message`]s that borrow
+//! split across threads, and hands out raw slices or lazily parsed [`MboxMessage`]s that borrow
 //! straight from the mapping. An [`Index`] can be saved and reloaded; a [`Fingerprint`] ties
 //! it to the exact mailbox it was built from.
 //!
-//! The mailbox file must not be modified or truncated while a [`Mailbox`] or any [`Message`]
+//! The mailbox file must not be modified or truncated while a [`Mailbox`] or any [`MboxMessage`]
 //! taken from it is alive: the bytes are memory-mapped, not copied.
 #![expect(
     clippy::redundant_pub_crate,
@@ -41,7 +41,7 @@ pub use mailbox::{
     ParsedBatch,
 };
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
-pub use message::{Address, Attachment, Message, Timestamp};
+pub use message::{Address, Attachment, MboxMessage, Timestamp};
 pub use pipeline::{BatchReader, Compression, Pipeline};
 pub use sink::{
     CsvExporter, Destination, DestinationKind, EmlExporter, ExportSummary, FormulaEscaping,
