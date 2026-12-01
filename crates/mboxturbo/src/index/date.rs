@@ -3,8 +3,7 @@
 
 use crate::message::fields;
 
-/// The unix seconds `MboxMessage::date` reports for `message`, or `None` when it has no usable
-/// date.
+/// The unix seconds `MboxMessage::date` reports for `message`, or `None` without a usable date.
 ///
 /// `message` is the stored bytes, with or without its leading `From ` line. The header is picked
 /// and parsed by [`fields::date`], the same function behind the date columns and
