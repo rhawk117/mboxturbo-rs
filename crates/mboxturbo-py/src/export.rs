@@ -143,9 +143,7 @@ impl Wanted {
             _ => mboxturbo::Predicate::and(self.predicates.clone())?,
         };
         let filter = Filter::new(&combined)?;
-        Ok(Some(
-            trust.cloned().into_iter().fold(filter, Filter::with_trust),
-        ))
+        Ok(Some(trust.cloned().into_iter().fold(filter, Filter::trust)))
     }
 
     /// The narrowing `filters` ask for; `TypeError` for an argument that is not a
@@ -367,8 +365,8 @@ impl MailboxColumnSelection {
         let settings = options.get();
         if instance.cast::<ParquetExporter>().is_ok() {
             let codec = parquet_compression(settings.extra_options().bind(py))?;
-            let sink = ParquetSink::new(codec)
-                .with_row_groups_for_batch_size(self.options.rows_per_batch());
+            let sink =
+                ParquetSink::new(codec).batch_aligned_row_groups(self.options.rows_per_batch());
             return self.run(
                 py,
                 Box::new(sink),
@@ -550,7 +548,7 @@ fn run_on_worker(
     let worker = thread::spawn({
         let flag = Arc::clone(&done);
         move || {
-            let result = export.run(sink).map_err(Box::new);
+            let result = export.commit(sink).map_err(Box::new);
             flag.store(true, Ordering::Release);
             caller.unpark();
             result
@@ -629,7 +627,7 @@ fn unfiltered(
 fn pipeline_for(columns: Vec<Column>, options: &SelectionOptions) -> Pipeline {
     options.trust_set().cloned().into_iter().fold(
         Pipeline::new(columns, options.rows_per_batch()),
-        Pipeline::with_trust,
+        Pipeline::trust,
     )
 }
 

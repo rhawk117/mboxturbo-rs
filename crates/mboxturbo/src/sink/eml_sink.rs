@@ -21,7 +21,7 @@ use crate::columns::Column;
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
 use crate::sink::encode::{column_index, optional_index};
-use crate::sink::staging::{DestinationKind, MANIFEST, Output, Staged};
+use crate::sink::staging::{DestinationKind, DestinationSink, MANIFEST, Staged};
 use crate::width::{narrow, widen};
 
 /// What error messages call this sink.
@@ -93,15 +93,15 @@ impl EmlExporter {
 }
 
 impl Exporter for EmlExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind == DestinationKind::Directory
     }
 
     fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
         column_index(schema, &Column::Raw, SINK).map(drop)?;
         column_index(schema, &Column::Position, SINK).map(drop)?;
-        let Output::Directory(directory) = staged.output() else {
-            // `accepts` refuses every other destination
+        let DestinationSink::Directory(directory) = staged.sink() else {
+            // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
         let path = directory.join(MANIFEST);
@@ -118,11 +118,15 @@ impl Exporter for EmlExporter {
         Ok(0)
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let columns = Columns::new(batch)?;
         let label = staged.target().map(Path::to_path_buf);
-        let Output::Directory(directory) = staged.output() else {
-            // `accepts` refuses every other destination
+        let DestinationSink::Directory(directory) = staged.sink() else {
+            // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
         let mut files = Vec::with_capacity(batch.num_rows());

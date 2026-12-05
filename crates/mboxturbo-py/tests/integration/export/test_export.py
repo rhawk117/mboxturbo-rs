@@ -1,4 +1,4 @@
-"""Columnar selections: Arrow consumers, Parquet output and agreement with Message."""
+"""Columnar selections: Arrow consumers, Parquet output and agreement with MboxMessage."""
 
 import hashlib
 import sysconfig
@@ -18,7 +18,7 @@ from mboxturbo import (
     Mailbox,
     MailboxColumnSelection,
     MailboxExporterOptions,
-    Message,
+    MboxMessage,
     ParquetExporter,
 )
 from mboxturbo.tests.drafts import (
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.integration
 
 
 def expected_header_row(
-    message: Message, position: int, offset: int
+    message: MboxMessage, position: int, offset: int
 ) -> dict[str, object]:
     return {
         'position': position,

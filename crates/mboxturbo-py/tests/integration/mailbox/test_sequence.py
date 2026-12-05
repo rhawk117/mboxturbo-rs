@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from mboxturbo import Mailbox, Message, index_mbox_file
+from mboxturbo import Mailbox, MboxMessage, index_mbox_file
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pytestmark = pytest.mark.integration
@@ -47,7 +47,7 @@ def mailbox(mailbox_writer: MailboxWriter) -> Iterator[Mailbox]:
 
 
 @pytest.fixture
-def stranger(mailbox_writer: MailboxWriter) -> Iterator[Message]:
+def stranger(mailbox_writer: MailboxWriter) -> Iterator[MboxMessage]:
     other = MessageDraft(sender='c@example.com', subject='absent', body=['x'])
     with Mailbox(mailbox_writer.write([other])) as opened:
         yield opened[0]
@@ -72,7 +72,7 @@ class TestSequence:
         assert mailbox[0] != mailbox[1]
 
     def test_in_finds_a_message_by_its_bytes(
-        self, mailbox: Mailbox, stranger: Message
+        self, mailbox: Mailbox, stranger: MboxMessage
     ) -> None:
         assert mailbox[1] in mailbox
         assert stranger not in mailbox
@@ -86,7 +86,7 @@ class TestSequence:
         assert mailbox.index(mailbox[0], -1) == len(DRAFTS) - 1
 
     def test_index_of_an_absent_message_raises_value_error(
-        self, mailbox: Mailbox, stranger: Message
+        self, mailbox: Mailbox, stranger: MboxMessage
     ) -> None:
         with pytest.raises(ValueError, match='not in the mailbox'):
             mailbox.index(stranger)
@@ -94,7 +94,7 @@ class TestSequence:
             mailbox.index(mailbox[0], 1, 2)
 
     def test_count_counts_byte_identical_messages(
-        self, mailbox: Mailbox, stranger: Message
+        self, mailbox: Mailbox, stranger: MboxMessage
     ) -> None:
         assert mailbox.count(mailbox[0]) == DRAFTS.count(FIRST)
         assert mailbox.count(stranger) == 0

@@ -2,7 +2,7 @@
 
 Python bindings for the mboxturbo Rust crate: offset-indexed random access, parallel indexing and Rust-parsed messages for large mbox files. A mailbox is memory-mapped and indexed once, so `mailbox[i]` is a lookup and a header read parses only the header block. Requires CPython 3.14 or free-threaded 3.14t.
 
-The main entry points are `Mailbox` (open, index, iterate, `select`), `Message` and `Attachment` (the parsed view), `ColumnSelectionOptions`, `TrustedRelays` and `AuthenticationMethod`, the `DatetimeRange`, `HeaderFilters` and `Positions` filters for `MailboxColumnSelection.filter_messages(...)`, `MailboxColumnSelection.use_exporter` with `ParquetExporter` or your own `MailboxExporter` for writing Arrow-based exports, and `index_mbox_file` for writing an index file.
+The main entry points are `Mailbox` (open, index, iterate, `select`), `MboxMessage` and `Attachment` (the parsed view), `ColumnSelectionOptions`, `TrustedRelays` and `AuthenticationMethod`, the `DatetimeRange`, `HeaderFilters` and `Positions` filters for `MailboxColumnSelection.filter_messages(...)`, `MailboxColumnSelection.use_exporter` with `ParquetExporter` or your own `MailboxExporter` for writing Arrow-based exports, and `index_mbox_file` for writing an index file.
 
 ```python
 from mboxturbo import Mailbox

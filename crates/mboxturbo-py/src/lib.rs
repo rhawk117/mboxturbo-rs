@@ -30,7 +30,7 @@ mod _core {
     #[pymodule_export]
     use super::mailbox::{Mailbox, disable_memory_leak_warnings, index_mbox_file};
     #[pymodule_export]
-    use super::message::{Address, Attachment, Message};
+    use super::message::{Address, Attachment, PyMboxMessage};
     #[pymodule_export]
     use super::policy::{DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions};
     #[pymodule_export]

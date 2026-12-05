@@ -321,7 +321,7 @@ fn run_export(
     );
     let result = export
         .on_progress(move |progress| observer.observe(progress))
-        .run(exporter);
+        .commit(exporter);
     if reported.feedback.draws() {
         Bar::new(io::stderr(), Instant::now())
             .clear()
@@ -428,7 +428,9 @@ fn columns(format: Format, requested: Option<&[String]>) -> Result<Vec<Column>, 
 
 /// Whether the format's sink can write to standard output.
 fn streams(format: Format) -> bool {
-    format.exporter(0).accepts(DestinationKind::Stream)
+    format
+        .exporter(0)
+        .accepts_destination_kind(DestinationKind::Stream)
 }
 
 /// Where the output goes: standard output for `-`, otherwise a directory for eml and a file for

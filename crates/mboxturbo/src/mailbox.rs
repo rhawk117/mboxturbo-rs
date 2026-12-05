@@ -19,7 +19,7 @@ use crate::error::MboxTurboError;
 use crate::hint;
 use crate::index::{BlockSize, Cursor, Fingerprint, Index};
 use crate::mapping::map_read_only;
-use crate::message::Message;
+use crate::message::MboxMessage;
 
 /// The line that opens every message.
 const SEPARATOR: &[u8; 5] = b"From ";
@@ -52,14 +52,14 @@ impl<'index> Walk<'index> {
 
 /// An mbox file mapped read-only, with the byte offset of every message.
 ///
-/// The file must not be modified or truncated while the mailbox, or any [`Message`] taken
+/// The file must not be modified or truncated while the mailbox, or any [`MboxMessage`] taken
 /// from it, is alive. The same holds for an index file passed to [`Mailbox::open_cached`], which
 /// this crate only ever replaces by renaming a new file over it.
 #[derive(Debug)]
 pub struct Mailbox {
     /// Whether stored spans are checked against `contents` before they are handed out.
     check: BoundaryCheck,
-    /// The read-only mapping, shared with every [`Message`] taken from this mailbox.
+    /// The read-only mapping, shared with every [`MboxMessage`] taken from this mailbox.
     contents: Arc<Mmap>,
     /// Start offsets of the messages within `contents`.
     index: Index,
@@ -74,7 +74,7 @@ pub struct Mailbox {
 #[non_exhaustive]
 pub struct ParsedBatch {
     /// Every existing message in the requested range, in position order, failed parses included.
-    pub messages: Vec<Message>,
+    pub messages: Vec<MboxMessage>,
     /// Mailbox positions, ascending, whose full parse produced nothing. This includes a message
     /// whose parser panicked, which is contained and reported the same way as a message with no
     /// MIME part.
@@ -111,7 +111,7 @@ pub(crate) struct Mapped {
 impl Mapped {
     /// Builds a fresh index over the mapping, with blocks of `block_size` messages.
     pub(crate) fn build(&self, block_size: BlockSize) -> Index {
-        Index::build_with(Arc::clone(&self.contents), self.fingerprint, block_size)
+        Index::build_in_blocks(Arc::clone(&self.contents), self.fingerprint, block_size)
     }
 
     /// Loads the index saved at `index_path`, which must match this mapping's fingerprint.
@@ -335,9 +335,9 @@ impl Mailbox {
 
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
-    pub fn message(&self, position: usize) -> Option<Message> {
+    pub fn message(&self, position: usize) -> Option<MboxMessage> {
         let span = self.checked_span(position)?;
-        Some(Message::new(Arc::clone(&self.contents), span))
+        Some(MboxMessage::new(Arc::clone(&self.contents), span))
     }
 
     /// Whether `span` starts at a message start and ends at one or at the end of the mapping.
@@ -409,12 +409,12 @@ impl Mailbox {
     /// produced nothing.
     #[must_use]
     pub fn parse_batch(&self, positions: Range<usize>) -> ParsedBatch {
-        let parsed: Vec<(usize, bool, Message)> = self
+        let parsed: Vec<(usize, bool, MboxMessage)> = self
             .clamped(positions)
             .into_par_iter()
             .map(|position| {
                 let (span, _raw) = self.row(position);
-                let message = Message::new(Arc::clone(&self.contents), span);
+                let message = MboxMessage::new(Arc::clone(&self.contents), span);
                 (position, message.parse(), message)
             })
             .collect();

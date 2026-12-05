@@ -1,4 +1,4 @@
-//! Field extraction over a parsed message, shared by `Message` and the column pipeline.
+//! Field extraction over a parsed message, shared by `MboxMessage` and the column pipeline.
 
 use std::borrow::Cow;
 use std::iter;
@@ -104,7 +104,7 @@ pub(crate) fn strip_line_break(raw: &[u8]) -> &[u8] {
 /// `message` is the stored bytes, with or without its leading `From ` line. Only the head is
 /// read, up to the first blank line, so a `Date:` line in the body never counts. When the
 /// header repeats, the last occurrence wins; if that one does not parse, the result is `None`
-/// even when an earlier one would. The index, the date columns and `Message::date` all read the
+/// even when an earlier one would. The index, the date columns and `MboxMessage::date` all read the
 /// date here, so they cannot disagree.
 pub(crate) fn date(message: &[u8]) -> Option<Timestamp> {
     let mut rest = message;

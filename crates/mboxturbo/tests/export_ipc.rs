@@ -1,21 +1,25 @@
 //! The Arrow IPC sink writes a stream that reads back to the batches of a select of the same
 //! columns and positions, and leaves nothing behind when an export stops early.
 
+mod exporters;
+
 #[cfg(test)]
 mod export_ipc {
+    use std::fs;
     use std::io::Cursor;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::{fs, io};
 
     use arrow_array::RecordBatch;
     use arrow_ipc::reader::StreamReader;
     use arrow_schema::SchemaRef;
     use mboxturbo::{
-        CancelToken, Column, Destination, Export, Exporter, IpcExporter, Mailbox, MboxTurboError,
-        Pipeline, Selection, Staged,
+        CancelToken, Column, Destination, Export, IpcExporter, Mailbox, MboxTurboError, Pipeline,
+        Selection,
     };
     use tempfile::TempDir;
+
+    use crate::exporters::FailAfter;
 
     const BATCH_SIZE: usize = 2;
     const MAILBOX: &[u8] = concat!(
@@ -38,41 +42,6 @@ mod export_ipc {
         "Subject: three\nTo: z@example.com\n\nno final newline",
     )
     .as_bytes();
-
-    /// Delegates to another sink until `batches` have been written, then fails.
-    struct FailAfter {
-        batches: usize,
-        inner: IpcExporter,
-    }
-
-    impl Exporter for FailAfter {
-        fn accepts(&self, kind: mboxturbo::DestinationKind) -> bool {
-            self.inner.accepts(kind)
-        }
-
-        fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-            self.inner.begin(schema, staged)
-        }
-
-        fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-            self.inner.finish(staged)
-        }
-
-        fn write(
-            &mut self,
-            batch: &RecordBatch,
-            staged: &mut Staged,
-        ) -> Result<u64, MboxTurboError> {
-            if self.batches == 0 {
-                return Err(MboxTurboError::Io {
-                    path: PathBuf::from("sink"),
-                    source: io::Error::other("injected sink failure"),
-                });
-            }
-            self.batches = self.batches.saturating_sub(1);
-            self.inner.write(batch, staged)
-        }
-    }
 
     struct Fixture {
         _input: TempDir,
@@ -155,7 +124,7 @@ mod export_ipc {
             fixture
                 .export(all_columns(), Destination::File(fixture.target()))
                 .selection(Selection::Positions(positions.clone()))
-                .run(Box::new(IpcExporter::new()))
+                .commit(Box::new(IpcExporter::new()))
                 .expect("the export succeeds"),
         );
 
@@ -180,7 +149,7 @@ mod export_ipc {
         drop(
             fixture
                 .export(all_columns(), Destination::File(file_target.clone()))
-                .run(Box::new(IpcExporter::new()))
+                .commit(Box::new(IpcExporter::new()))
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.arrows");
@@ -188,7 +157,7 @@ mod export_ipc {
         drop(
             fixture
                 .export(all_columns(), Destination::Stream(Box::new(stream)))
-                .run(Box::new(IpcExporter::new()))
+                .commit(Box::new(IpcExporter::new()))
                 .expect("the stream export succeeds"),
         );
 
@@ -205,7 +174,7 @@ mod export_ipc {
         drop(
             fixture
                 .export(all_columns(), Destination::File(fixture.target()))
-                .run(Box::new(IpcExporter::new()))
+                .commit(Box::new(IpcExporter::new()))
                 .expect("the export succeeds"),
         );
         let bytes = fs::read(fixture.target()).expect("the target is readable");
@@ -227,7 +196,7 @@ mod export_ipc {
         let fixture = Fixture::new();
         let error = fixture
             .export(all_columns(), Destination::Directory(fixture.target()))
-            .run(Box::new(IpcExporter::new()))
+            .commit(Box::new(IpcExporter::new()))
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -246,7 +215,7 @@ mod export_ipc {
             .export(all_columns(), Destination::File(fixture.target()))
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .run(Box::new(IpcExporter::new()))
+            .commit(Box::new(IpcExporter::new()))
             .expect_err("the export is cancelled");
 
         assert!(
@@ -264,9 +233,9 @@ mod export_ipc {
         let fixture = Fixture::new();
         let error = fixture
             .export(all_columns(), Destination::File(fixture.target()))
-            .run(Box::new(FailAfter {
+            .commit(Box::new(FailAfter {
                 batches: 1,
-                inner: IpcExporter::new(),
+                inner: Box::new(IpcExporter::new()),
             }))
             .expect_err("the sink fails on its second batch");
 

@@ -1,4 +1,4 @@
-//! End-to-end behaviour of `Mailbox` and `Message` against a small hand-written mbox.
+//! End-to-end behaviour of `Mailbox` and `MboxMessage` against a small hand-written mbox.
 
 #[cfg(test)]
 mod mailbox {
@@ -15,7 +15,7 @@ mod mailbox {
     use mboxturbo::IndexSource;
     use mboxturbo::{
         BoundaryCheck, Column, Corruption, DateBounds, IndexOrigin, IndexPolicy, Mailbox,
-        MailboxBuilder, MboxTurboError, Message, Pipeline, Selection,
+        MailboxBuilder, MboxMessage, MboxTurboError, Pipeline, Selection,
     };
     use rayon::prelude::*;
     use tempfile::TempDir;
@@ -102,7 +102,7 @@ X-Bad: bad\xe9\n\nbody\n";
             Mailbox::open(&self.mbox).expect("fixture mbox opens")
         }
 
-        fn message(&self, position: usize) -> Message {
+        fn message(&self, position: usize) -> MboxMessage {
             self.mailbox()
                 .message(position)
                 .expect("fixture message exists at that position")

@@ -1,6 +1,8 @@
 //! The export driver runs any `Exporter` against any destination it accepts, and leaves
 //! nothing behind when the export is cancelled or a sink fails.
 
+mod exporters;
+
 #[cfg(test)]
 mod export {
     use std::fmt::Write as _;
@@ -14,13 +16,15 @@ mod export {
     use arrow_array::cast::AsArray as _;
     use arrow_schema::SchemaRef;
     use mboxturbo::{
-        CancelToken, Column, Compression, Destination, DestinationKind, Export, Exporter,
-        JsonlExporter, Mailbox, MboxTurboError, Output, Overwrite, ParquetExporter, Pipeline,
+        CancelToken, Column, Compression, Destination, DestinationKind, DestinationSink, Export,
+        Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite, ParquetExporter, Pipeline,
         Progress, Selection, Staged,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::file::metadata::RowGroupMetaData;
     use tempfile::TempDir;
+
+    use crate::exporters::FailAfter;
 
     const MESSAGES: usize = 7;
     const BATCH_SIZE: usize = 2;
@@ -33,7 +37,7 @@ mod export {
     }
 
     impl Exporter for DirectorySink {
-        fn accepts(&self, kind: DestinationKind) -> bool {
+        fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
             kind == DestinationKind::Directory
         }
 
@@ -49,12 +53,12 @@ mod export {
             Ok(0)
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             batch: &RecordBatch,
             staged: &mut Staged,
         ) -> Result<u64, MboxTurboError> {
-            let Output::Directory(directory) = staged.output() else {
+            let DestinationSink::Directory(directory) = staged.sink() else {
                 return Err(staged.unsupported());
             };
             let mut bytes = 0_u64;
@@ -72,7 +76,7 @@ mod export {
     struct StreamSink;
 
     impl Exporter for StreamSink {
-        fn accepts(&self, kind: DestinationKind) -> bool {
+        fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
             kind != DestinationKind::Directory
         }
 
@@ -88,13 +92,13 @@ mod export {
             Ok(0)
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             batch: &RecordBatch,
             staged: &mut Staged,
         ) -> Result<u64, MboxTurboError> {
             let target = staged.target().map_or_else(PathBuf::new, Path::to_path_buf);
-            let Output::Writer(writer) = staged.output() else {
+            let DestinationSink::Writer(writer) = staged.sink() else {
                 return Err(staged.unsupported());
             };
             let mut bytes = 0_u64;
@@ -109,49 +113,14 @@ mod export {
         }
     }
 
-    /// Delegates to another sink until `batches` have been written, then fails.
-    struct FailAfter {
-        batches: usize,
-        inner: Box<dyn Exporter>,
-    }
-
-    impl Exporter for FailAfter {
-        fn accepts(&self, kind: DestinationKind) -> bool {
-            self.inner.accepts(kind)
-        }
-
-        fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-            self.inner.begin(schema, staged)
-        }
-
-        fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-            self.inner.finish(staged)
-        }
-
-        fn write(
-            &mut self,
-            batch: &RecordBatch,
-            staged: &mut Staged,
-        ) -> Result<u64, MboxTurboError> {
-            if self.batches == 0 {
-                return Err(MboxTurboError::Io {
-                    path: PathBuf::from("sink"),
-                    source: io::Error::other("injected sink failure"),
-                });
-            }
-            self.batches = self.batches.saturating_sub(1);
-            self.inner.write(batch, staged)
-        }
-    }
-
     /// Delegates to another sink, but fails when it finishes.
     struct FailFinish {
         inner: Box<dyn Exporter>,
     }
 
     impl Exporter for FailFinish {
-        fn accepts(&self, kind: DestinationKind) -> bool {
-            self.inner.accepts(kind)
+        fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
+            self.inner.accepts_destination_kind(kind)
         }
 
         fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
@@ -165,12 +134,12 @@ mod export {
             })
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             batch: &RecordBatch,
             staged: &mut Staged,
         ) -> Result<u64, MboxTurboError> {
-            self.inner.write(batch, staged)
+            self.inner.write_batch(batch, staged)
         }
     }
 
@@ -294,7 +263,7 @@ mod export {
         let fixture = Fixture::new();
         let summary = fixture
             .export(Destination::Directory(fixture.target()))
-            .run(Box::new(DirectorySink { written: 0 }))
+            .commit(Box::new(DirectorySink { written: 0 }))
             .expect("the export succeeds");
 
         let raw = fixture.raw_messages();
@@ -318,7 +287,7 @@ mod export {
         let fixture = Fixture::new();
         let error = fixture
             .export(Destination::Stream(Box::new(WriteFails)))
-            .run(Box::new(JsonlExporter::new()))
+            .commit(Box::new(JsonlExporter::new()))
             .expect_err("the stream refuses the write");
         assert!(
             matches!(error, MboxTurboError::Stream { .. }),
@@ -331,7 +300,7 @@ mod export {
         let fixture = Fixture::new();
         let error = fixture
             .export(Destination::Stream(Box::new(FlushFails)))
-            .run(Box::new(JsonlExporter::new()))
+            .commit(Box::new(JsonlExporter::new()))
             .expect_err("the stream refuses the flush");
         assert!(
             matches!(error, MboxTurboError::Stream { .. }),
@@ -347,7 +316,7 @@ mod export {
         let summary = fixture
             .export(Destination::Stream(Box::new(buffer.clone())))
             .selection(Selection::Positions(positions.clone()))
-            .run(Box::new(StreamSink))
+            .commit(Box::new(StreamSink))
             .expect("the export succeeds");
 
         let raw = fixture.raw_messages();
@@ -381,7 +350,7 @@ mod export {
                     .expect("lock is not poisoned")
                     .push(progress);
             })
-            .run(Box::new(StreamSink))
+            .commit(Box::new(StreamSink))
             .expect("the export succeeds");
 
         let recorded = seen.lock().expect("lock is not poisoned").clone();
@@ -403,7 +372,7 @@ mod export {
         fs::write(fixture.target(), b"previous").expect("existing target is written");
         let error = fixture
             .export(Destination::File(fixture.target()))
-            .run(Box::new(DirectorySink { written: 0 }))
+            .commit(Box::new(DirectorySink { written: 0 }))
             .expect_err("a directory sink refuses a file destination");
 
         let MboxTurboError::UnsupportedDestination { kind, target } = error else {
@@ -425,7 +394,7 @@ mod export {
 
         let error = fixture
             .export(Destination::File(fixture.target()))
-            .run(Box::new(StreamSink))
+            .commit(Box::new(StreamSink))
             .expect_err("the existing target is refused");
         assert!(
             matches!(error, MboxTurboError::TargetExists { .. }),
@@ -436,7 +405,7 @@ mod export {
             fixture
                 .export(Destination::File(fixture.target()))
                 .overwrite(Overwrite::Replace)
-                .run(Box::new(StreamSink))
+                .commit(Box::new(StreamSink))
                 .expect("replacing the target succeeds"),
         );
         assert_eq!(
@@ -460,7 +429,7 @@ mod export {
                     .join()
                     .expect("cancelling thread finishes");
             })
-            .run(Box::new(DirectorySink { written: 0 }))
+            .commit(Box::new(DirectorySink { written: 0 }))
             .expect_err("the export is cancelled");
 
         assert!(token.is_cancelled(), "the token is shared between clones");
@@ -492,7 +461,7 @@ mod export {
             let fixture = Fixture::new();
             let error = fixture
                 .export(destination(fixture.target()))
-                .run(Box::new(FailAfter { batches: 1, inner }))
+                .commit(Box::new(FailAfter { batches: 1, inner }))
                 .expect_err("the sink fails on its second batch");
 
             assert!(
@@ -519,7 +488,7 @@ mod export {
             let fixture = Fixture::new();
             let error = fixture
                 .export(destination(fixture.target()))
-                .run(Box::new(FailFinish { inner }))
+                .commit(Box::new(FailFinish { inner }))
                 .expect_err("the sink fails when it finishes");
 
             assert!(
@@ -572,7 +541,7 @@ mod export {
         let (fixture, expected) = default_columns_fixture();
         let summary = fixture
             .export(Destination::File(fixture.target()))
-            .run(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
             .expect("the parquet export succeeds");
 
         let (schema, batches) = read_parquet(&fixture.target());
@@ -606,7 +575,7 @@ mod export {
         sink.begin(batch.schema_ref(), &mut staged)
             .expect("the encoder starts without touching the output");
 
-        let refusal = sink.write(batch, &mut staged);
+        let refusal = sink.write_batch(batch, &mut staged);
 
         assert!(
             matches!(
@@ -629,7 +598,7 @@ mod export {
             .export(Destination::Stream(Box::new(
                 File::create(&streamed).expect("stream file creates"),
             )))
-            .run(Box::new(ParquetExporter::new(Compression::Zstd)));
+            .commit(Box::new(ParquetExporter::new(Compression::Zstd)));
 
         assert!(
             matches!(
@@ -648,9 +617,9 @@ mod export {
         let fixture = Fixture::with_messages(70);
         let _summary = fixture
             .export(Destination::File(fixture.target()))
-            .run(Box::new(
+            .commit(Box::new(
                 ParquetExporter::new(Compression::Uncompressed)
-                    .with_row_groups_for_batch_size(BATCH_SIZE),
+                    .batch_aligned_row_groups(BATCH_SIZE),
             ))
             .expect("the parquet export succeeds");
 
@@ -677,7 +646,7 @@ mod export {
         fs::create_dir_all(fixture.target()).expect("existing target is created");
         let error = fixture
             .export(Destination::Directory(fixture.target()))
-            .run(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
             .expect_err("parquet cannot fill a directory");
 
         assert!(

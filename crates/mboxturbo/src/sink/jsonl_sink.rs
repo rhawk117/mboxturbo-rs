@@ -35,7 +35,7 @@ impl JsonlExporter {
 }
 
 impl Exporter for JsonlExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind != DestinationKind::Directory
     }
 
@@ -47,7 +47,11 @@ impl Exporter for JsonlExporter {
         Ok(0)
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let encoded = encode_batch(batch).map_err(|source| encode_failure(SINK, staged, source))?;
         write_stream(staged, &encoded)
     }

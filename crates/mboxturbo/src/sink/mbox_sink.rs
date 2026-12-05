@@ -42,7 +42,7 @@ impl MboxExporter {
 }
 
 impl Exporter for MboxExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind != DestinationKind::Directory
     }
 
@@ -54,7 +54,11 @@ impl Exporter for MboxExporter {
         Ok(0)
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let index = column_index(&batch.schema(), &Column::Raw, SINK)?;
         let raws = batch.column(index).as_binary::<i64>();
         let positions = optional_index(&batch.schema(), &Column::Position)
@@ -129,7 +133,7 @@ mod tests {
             .stage(Overwrite::Refuse)
             .expect("the destination stages");
         let error = MboxExporter::new()
-            .write(&batch_with_a_null(), &mut staged)
+            .write_batch(&batch_with_a_null(), &mut staged)
             .expect_err("a null raw value cannot be written");
         let MboxTurboError::Arrow { positions, .. } = error else {
             panic!("a null raw value is an Arrow schema failure, got {error:?}");
@@ -150,7 +154,7 @@ mod tests {
             .stage(Overwrite::Refuse)
             .expect("the destination stages");
         let error = MboxExporter::new()
-            .write(&batch, &mut staged)
+            .write_batch(&batch, &mut staged)
             .expect_err("a null raw value cannot be written");
         assert!(
             matches!(error, MboxTurboError::Encode { sink: "mbox", .. }),

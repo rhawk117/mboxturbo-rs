@@ -1,4 +1,4 @@
-//! `Message`, `Address` and `Attachment`: Python views over a lazily parsed core message.
+//! `MboxMessage`, `Address` and `Attachment`: Python views over a lazily parsed core message.
 #![expect(
     clippy::multiple_inherent_impl,
     reason = "#[pymethods] must sit alone in its impl block, and the crate-internal accessor \
@@ -21,16 +21,16 @@ use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 
 /// One message from a mailbox. Fields parse in Rust on first access and are not copied out
 /// of the mapping until read.
-#[pyclass(frozen, module = "mboxturbo")]
+#[pyclass(frozen, module = "mboxturbo", name = "MboxMessage")]
 #[derive(Debug)]
-pub(crate) struct Message {
+pub(crate) struct PyMboxMessage {
     /// The core message every property reads from.
-    inner: mboxturbo::Message,
+    inner: mboxturbo::MboxMessage,
 }
 
-impl From<mboxturbo::Message> for Message {
+impl From<mboxturbo::MboxMessage> for PyMboxMessage {
     /// Wraps a core message without copying it.
-    fn from(inner: mboxturbo::Message) -> Self {
+    fn from(inner: mboxturbo::MboxMessage) -> Self {
         Self { inner }
     }
 }
@@ -89,7 +89,7 @@ impl Attachment {
     }
 }
 
-impl Message {
+impl PyMboxMessage {
     /// The message's bytes, borrowed from the mapping.
     pub(crate) fn raw_bytes(&self) -> &[u8] {
         self.inner.raw()
@@ -97,7 +97,7 @@ impl Message {
 }
 
 #[pymethods]
-impl Message {
+impl PyMboxMessage {
     /// Whether ``other`` is a message with the same raw bytes; ``NotImplemented`` for any
     /// other type.
     fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
@@ -111,10 +111,10 @@ impl Message {
         hasher.finish()
     }
 
-    /// ``Message(subject=..., size=N)`` with ``size`` the raw length in bytes.
+    /// ``MboxMessage(subject=..., size=N)`` with ``size`` the raw length in bytes.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         Ok(format!(
-            "Message(subject={}, size={})",
+            "MboxMessage(subject={}, size={})",
             python_repr(py, self.inner.subject())?,
             self.inner.raw().len()
         ))

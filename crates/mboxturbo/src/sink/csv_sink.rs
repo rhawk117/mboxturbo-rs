@@ -49,7 +49,7 @@ impl CsvExporter {
 }
 
 impl Exporter for CsvExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind != DestinationKind::Directory
     }
 
@@ -67,7 +67,11 @@ impl Exporter for CsvExporter {
         Ok(0)
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let mut encoded = Vec::new();
         for row in 0..batch.num_rows() {
             for (index, column) in batch.columns().iter().enumerate() {
