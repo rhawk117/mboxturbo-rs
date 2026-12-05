@@ -69,6 +69,13 @@ class TestHeaders:
             repr(message.from_[0]) == "Address(name='Jane Doe', email='jane@example.com')"
         )
 
+    def test_the_repr_names_the_class_with_subject_and_size(
+        self, message: MboxMessage
+    ) -> None:
+        text = repr(message)
+        assert text.startswith('MboxMessage(subject=')
+        assert text.endswith(f'size={len(message.raw)})')
+
     def test_the_mbox_separator_is_not_mistaken_for_a_from_header(
         self, message: MboxMessage
     ) -> None:
