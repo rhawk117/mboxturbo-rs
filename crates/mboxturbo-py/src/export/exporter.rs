@@ -154,7 +154,7 @@ impl PythonExporter {
         last: Last,
     ) -> Result<u64, Box<MboxTurboError>> {
         let outcome = Python::attach(|py| {
-            let (out, writer) = output(py, staged)?;
+            let (out, writer) = sink(py, staged)?;
             let mut arguments = vec![out];
             if let Some(subject) = first {
                 arguments.insert(0, subject?.into_bound(py));
@@ -289,8 +289,14 @@ fn drain(writer: &ExportWriter) -> Vec<u8> {
     )
 }
 
+/// An Arrow C schema capsule for `schema`.
+fn schema_capsule<'py>(py: Python<'py>, schema: &Schema) -> PyResult<Bound<'py, PyCapsule>> {
+    let exported = FFI_ArrowSchema::try_from(schema).map_err(|error| arrow_error(&error))?;
+    PyCapsule::new_with_value(py, exported, c"arrow_schema")
+}
+
 /// The `out` argument for the staged destination, with the writer behind it for a file.
-fn output<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<Out<'py>> {
+fn sink<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<Out<'py>> {
     match staged.sink() {
         DestinationSink::Directory(path) => {
             let made = py.import("pathlib")?.getattr("Path")?.call1((path,))?;
@@ -301,10 +307,4 @@ fn output<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<Out<'py>> {
             Ok((writer.clone().into_any(), Some(writer)))
         },
     }
-}
-
-/// An Arrow C schema capsule for `schema`.
-fn schema_capsule<'py>(py: Python<'py>, schema: &Schema) -> PyResult<Bound<'py, PyCapsule>> {
-    let exported = FFI_ArrowSchema::try_from(schema).map_err(|error| arrow_error(&error))?;
-    PyCapsule::new_with_value(py, exported, c"arrow_schema")
 }
