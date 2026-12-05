@@ -298,6 +298,6 @@ def test_trust_rejects_malformed_range(bad: str, offset: int) -> None:
 def test_trust_is_frozen_and_keyword_only() -> None:
     trust = TrustedRelays()
     with pytest.raises(AttributeError):
-        trust.hosts = ()  # ty: ignore[unresolved-attribute]
+        trust.hosts = ()  # ty: ignore[missing-attribute]
     with pytest.raises(TypeError):
         TrustedRelays(['mx.example.org'])  # ty: ignore[too-many-positional-arguments]

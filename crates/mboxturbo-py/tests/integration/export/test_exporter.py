@@ -181,7 +181,7 @@ class TestFileExporter:
         self, selection: MailboxColumnSelection, target: Path
     ) -> None:
         exporter = CsvExporter()
-        exporter.kind = 'stream'  # ty: ignore[unresolved-attribute]
+        exporter.kind = 'stream'  # ty: ignore[missing-attribute]
         with pytest.raises(ValueError, match='kind'):
             selection.use_exporter(exporter, MailboxExporterOptions(target))
         assert exporter.calls == []
