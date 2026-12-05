@@ -1,6 +1,8 @@
 //! The export driver runs any `Exporter` against any destination it accepts, and leaves
 //! nothing behind when the export is cancelled or a sink fails.
 
+mod exporters;
+
 #[cfg(test)]
 mod export {
     use std::fmt::Write as _;
@@ -21,6 +23,8 @@ mod export {
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::file::metadata::RowGroupMetaData;
     use tempfile::TempDir;
+
+    use crate::exporters::FailAfter;
 
     const MESSAGES: usize = 7;
     const BATCH_SIZE: usize = 2;
@@ -106,41 +110,6 @@ mod export {
                 bytes = bytes.saturating_add(count(raw.len()));
             }
             Ok(bytes)
-        }
-    }
-
-    /// Delegates to another sink until `batches` have been written, then fails.
-    struct FailAfter {
-        batches: usize,
-        inner: Box<dyn Exporter>,
-    }
-
-    impl Exporter for FailAfter {
-        fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
-            self.inner.accepts_destination_kind(kind)
-        }
-
-        fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-            self.inner.begin(schema, staged)
-        }
-
-        fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-            self.inner.finish(staged)
-        }
-
-        fn write_batch(
-            &mut self,
-            batch: &RecordBatch,
-            staged: &mut Staged,
-        ) -> Result<u64, MboxTurboError> {
-            if self.batches == 0 {
-                return Err(MboxTurboError::Io {
-                    path: PathBuf::from("sink"),
-                    source: io::Error::other("injected sink failure"),
-                });
-            }
-            self.batches = self.batches.saturating_sub(1);
-            self.inner.write_batch(batch, staged)
         }
     }
 

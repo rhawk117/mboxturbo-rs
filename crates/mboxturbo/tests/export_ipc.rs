@@ -1,21 +1,25 @@
 //! The Arrow IPC sink writes a stream that reads back to the batches of a select of the same
 //! columns and positions, and leaves nothing behind when an export stops early.
 
+mod exporters;
+
 #[cfg(test)]
 mod export_ipc {
+    use std::fs;
     use std::io::Cursor;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::{fs, io};
 
     use arrow_array::RecordBatch;
     use arrow_ipc::reader::StreamReader;
     use arrow_schema::SchemaRef;
     use mboxturbo::{
-        CancelToken, Column, Destination, Export, Exporter, IpcExporter, Mailbox, MboxTurboError,
-        Pipeline, Selection, Staged,
+        CancelToken, Column, Destination, Export, IpcExporter, Mailbox, MboxTurboError, Pipeline,
+        Selection,
     };
     use tempfile::TempDir;
+
+    use crate::exporters::FailAfter;
 
     const BATCH_SIZE: usize = 2;
     const MAILBOX: &[u8] = concat!(
@@ -38,41 +42,6 @@ mod export_ipc {
         "Subject: three\nTo: z@example.com\n\nno final newline",
     )
     .as_bytes();
-
-    /// Delegates to another sink until `batches` have been written, then fails.
-    struct FailAfter {
-        batches: usize,
-        inner: IpcExporter,
-    }
-
-    impl Exporter for FailAfter {
-        fn accepts_destination_kind(&self, kind: mboxturbo::DestinationKind) -> bool {
-            self.inner.accepts_destination_kind(kind)
-        }
-
-        fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-            self.inner.begin(schema, staged)
-        }
-
-        fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-            self.inner.finish(staged)
-        }
-
-        fn write_batch(
-            &mut self,
-            batch: &RecordBatch,
-            staged: &mut Staged,
-        ) -> Result<u64, MboxTurboError> {
-            if self.batches == 0 {
-                return Err(MboxTurboError::Io {
-                    path: PathBuf::from("sink"),
-                    source: io::Error::other("injected sink failure"),
-                });
-            }
-            self.batches = self.batches.saturating_sub(1);
-            self.inner.write_batch(batch, staged)
-        }
-    }
 
     struct Fixture {
         _input: TempDir,
@@ -266,7 +235,7 @@ mod export_ipc {
             .export(all_columns(), Destination::File(fixture.target()))
             .commit(Box::new(FailAfter {
                 batches: 1,
-                inner: IpcExporter::new(),
+                inner: Box::new(IpcExporter::new()),
             }))
             .expect_err("the sink fails on its second batch");
 

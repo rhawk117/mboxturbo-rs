@@ -1,25 +1,29 @@
 //! The JSONL sink writes one JSON object per selected message, decoding to the same values a
 //! select of the same columns yields, and leaves nothing behind when an export stops early.
 
+mod exporters;
+
 #[cfg(test)]
 mod export_jsonl {
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::{fs, io};
 
     use arrow_array::cast::AsArray as _;
     use arrow_array::types::{Int32Type, TimestampMicrosecondType, UInt64Type};
     use arrow_array::{Array as _, ArrayRef, RecordBatch};
-    use arrow_schema::{DataType, Field, Schema, SchemaRef};
+    use arrow_schema::{DataType, Field, Schema};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use mail_parser::DateTime;
     use mboxturbo::{
-        CancelToken, Column, Destination, Export, Exporter, JsonlExporter, Mailbox, MboxTurboError,
-        Overwrite, Pipeline, Selection, Staged,
+        CancelToken, Column, Destination, Export, Exporter as _, JsonlExporter, Mailbox,
+        MboxTurboError, Overwrite, Pipeline, Selection,
     };
     use serde_json::{Map, Value};
     use tempfile::TempDir;
+
+    use crate::exporters::FailAfter;
 
     const BATCH_SIZE: usize = 2;
     const MAILBOX: &[u8] = concat!(
@@ -42,41 +46,6 @@ mod export_jsonl {
         "Subject: three\nTo: z@example.com\n\nno final newline",
     )
     .as_bytes();
-
-    /// Delegates to another sink until `batches` have been written, then fails.
-    struct FailAfter {
-        batches: usize,
-        inner: JsonlExporter,
-    }
-
-    impl Exporter for FailAfter {
-        fn accepts_destination_kind(&self, kind: mboxturbo::DestinationKind) -> bool {
-            self.inner.accepts_destination_kind(kind)
-        }
-
-        fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-            self.inner.begin(schema, staged)
-        }
-
-        fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-            self.inner.finish(staged)
-        }
-
-        fn write_batch(
-            &mut self,
-            batch: &RecordBatch,
-            staged: &mut Staged,
-        ) -> Result<u64, MboxTurboError> {
-            if self.batches == 0 {
-                return Err(MboxTurboError::Io {
-                    path: PathBuf::from("sink"),
-                    source: io::Error::other("injected sink failure"),
-                });
-            }
-            self.batches = self.batches.saturating_sub(1);
-            self.inner.write_batch(batch, staged)
-        }
-    }
 
     struct Fixture {
         _input: TempDir,
@@ -356,7 +325,7 @@ mod export_jsonl {
             .export(all_columns(), Destination::File(fixture.target()))
             .commit(Box::new(FailAfter {
                 batches: 1,
-                inner: JsonlExporter::new(),
+                inner: Box::new(JsonlExporter::new()),
             }))
             .expect_err("the sink fails on its second batch");
 

@@ -1,21 +1,24 @@
 //! The CSV sink writes a header and one RFC 4180 row per selected message, defuses spreadsheet
 //! formulas by default, and leaves nothing behind when an export stops early.
 
+mod exporters;
+
 #[cfg(test)]
 mod export_csv {
+    use std::fs;
     use std::iter::Peekable;
     use std::path::PathBuf;
     use std::str::Chars;
     use std::sync::Arc;
-    use std::{fs, io};
 
-    use arrow_array::RecordBatch;
-    use arrow_schema::{DataType, Field, Schema, SchemaRef};
+    use arrow_schema::{DataType, Field, Schema};
     use mboxturbo::{
-        CancelToken, Column, CsvExporter, Destination, Export, Exporter, FormulaEscaping, Mailbox,
-        MboxTurboError, Overwrite, Pipeline, Staged,
+        CancelToken, Column, CsvExporter, Destination, Export, Exporter as _, FormulaEscaping,
+        Mailbox, MboxTurboError, Overwrite, Pipeline,
     };
     use tempfile::TempDir;
+
+    use crate::exporters::FailAfter;
 
     const BATCH_SIZE: usize = 2;
     const MAILBOX: &[u8] = concat!(
@@ -40,41 +43,6 @@ mod export_csv {
         "To: z@example.com\n\nno subject, no final newline",
     )
     .as_bytes();
-
-    /// Delegates to another sink until `batches` have been written, then fails.
-    struct FailAfter {
-        batches: usize,
-        inner: CsvExporter,
-    }
-
-    impl Exporter for FailAfter {
-        fn accepts_destination_kind(&self, kind: mboxturbo::DestinationKind) -> bool {
-            self.inner.accepts_destination_kind(kind)
-        }
-
-        fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-            self.inner.begin(schema, staged)
-        }
-
-        fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-            self.inner.finish(staged)
-        }
-
-        fn write_batch(
-            &mut self,
-            batch: &RecordBatch,
-            staged: &mut Staged,
-        ) -> Result<u64, MboxTurboError> {
-            if self.batches == 0 {
-                return Err(MboxTurboError::Io {
-                    path: PathBuf::from("sink"),
-                    source: io::Error::other("injected sink failure"),
-                });
-            }
-            self.batches = self.batches.saturating_sub(1);
-            self.inner.write_batch(batch, staged)
-        }
-    }
 
     struct Fixture {
         _input: TempDir,
@@ -347,7 +315,7 @@ mod export_csv {
             .export(columns(), Destination::File(fixture.target()))
             .commit(Box::new(FailAfter {
                 batches: 1,
-                inner: CsvExporter::new(FormulaEscaping::Prefix),
+                inner: Box::new(CsvExporter::new(FormulaEscaping::Prefix)),
             }))
             .expect_err("the sink fails on its second batch");
 
