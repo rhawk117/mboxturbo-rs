@@ -84,12 +84,12 @@ impl Cursor {
     /// Claims `step` positions and returns the first; the position saturates at `usize::MAX`.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the update closure always returns Some, so fetch_update never returns Err and \
+        reason = "the update closure always returns Some, so try_update never returns Err and \
                   both arms of the Result carry the previous position"
     )]
     fn advance(&self, step: usize) -> usize {
         self.0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |at| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |at| {
                 Some(at.saturating_add(step))
             })
             .unwrap_or_else(identity)

@@ -320,7 +320,6 @@ impl Mailbox {
     }
 
     /// Raw bytes of every message, in file order.
-    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> + DoubleEndedIterator {
         let mut walk = Walk::new(self.index.cursor());
         (0..self.len()).map(move |position| self.walk_row(&mut walk, position).1)

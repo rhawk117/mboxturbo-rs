@@ -1382,20 +1382,25 @@ mod tests {
     fn assert_readers_agree(disk: &Disk, index: &Index) -> Result<(), TestCaseError> {
         let mut cursor = index.cursor();
         for position in 0..=disk.expected.len() {
-            let expected = disk.expected.get(position).cloned();
+            let expected = || disk.expected.get(position).cloned();
             prop_assert_eq!(
                 index.span(position),
-                expected.clone(),
+                expected(),
                 "span {} first call",
                 position
             );
             prop_assert_eq!(
                 index.span(position),
-                expected.clone(),
+                expected(),
                 "span {} second call",
                 position
             );
-            prop_assert_eq!(cursor.span(position), expected, "cursor span {}", position);
+            prop_assert_eq!(
+                cursor.span(position),
+                expected(),
+                "cursor span {}",
+                position
+            );
         }
         Ok(())
     }
@@ -1423,12 +1428,12 @@ mod tests {
             let disk = Disk::new(&bodied_mailbox(&bodies), shift);
             for position in 0..=disk.expected.len() {
                 let cold = disk.load(&disk.good);
-                let expected = disk.expected.get(position).cloned();
-                prop_assert_eq!(cold.span(position), expected.clone(), "cold span {}", position);
-                prop_assert_eq!(cold.span(position), expected.clone(), "warm span {}", position);
+                let expected = || disk.expected.get(position).cloned();
+                prop_assert_eq!(cold.span(position), expected(), "cold span {}", position);
+                prop_assert_eq!(cold.span(position), expected(), "warm span {}", position);
                 prop_assert_eq!(
                     disk.load(&disk.good).cursor().span(position),
-                    expected,
+                    expected(),
                     "cursor span {} on a fresh index",
                     position
                 );
