@@ -270,7 +270,7 @@ fn arrow_error(error: &ArrowError) -> PyErr {
 )]
 fn append(staged: &mut Staged, bytes: &[u8]) -> Result<u64, Box<MboxTurboError>> {
     let target = staged.target().map(Path::to_path_buf);
-    match staged.output() {
+    match staged.sink() {
         DestinationSink::Writer(writer) => writer
             .write_all(bytes)
             .map_err(|source| Box::new(MboxTurboError::write_failure(target.as_deref(), source)))?,
@@ -291,7 +291,7 @@ fn drain(writer: &ExportWriter) -> Vec<u8> {
 
 /// The `out` argument for the staged destination, with the writer behind it for a file.
 fn output<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<Out<'py>> {
-    match staged.output() {
+    match staged.sink() {
         DestinationSink::Directory(path) => {
             let made = py.import("pathlib")?.getattr("Path")?.call1((path,))?;
             Ok((made, None))

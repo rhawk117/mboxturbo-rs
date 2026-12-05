@@ -57,7 +57,7 @@ impl fmt::Display for DestinationKind {
 /// The destination a sink writes to, by the kind it accepted.
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a sink matches every output kind and must not need a wildcard arm"
+    reason = "a sink matches every destination kind and must not need a wildcard arm"
 )]
 pub enum DestinationSink<'staged> {
     /// The staging directory of a directory destination; the sink creates its files inside it.
@@ -259,7 +259,7 @@ impl Staged {
     ///
     /// A directory destination yields [`DestinationSink::Directory`]; a file or stream destination
     /// yields [`DestinationSink::Writer`].
-    pub fn output(&mut self) -> DestinationSink<'_> {
+    pub fn sink(&mut self) -> DestinationSink<'_> {
         match &mut self.kind {
             Kind::Directory { staging, .. } => DestinationSink::Directory(staging.path()),
             Kind::File { staging, .. } => DestinationSink::Writer(staging),
@@ -276,7 +276,7 @@ impl Staged {
         }
     }
 
-    /// The refusal a sink returns when handed an output kind it does not accept: an
+    /// The refusal a sink returns when handed a destination kind it does not accept: an
     /// [`MboxTurboError::UnsupportedDestination`] naming the staged kind and its target.
     #[must_use]
     pub fn unsupported(&self) -> MboxTurboError {

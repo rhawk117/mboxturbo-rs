@@ -100,7 +100,7 @@ impl Exporter for EmlExporter {
     fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
         column_index(schema, &Column::Raw, SINK).map(drop)?;
         column_index(schema, &Column::Position, SINK).map(drop)?;
-        let DestinationSink::Directory(directory) = staged.output() else {
+        let DestinationSink::Directory(directory) = staged.sink() else {
             // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
@@ -125,7 +125,7 @@ impl Exporter for EmlExporter {
     ) -> Result<u64, MboxTurboError> {
         let columns = Columns::new(batch)?;
         let label = staged.target().map(Path::to_path_buf);
-        let DestinationSink::Directory(directory) = staged.output() else {
+        let DestinationSink::Directory(directory) = staged.sink() else {
             // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };

@@ -54,7 +54,7 @@ mod export {
             batch: &RecordBatch,
             staged: &mut Staged,
         ) -> Result<u64, MboxTurboError> {
-            let DestinationSink::Directory(directory) = staged.output() else {
+            let DestinationSink::Directory(directory) = staged.sink() else {
                 return Err(staged.unsupported());
             };
             let mut bytes = 0_u64;
@@ -94,7 +94,7 @@ mod export {
             staged: &mut Staged,
         ) -> Result<u64, MboxTurboError> {
             let target = staged.target().map_or_else(PathBuf::new, Path::to_path_buf);
-            let DestinationSink::Writer(writer) = staged.output() else {
+            let DestinationSink::Writer(writer) = staged.sink() else {
                 return Err(staged.unsupported());
             };
             let mut bytes = 0_u64;
