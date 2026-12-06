@@ -30,11 +30,17 @@ case ${BENCH} in
     ;;
 esac
 
+# How many lines of FILE open with the ab marker MARKER, after optional indentation.
+marker_count() {
+  local file=$1 marker=$2
+  grep -c "^ *// ${marker}" "${file}" || true
+}
+
 if [[ ${BENCH} == export ]]; then
   for marker in 'ab:api begin' 'ab:api end' 'ab:new begin' 'ab:new end'; do
-    count=$(grep -c "^ *// ${marker}" "${ROOT}/crates/mboxturbo/benches/export.rs" || true)
+    count=$(marker_count "${ROOT}/crates/mboxturbo/benches/export.rs" "${marker}")
     if ((count != 1)); then
-      log::error "crates/mboxturbo/benches/export.rs must contain '// ${marker}' exactly once"
+      log::error "HEAD (working tree) crates/mboxturbo/benches/export.rs has '// ${marker}' ${count} times, expected exactly once"
       exit 2
     fi
   done
@@ -103,8 +109,20 @@ cp "${ROOT}/${BENCH_COMMON}/mod.rs" "${WORK}/ref/${BENCH_COMMON}/mod.rs"
 if [[ ${BENCH} == index ]]; then
   :
 elif git -C "${ROOT}" cat-file -e "${REF}:crates/mboxturbo/src/export.rs" 2>/dev/null; then
-  if git -C "${ROOT}" show "${REF}:${BENCH_SRC}" 2>/dev/null >"${WORK}/ref-bench.rs" &&
-    grep -q '^// ab:api begin' "${WORK}/ref-bench.rs" && grep -q '^// ab:api end' "${WORK}/ref-bench.rs"; then
+  ref_markers=0
+  if git -C "${ROOT}" show "${REF}:${BENCH_SRC}" 2>/dev/null >"${WORK}/ref-bench.rs"; then
+    begin=$(marker_count "${WORK}/ref-bench.rs" 'ab:api begin')
+    end=$(marker_count "${WORK}/ref-bench.rs" 'ab:api end')
+    if ((begin == 0 && end == 0)); then
+      ref_markers=0
+    elif ((begin == 1 && end == 1)); then
+      ref_markers=1
+    else
+      log::error "${REF} ${BENCH_SRC} has '// ab:api begin' ${begin} times and '// ab:api end' ${end} times, expected none or exactly once each"
+      exit 2
+    fi
+  fi
+  if ((ref_markers == 1)); then
     # REF's bench has its own API block: swap it in for HEAD's, which may call a newer API.
     awk '
       /^\/\/ ab:api begin/ { inblock = 1; next }
