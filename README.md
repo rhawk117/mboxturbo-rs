@@ -80,31 +80,31 @@ january = mailbox.select(Column.defaults()).filter_messages(
 ```rust
 use rayon::prelude::*; // `par_iter` returns a rayon iterator
 
-let mailbox = mboxturbo::Mailbox::open_cached("inbox.mbox", "inbox.mbxidx")?;
+// SAFETY: neither file is written or truncated while the mailbox lives.
+let mailbox = unsafe { mboxturbo::Mailbox::open_cached("inbox.mbox", "inbox.mbxidx") }?;
 let total_bytes: usize = mailbox.par_iter().map(<[u8]>::len).sum();
 let message = mailbox.message(0).expect("non-empty");
 let received: Vec<_> = message.header_values("Received").collect();
 ```
 
-`Mailbox::open` keeps the index beside the mailbox by default; `MailboxBuilder` picks the policy (`IndexPolicy::Sidecar`, `Path` or `Memory`) and the block size. `Mailbox::date` and `Index::date` return `None` for a message without a parsable `Date` header; a real epoch date is `Some(0)`.
+`Mailbox::open` keeps the index beside the mailbox by default; `MailboxBuilder` picks the policy (`IndexPolicy::Sidecar`, `Path` or `Memory`) and the block size. `Mailbox::date` and `MessageIndexView::date` (from `Mailbox::message_index()`) return `None` for a message without a parsable `Date` header; a real epoch date is `Some(0)`.
 
 A date window is a `DateBounds` in unix seconds, `since` inclusive and `until` exclusive. `Mailbox::date_range(bounds)` returns the positions inside it and the count of undated messages (which no bound admits), and `Narrowing::dates(bounds)` applies the same window to a filter. The export sinks (`CsvExporter`, `JsonlExporter`, `IpcExporter`, `ParquetExporter`, `MboxExporter`, `EmlExporter`) run through `Export`:
 
 ```rust
-use std::sync::Arc;
 use mboxturbo::{
     Column, Compression, DateBounds, Destination, Export, Mailbox, ParquetExporter, Pipeline,
 };
 
-let mailbox = Arc::new(Mailbox::open("inbox.mbox")?);
+// SAFETY: inbox.mbox and its index are not written or truncated while the mailbox lives.
+let mailbox = unsafe { Mailbox::open("inbox.mbox") }?;
 let january = DateBounds::new(Some(1_704_067_200), Some(1_706_745_600));
 let range = mailbox.date_range(january);
-let pipeline = Arc::new(Pipeline::new(Column::defaults(), 8192));
-let summary = Export::new(pipeline, mailbox, Destination::File("inbox.parquet".into()))
+let pipeline = Pipeline::new(Column::defaults(), 8192);
+let mut exporter = ParquetExporter::new(Compression::Zstd).batch_aligned_row_groups(8192);
+let summary = Export::new(&pipeline, &mailbox, Destination::File("inbox.parquet".into()))
     .selection(range.into())
-    .commit(Box::new(
-        ParquetExporter::new(Compression::Zstd).batch_aligned_row_groups(8192),
-    ))?;
+    .commit(&mut exporter)?;
 ```
 
 `batch_aligned_row_groups` sizes a row group as 16 batches, so it closes on a batch boundary.
