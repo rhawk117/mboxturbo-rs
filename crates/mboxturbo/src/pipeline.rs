@@ -293,7 +293,8 @@ mod tests {
     use super::{Depth, Pipeline, Probe, depth_for, header_form};
     use crate::columns::Column;
     use crate::error::MboxTurboError;
-    use crate::export::{Export, Exporter};
+    use crate::export::Exporter;
+    use crate::export::borrowed::Export as BorrowedExport;
     use crate::mailbox::{Mailbox, Selection};
     use crate::sink::{Destination, DestinationKind, Staged};
 
@@ -449,14 +450,10 @@ mod tests {
         let (_file, mailbox) = numbered_mailbox(3);
         let mut pipeline = Pipeline::new(vec![Column::Position], 2);
         pipeline.schema = Arc::new(Schema::new(Vec::<Field>::new()));
-        let error = Export::new(
-            Arc::new(pipeline),
-            mailbox,
-            Destination::Stream(Box::new(sink())),
-        )
-        .selection(Selection::Positions(vec![1, 2]))
-        .commit(Box::new(Discard))
-        .expect_err("a batch that cannot be assembled fails the export");
+        let error = BorrowedExport::new(&pipeline, &mailbox, Destination::Stream(Box::new(sink())))
+            .selection(Selection::Positions(vec![1, 2]))
+            .commit(&mut Discard)
+            .expect_err("a batch that cannot be assembled fails the export");
         assert!(
             matches!(&error, MboxTurboError::Arrow { positions, .. } if *positions == (1..3)),
             "the driver returns the reader's error naming the selected positions: {error:?}"

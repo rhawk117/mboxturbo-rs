@@ -17,7 +17,7 @@ mod export_jsonl {
     use base64::engine::general_purpose::STANDARD;
     use mail_parser::DateTime;
     use mboxturbo::{
-        CancelToken, Column, Destination, Export, Exporter as _, JsonlExporter, Mailbox,
+        BorrowedExport, CancelToken, Column, Destination, Exporter as _, JsonlExporter, Mailbox,
         MboxTurboError, Overwrite, Pipeline, Selection,
     };
     use serde_json::{Map, Value};
@@ -54,12 +54,12 @@ mod export_jsonl {
     }
 
     impl Fixture {
-        fn export(&self, columns: Vec<Column>, destination: Destination) -> Export {
-            Export::new(
-                Arc::new(Pipeline::new(columns, BATCH_SIZE)),
-                Arc::clone(&self.mailbox),
-                destination,
-            )
+        fn export<'run>(
+            &'run self,
+            pipeline: &'run Pipeline,
+            destination: Destination,
+        ) -> BorrowedExport<'run> {
+            BorrowedExport::new(pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {
@@ -183,9 +183,12 @@ mod export_jsonl {
         let positions = vec![2, 1, 0, 3];
         drop(
             fixture
-                .export(all_columns(), Destination::File(fixture.target()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(fixture.target()),
+                )
                 .selection(Selection::Positions(positions.clone()))
-                .commit(Box::new(JsonlExporter::new()))
+                .commit(&mut JsonlExporter::new())
                 .expect("the export succeeds"),
         );
 
@@ -205,9 +208,12 @@ mod export_jsonl {
     fn exported_line(fixture: &Fixture, position: usize) -> String {
         drop(
             fixture
-                .export(all_columns(), Destination::File(fixture.target()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(fixture.target()),
+                )
                 .selection(Selection::Positions(vec![position]))
-                .commit(Box::new(JsonlExporter::new()))
+                .commit(&mut JsonlExporter::new())
                 .expect("the export succeeds"),
         );
         fs::read_to_string(fixture.target()).expect("the target is readable")
@@ -261,16 +267,22 @@ mod export_jsonl {
         let file_target = fixture.target();
         drop(
             fixture
-                .export(all_columns(), Destination::File(file_target.clone()))
-                .commit(Box::new(JsonlExporter::new()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(file_target.clone()),
+                )
+                .commit(&mut JsonlExporter::new())
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.jsonl");
         let stream = fs::File::create(&stream_target).expect("the stream file is created");
         drop(
             fixture
-                .export(all_columns(), Destination::Stream(Box::new(stream)))
-                .commit(Box::new(JsonlExporter::new()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::Stream(Box::new(stream)),
+                )
+                .commit(&mut JsonlExporter::new())
                 .expect("the stream export succeeds"),
         );
 
@@ -285,8 +297,11 @@ mod export_jsonl {
     fn a_directory_destination_is_refused() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(all_columns(), Destination::Directory(fixture.target()))
-            .commit(Box::new(JsonlExporter::new()))
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::Directory(fixture.target()),
+            )
+            .commit(&mut JsonlExporter::new())
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -302,10 +317,13 @@ mod export_jsonl {
         let token = CancelToken::new();
         let hook_token = token.clone();
         let error = fixture
-            .export(all_columns(), Destination::File(fixture.target()))
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .commit(Box::new(JsonlExporter::new()))
+            .commit(&mut JsonlExporter::new())
             .expect_err("the export is cancelled");
 
         assert!(
@@ -322,11 +340,14 @@ mod export_jsonl {
     fn a_failure_part_way_leaves_nothing_at_the_target() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(all_columns(), Destination::File(fixture.target()))
-            .commit(Box::new(FailAfter {
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
+            .commit(&mut FailAfter {
                 batches: 1,
                 inner: Box::new(JsonlExporter::new()),
-            }))
+            })
             .expect_err("the sink fails on its second batch");
 
         assert!(

@@ -8,8 +8,8 @@ mod export_mbox {
     use std::sync::Arc;
 
     use mboxturbo::{
-        CancelToken, Column, Destination, Export, Mailbox, MboxExporter, MboxTurboError, Pipeline,
-        Selection,
+        BorrowedExport, CancelToken, Column, Destination, Mailbox, MboxExporter, MboxTurboError,
+        Pipeline, Selection,
     };
     use tempfile::TempDir;
 
@@ -27,12 +27,12 @@ mod export_mbox {
     }
 
     impl Fixture {
-        fn export(&self, columns: Vec<Column>, destination: Destination) -> Export {
-            Export::new(
-                Arc::new(Pipeline::new(columns, BATCH_SIZE)),
-                Arc::clone(&self.mailbox),
-                destination,
-            )
+        fn export<'run>(
+            &'run self,
+            pipeline: &'run Pipeline,
+            destination: Destination,
+        ) -> BorrowedExport<'run> {
+            BorrowedExport::new(pipeline, &self.mailbox, destination)
         }
 
         fn new() -> Self {
@@ -63,9 +63,12 @@ mod export_mbox {
         let fixture = Fixture::new();
         drop(
             fixture
-                .export(vec![Column::Raw], Destination::File(fixture.target()))
+                .export(
+                    &Pipeline::new(vec![Column::Raw], BATCH_SIZE),
+                    Destination::File(fixture.target()),
+                )
                 .selection(Selection::Positions(vec![2, 0, 1, 2]))
-                .commit(Box::new(MboxExporter::new()))
+                .commit(&mut MboxExporter::new())
                 .expect("the export succeeds"),
         );
 
@@ -84,9 +87,12 @@ mod export_mbox {
     fn a_message_without_a_final_newline_gets_one_appended_when_exported() {
         let fixture = Fixture::new();
         let summary = fixture
-            .export(vec![Column::Raw], Destination::File(fixture.target()))
+            .export(
+                &Pipeline::new(vec![Column::Raw], BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
             .selection(Selection::Positions(vec![3, 0, 3]))
-            .commit(Box::new(MboxExporter::new()))
+            .commit(&mut MboxExporter::new())
             .expect("the export succeeds");
 
         let mut expected = fixture.raw(0);
@@ -111,9 +117,12 @@ mod export_mbox {
         let file = fs::File::create(&stream).expect("the stream file is created");
         drop(
             fixture
-                .export(vec![Column::Raw], Destination::Stream(Box::new(file)))
+                .export(
+                    &Pipeline::new(vec![Column::Raw], BATCH_SIZE),
+                    Destination::Stream(Box::new(file)),
+                )
                 .selection(Selection::Positions(vec![1]))
-                .commit(Box::new(MboxExporter::new()))
+                .commit(&mut MboxExporter::new())
                 .expect("the stream export succeeds"),
         );
 
@@ -128,8 +137,11 @@ mod export_mbox {
     fn a_directory_destination_is_refused() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(vec![Column::Raw], Destination::Directory(fixture.target()))
-            .commit(Box::new(MboxExporter::new()))
+            .export(
+                &Pipeline::new(vec![Column::Raw], BATCH_SIZE),
+                Destination::Directory(fixture.target()),
+            )
+            .commit(&mut MboxExporter::new())
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -143,8 +155,11 @@ mod export_mbox {
     fn a_schema_without_the_raw_column_is_refused_naming_it_before_anything_is_written() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(vec![Column::Subject], Destination::File(fixture.target()))
-            .commit(Box::new(MboxExporter::new()))
+            .export(
+                &Pipeline::new(vec![Column::Subject], BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
+            .commit(&mut MboxExporter::new())
             .expect_err("the sink needs the raw column");
 
         let MboxTurboError::UnsupportedColumn { column, sink, .. } = error else {
@@ -161,10 +176,13 @@ mod export_mbox {
         let token = CancelToken::new();
         let hook_token = token.clone();
         let error = fixture
-            .export(vec![Column::Raw], Destination::File(fixture.target()))
+            .export(
+                &Pipeline::new(vec![Column::Raw], BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .commit(Box::new(MboxExporter::new()))
+            .commit(&mut MboxExporter::new())
             .expect_err("the export is cancelled");
 
         assert!(
@@ -184,9 +202,12 @@ mod export_mbox {
     fn a_failing_export_leaves_nothing_at_the_target() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(vec![Column::Raw], Destination::File(fixture.target()))
+            .export(
+                &Pipeline::new(vec![Column::Raw], BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
             .selection(Selection::Positions(vec![0, 1, 99]))
-            .commit(Box::new(MboxExporter::new()))
+            .commit(&mut MboxExporter::new())
             .expect_err("a position past the end fails the export");
 
         assert!(

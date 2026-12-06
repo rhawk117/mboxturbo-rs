@@ -13,8 +13,8 @@ mod export_csv {
 
     use arrow_schema::{DataType, Field, Schema};
     use mboxturbo::{
-        CancelToken, Column, CsvExporter, Destination, Export, Exporter as _, FormulaEscaping,
-        Mailbox, MboxTurboError, Overwrite, Pipeline,
+        BorrowedExport, CancelToken, Column, CsvExporter, Destination, Exporter as _,
+        FormulaEscaping, Mailbox, MboxTurboError, Overwrite, Pipeline,
     };
     use tempfile::TempDir;
 
@@ -51,12 +51,12 @@ mod export_csv {
     }
 
     impl Fixture {
-        fn export(&self, columns: Vec<Column>, destination: Destination) -> Export {
-            Export::new(
-                Arc::new(Pipeline::new(columns, BATCH_SIZE)),
-                Arc::clone(&self.mailbox),
-                destination,
-            )
+        fn export<'run>(
+            &'run self,
+            pipeline: &'run Pipeline,
+            destination: Destination,
+        ) -> BorrowedExport<'run> {
+            BorrowedExport::new(pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {
@@ -102,8 +102,11 @@ mod export_csv {
         let fixture = Fixture::new();
         drop(
             fixture
-                .export(columns(), Destination::File(fixture.target()))
-                .commit(Box::new(CsvExporter::new(escaping)))
+                .export(
+                    &Pipeline::new(columns(), BATCH_SIZE),
+                    Destination::File(fixture.target()),
+                )
+                .commit(&mut CsvExporter::new(escaping))
                 .expect("the export succeeds"),
         );
         fs::read_to_string(fixture.target()).expect("the target is readable")
@@ -251,16 +254,22 @@ mod export_csv {
         let file_target = fixture.target();
         drop(
             fixture
-                .export(columns(), Destination::File(file_target.clone()))
-                .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+                .export(
+                    &Pipeline::new(columns(), BATCH_SIZE),
+                    Destination::File(file_target.clone()),
+                )
+                .commit(&mut CsvExporter::new(FormulaEscaping::Prefix))
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.csv");
         let stream = fs::File::create(&stream_target).expect("the stream file is created");
         drop(
             fixture
-                .export(columns(), Destination::Stream(Box::new(stream)))
-                .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+                .export(
+                    &Pipeline::new(columns(), BATCH_SIZE),
+                    Destination::Stream(Box::new(stream)),
+                )
+                .commit(&mut CsvExporter::new(FormulaEscaping::Prefix))
                 .expect("the stream export succeeds"),
         );
 
@@ -275,8 +284,11 @@ mod export_csv {
     fn a_directory_destination_is_refused() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(columns(), Destination::Directory(fixture.target()))
-            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .export(
+                &Pipeline::new(columns(), BATCH_SIZE),
+                Destination::Directory(fixture.target()),
+            )
+            .commit(&mut CsvExporter::new(FormulaEscaping::Prefix))
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -292,10 +304,13 @@ mod export_csv {
         let token = CancelToken::new();
         let hook_token = token.clone();
         let error = fixture
-            .export(columns(), Destination::File(fixture.target()))
+            .export(
+                &Pipeline::new(columns(), BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .commit(&mut CsvExporter::new(FormulaEscaping::Prefix))
             .expect_err("the export is cancelled");
 
         assert!(
@@ -312,11 +327,14 @@ mod export_csv {
     fn a_failure_part_way_leaves_nothing_at_the_target() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(columns(), Destination::File(fixture.target()))
-            .commit(Box::new(FailAfter {
+            .export(
+                &Pipeline::new(columns(), BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
+            .commit(&mut FailAfter {
                 batches: 1,
                 inner: Box::new(CsvExporter::new(FormulaEscaping::Prefix)),
-            }))
+            })
             .expect_err("the sink fails on its second batch");
 
         assert!(
@@ -334,10 +352,10 @@ mod export_csv {
         let fixture = Fixture::new();
         let error = fixture
             .export(
-                vec![Column::Subject, Column::Raw],
+                &Pipeline::new(vec![Column::Subject, Column::Raw], BATCH_SIZE),
                 Destination::File(fixture.target()),
             )
-            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .commit(&mut CsvExporter::new(FormulaEscaping::Prefix))
             .expect_err("raw cannot be a CSV cell");
 
         let MboxTurboError::UnsupportedColumn { column, sink, .. } = error else {

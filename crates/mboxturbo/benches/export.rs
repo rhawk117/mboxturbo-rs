@@ -29,7 +29,8 @@ mod api {
     use std::sync::Arc;
 
     use mboxturbo::{
-        Column, Compression, Destination, Export, Mailbox, Overwrite, ParquetExporter, Pipeline,
+        BorrowedExport, Column, Compression, Destination, Mailbox, Overwrite, ParquetExporter,
+        Pipeline,
     };
 
     use super::Outcome;
@@ -61,9 +62,9 @@ mod api {
         compression: Compression,
     ) -> Outcome<u64> {
         let destination = Destination::File(path.to_path_buf());
-        let summary = Export::new(Arc::clone(pipeline), Arc::clone(mailbox), destination)
+        let summary = BorrowedExport::new(pipeline, mailbox, destination)
             .overwrite(Overwrite::Replace)
-            .commit(Box::new(ParquetExporter::new(compression)))?;
+            .commit(&mut ParquetExporter::new(compression))?;
         Ok(summary.messages)
     }
 }
@@ -148,17 +149,17 @@ fn report(name: &str, expected: u64, pass: impl FnMut() -> Outcome<u64>) -> Outc
 fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<()> {
     // ab:new begin (scripts/bench-ab.sh drops this block from REF, which lacks these sinks)
     use mboxturbo::{
-        CsvExporter, Destination, EmlExporter, Export, Exporter, FormulaEscaping, IpcExporter,
-        JsonlExporter, MboxExporter, Overwrite,
+        BorrowedExport, CsvExporter, Destination, EmlExporter, Exporter, FormulaEscaping,
+        IpcExporter, JsonlExporter, MboxExporter, Overwrite,
     };
 
     fn export_pass(
         pipeline: &Arc<Pipeline>,
         mailbox: &Arc<Mailbox>,
         destination: Destination,
-        exporter: Box<dyn Exporter>,
+        exporter: &mut dyn Exporter,
     ) -> Outcome<u64> {
-        let summary = Export::new(Arc::clone(pipeline), Arc::clone(mailbox), destination)
+        let summary = BorrowedExport::new(pipeline, mailbox, destination)
             .overwrite(Overwrite::Replace)
             .commit(exporter)?;
         Ok(summary.messages)
@@ -248,12 +249,7 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
     let defaults = Arc::new(Pipeline::new(Column::defaults(), BATCH_SIZE));
     let file = |name: &str| Destination::File(scratch.join(name));
     report("mbox", expected, || {
-        export_pass(
-            &raw,
-            mailbox,
-            file("export.mbox"),
-            Box::new(MboxExporter::new()),
-        )
+        export_pass(&raw, mailbox, file("export.mbox"), &mut MboxExporter::new())
     })?;
     let eml_directory = scratch.join("eml");
     let eml = median_prepared(
@@ -262,8 +258,8 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         || remove_previous(&eml_directory),
         || {
             let directory = Destination::Directory(eml_directory.clone());
-            let exporter = EmlExporter::new(mailbox.len());
-            export_pass(&raw, mailbox, directory, Box::new(exporter))
+            let mut exporter = EmlExporter::new(mailbox.len());
+            export_pass(&raw, mailbox, directory, &mut exporter)
         },
     )?;
     row("eml", eml)?;
@@ -284,19 +280,19 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
             &defaults,
             mailbox,
             file("export.jsonl"),
-            Box::new(JsonlExporter::new()),
+            &mut JsonlExporter::new(),
         )
     })?;
     report("csv", expected, || {
-        let exporter = CsvExporter::new(FormulaEscaping::Prefix);
-        export_pass(&defaults, mailbox, file("export.csv"), Box::new(exporter))
+        let mut exporter = CsvExporter::new(FormulaEscaping::Prefix);
+        export_pass(&defaults, mailbox, file("export.csv"), &mut exporter)
     })?;
     report("ipc", expected, || {
         export_pass(
             &defaults,
             mailbox,
             file("export.arrows"),
-            Box::new(IpcExporter::new()),
+            &mut IpcExporter::new(),
         )
     })?;
     // ab:new end

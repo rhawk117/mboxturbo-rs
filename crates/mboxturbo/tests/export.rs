@@ -16,9 +16,9 @@ mod export {
     use arrow_array::cast::AsArray as _;
     use arrow_schema::SchemaRef;
     use mboxturbo::{
-        CancelToken, Column, Compression, Destination, DestinationKind, DestinationSink, Export,
-        Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite, ParquetExporter, Pipeline,
-        Progress, Selection, Staged,
+        BorrowedExport, CancelToken, Column, Compression, Destination, DestinationKind,
+        DestinationSink, Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite,
+        ParquetExporter, Pipeline, Progress, Selection, Staged,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::file::metadata::RowGroupMetaData;
@@ -195,12 +195,8 @@ mod export {
     }
 
     impl Fixture {
-        fn export(&self, destination: Destination) -> Export {
-            Export::new(
-                Arc::clone(&self.pipeline),
-                Arc::clone(&self.mailbox),
-                destination,
-            )
+        fn export(&self, destination: Destination) -> BorrowedExport<'_> {
+            BorrowedExport::new(&self.pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {
@@ -263,7 +259,7 @@ mod export {
         let fixture = Fixture::new();
         let summary = fixture
             .export(Destination::Directory(fixture.target()))
-            .commit(Box::new(DirectorySink { written: 0 }))
+            .commit(&mut DirectorySink { written: 0 })
             .expect("the export succeeds");
 
         let raw = fixture.raw_messages();
@@ -287,7 +283,7 @@ mod export {
         let fixture = Fixture::new();
         let error = fixture
             .export(Destination::Stream(Box::new(WriteFails)))
-            .commit(Box::new(JsonlExporter::new()))
+            .commit(&mut JsonlExporter::new())
             .expect_err("the stream refuses the write");
         assert!(
             matches!(error, MboxTurboError::Stream { .. }),
@@ -300,7 +296,7 @@ mod export {
         let fixture = Fixture::new();
         let error = fixture
             .export(Destination::Stream(Box::new(FlushFails)))
-            .commit(Box::new(JsonlExporter::new()))
+            .commit(&mut JsonlExporter::new())
             .expect_err("the stream refuses the flush");
         assert!(
             matches!(error, MboxTurboError::Stream { .. }),
@@ -317,7 +313,7 @@ mod export {
         let summary = fixture
             .export(Destination::Stream(Box::new(buffer.clone())))
             .selection(Selection::Positions(positions))
-            .commit(Box::new(StreamSink))
+            .commit(&mut StreamSink)
             .expect("the export succeeds");
 
         let raw = fixture.raw_messages();
@@ -351,7 +347,7 @@ mod export {
                     .expect("lock is not poisoned")
                     .push(progress);
             })
-            .commit(Box::new(StreamSink))
+            .commit(&mut StreamSink)
             .expect("the export succeeds");
 
         let recorded = seen.lock().expect("lock is not poisoned").clone();
@@ -373,7 +369,7 @@ mod export {
         fs::write(fixture.target(), b"previous").expect("existing target is written");
         let error = fixture
             .export(Destination::File(fixture.target()))
-            .commit(Box::new(DirectorySink { written: 0 }))
+            .commit(&mut DirectorySink { written: 0 })
             .expect_err("a directory sink refuses a file destination");
 
         let MboxTurboError::UnsupportedDestination { kind, target } = error else {
@@ -395,7 +391,7 @@ mod export {
 
         let error = fixture
             .export(Destination::File(fixture.target()))
-            .commit(Box::new(StreamSink))
+            .commit(&mut StreamSink)
             .expect_err("the existing target is refused");
         assert!(
             matches!(error, MboxTurboError::TargetExists { .. }),
@@ -406,7 +402,7 @@ mod export {
             fixture
                 .export(Destination::File(fixture.target()))
                 .overwrite(Overwrite::Replace)
-                .commit(Box::new(StreamSink))
+                .commit(&mut StreamSink)
                 .expect("replacing the target succeeds"),
         );
         assert_eq!(
@@ -430,7 +426,7 @@ mod export {
                     .join()
                     .expect("cancelling thread finishes");
             })
-            .commit(Box::new(DirectorySink { written: 0 }))
+            .commit(&mut DirectorySink { written: 0 })
             .expect_err("the export is cancelled");
 
         assert!(token.is_cancelled(), "the token is shared between clones");
@@ -462,7 +458,7 @@ mod export {
             let fixture = Fixture::new();
             let error = fixture
                 .export(destination(fixture.target()))
-                .commit(Box::new(FailAfter { batches: 1, inner }))
+                .commit(&mut FailAfter { batches: 1, inner })
                 .expect_err("the sink fails on its second batch");
 
             assert!(
@@ -489,7 +485,7 @@ mod export {
             let fixture = Fixture::new();
             let error = fixture
                 .export(destination(fixture.target()))
-                .commit(Box::new(FailFinish { inner }))
+                .commit(&mut FailFinish { inner })
                 .expect_err("the sink fails when it finishes");
 
             assert!(
@@ -542,7 +538,7 @@ mod export {
         let (fixture, expected) = default_columns_fixture();
         let summary = fixture
             .export(Destination::File(fixture.target()))
-            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(&mut ParquetExporter::new(Compression::Zstd))
             .expect("the parquet export succeeds");
 
         let (schema, batches) = read_parquet(&fixture.target());
@@ -599,7 +595,7 @@ mod export {
             .export(Destination::Stream(Box::new(
                 File::create(&streamed).expect("stream file creates"),
             )))
-            .commit(Box::new(ParquetExporter::new(Compression::Zstd)));
+            .commit(&mut ParquetExporter::new(Compression::Zstd));
 
         assert!(
             matches!(
@@ -618,10 +614,10 @@ mod export {
         let fixture = Fixture::with_messages(70);
         let _summary = fixture
             .export(Destination::File(fixture.target()))
-            .commit(Box::new(
-                ParquetExporter::new(Compression::Uncompressed)
+            .commit(
+                &mut ParquetExporter::new(Compression::Uncompressed)
                     .batch_aligned_row_groups(BATCH_SIZE),
-            ))
+            )
             .expect("the parquet export succeeds");
 
         let file = File::open(fixture.target()).expect("exported parquet file opens");
@@ -647,7 +643,7 @@ mod export {
         fs::create_dir_all(fixture.target()).expect("existing target is created");
         let error = fixture
             .export(Destination::Directory(fixture.target()))
-            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(&mut ParquetExporter::new(Compression::Zstd))
             .expect_err("parquet cannot fill a directory");
 
         assert!(
