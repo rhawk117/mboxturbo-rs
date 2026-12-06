@@ -15,7 +15,8 @@ mod plan_allocation {
 
     const MESSAGES: usize = 2_000_000;
     const BATCH_SIZE: usize = 1_000;
-    const BOUND_BATCHES: usize = 64;
+    const BOUND_BATCHES: usize = 4;
+    const BASELINE_BATCHES: usize = 100;
     const RANGE_BYTES: usize = 16;
 
     static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -113,16 +114,28 @@ mod plan_allocation {
         let mailbox = minimal_mailbox(&directory);
         let positions: Vec<usize> = (0..MESSAGES).step_by(2).collect();
         let selected = positions.len();
+        let window = rayon::current_num_threads().saturating_mul(2);
+        assert!(
+            BASELINE_BATCHES > window,
+            "the {BASELINE_BATCHES}-batch baseline must exceed the {window}-batch window"
+        );
+        let baseline_positions: Vec<usize> = (0..BATCH_SIZE.saturating_mul(BASELINE_BATCHES))
+            .step_by(2)
+            .collect();
+        let (baseline, _rows) = peak_of_first_batch(&mailbox, baseline_positions);
         let (peak, rows) = peak_of_first_batch(&mailbox, positions);
+        // The baseline fills the in-flight window, so the difference isolates allocation that
+        // grows with the selection.
+        let growth = peak.saturating_sub(baseline);
         let bound = BOUND_BATCHES
             .saturating_mul(BATCH_SIZE)
             .saturating_mul(RANGE_BYTES);
         assert_eq!(rows, BATCH_SIZE, "a batch holds batch_size rows");
         assert!(
-            peak <= bound,
-            "peak {peak} bytes beyond the position vector exceeds {bound} bytes \
-             ({BOUND_BATCHES} batches of ranges): it must follow the batch size, \
-             not the {selected} positions"
+            growth <= bound,
+            "peak {peak} bytes exceeds the {BASELINE_BATCHES}-batch baseline {baseline} by \
+             {growth} bytes, over {bound} bytes ({BOUND_BATCHES} batches of ranges): it must \
+             follow the batch size, not the {selected} positions"
         );
     }
 
