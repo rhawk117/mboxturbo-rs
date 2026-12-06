@@ -242,23 +242,25 @@ pub struct Narrowed {
 }
 
 impl<'filter> Narrowing<'filter> {
-    fn checked_positions(&self, len: usize) -> Result<Option<Vec<usize>>, MboxTurboError> {
-        let Some(given) = &self.positions else {
+    fn checked_positions(
+        positions: Option<Vec<usize>>,
+        len: usize,
+    ) -> Result<Option<Vec<usize>>, MboxTurboError> {
+        let Some(mut given) = positions else {
             return Ok(None);
         };
         if let Some(&position) = given.iter().find(|&&position| position >= len) {
             return Err(MboxTurboError::PositionOutOfRange { position, len });
         }
-        let mut sorted = given.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        Ok(Some(sorted))
+        given.sort_unstable();
+        given.dedup();
+        Ok(Some(given))
     }
 
-    fn dated(&self, mailbox: &Mailbox, kept: Option<&[usize]>) -> DateRange {
+    fn dated(dates: DateBounds, mailbox: &Mailbox, kept: Option<&[usize]>) -> DateRange {
         kept.map_or_else(
-            || mailbox.dates_among(0..mailbox.len(), self.dates),
-            |positions| mailbox.dates_among(positions.iter().copied(), self.dates),
+            || mailbox.dates_among(0..mailbox.len(), dates),
+            |positions| mailbox.dates_among(positions.iter().copied(), dates),
         )
     }
 
@@ -299,15 +301,15 @@ impl<'filter> Narrowing<'filter> {
     /// [`MboxTurboError::Cancelled`], with no target and nothing written, when `cancel` is
     /// cancelled at the start, after the date step, or between scan chunks.
     pub fn select(
-        &self,
+        self,
         mailbox: &Mailbox,
         cancel: Option<&CancelToken>,
     ) -> Result<Narrowed, MboxTurboError> {
         check_cancelled(cancel)?;
-        let mut kept = self.checked_positions(mailbox.len())?;
+        let mut kept = Self::checked_positions(self.positions, mailbox.len())?;
         let mut excluded_undated = None;
         if !self.dates.is_unbounded() {
-            let range = self.dated(mailbox, kept.as_deref());
+            let range = Self::dated(self.dates, mailbox, kept.as_deref());
             excluded_undated = Some(range.undated);
             kept = Some(range.positions);
         }
