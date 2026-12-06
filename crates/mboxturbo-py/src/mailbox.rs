@@ -98,12 +98,14 @@ impl Cursor {
 /// Without ``index``, the index is saved beside the mailbox as ``<path>.mbxidx`` and reused
 /// while it matches; a directory that cannot be written leaves nothing behind and the index stays
 /// in memory. ``index`` names a cache file instead: it is reused while it matches the mailbox
-/// and rebuilt and rewritten when it is missing or stale. The file must not be modified while the
-/// mailbox, or any message taken from it, is alive. Parallel work uses a thread pool that does not
-/// survive ``os.fork()``; use the ``forkserver`` or ``spawn`` start method for multiprocessing.
-/// An open mailbox that is garbage-collected, including by the final collection when the
-/// interpreter exits, raises ``ResourceWarning`` naming its path (as an unclosed file does)
-/// unless ``disable_memory_leak_warnings()`` was called.
+/// and rebuilt and rewritten when it is missing or stale. Neither the mbox file nor its index
+/// file (the ``<path>.mbxidx`` sidecar, or ``index``) may be written or truncated while the
+/// mailbox, or any message taken from it, is alive. Python cannot enforce this: a violation is
+/// undefined behaviour, typically a crash of the process, not an exception. Parallel work uses a
+/// thread pool that does not survive ``os.fork()``; use the ``forkserver`` or ``spawn`` start
+/// method for multiprocessing. An open mailbox that is garbage-collected, including by the final
+/// collection when the interpreter exits, raises ``ResourceWarning`` naming its path (as an
+/// unclosed file does) unless ``disable_memory_leak_warnings()`` was called.
 #[pyclass(frozen, sequence, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Mailbox {
@@ -250,6 +252,10 @@ impl Mailbox {
     }
 
     /// Opens ``path`` with its index, kept where the class documentation says.
+    ///
+    /// Neither ``path`` nor the index file may be written or truncated while the mailbox, or
+    /// any message taken from it, is alive; a violation is undefined behaviour (a crash), not
+    /// an exception.
     #[new]
     #[pyo3(signature = (path, *, index = None))]
     fn new(py: Python<'_>, path: PathBuf, index: Option<PathBuf>) -> PyResult<Self> {

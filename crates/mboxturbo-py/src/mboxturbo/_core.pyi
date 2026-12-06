@@ -820,8 +820,8 @@ class Mailbox(Sequence[MboxMessage]):
     Parameters
     ----------
     path : str or os.PathLike
-        The mbox file. It must not be modified while the mailbox, or any message taken
-        from it, is alive.
+        The mbox file. Neither it nor the index file may be written or truncated while
+        the mailbox, or any message taken from it, is alive.
     index : str or os.PathLike, optional
         An index cache file, reused while it matches and rebuilt and rewritten when it is
         missing or stale. Without it the index is kept beside the mailbox as
@@ -838,6 +838,10 @@ class Mailbox(Sequence[MboxMessage]):
 
     Notes
     -----
+    Python cannot enforce the no-write rule: writing or truncating the mbox or its
+    index sidecar while the mailbox or a message from it is alive is undefined
+    behaviour, typically a crash of the process, not an exception.
+
     Parallel work uses a thread pool that does not survive ``os.fork()``; use the
     ``forkserver`` or ``spawn`` start method for multiprocessing.
     """
