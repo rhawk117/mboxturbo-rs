@@ -33,6 +33,9 @@ mod width;
 
 pub use columns::{Column, UnknownColumn};
 pub use error::{Corruption, MboxTurboError, PredicateFault};
+/// An export that borrows its [`Pipeline`] and [`Mailbox`] and commits through `&mut dyn
+/// Exporter`, writing the same rows in the same order as [`Export`].
+pub use export::borrowed::Export as BorrowedExport;
 pub use export::{CancelToken, Export, Exporter, Progress};
 pub use filter::{DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod};
 pub use index::{BlockSize, Fingerprint, Index, IndexBytes};

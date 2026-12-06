@@ -5,6 +5,7 @@
 //! [`ParquetExporter`](crate::ParquetExporter) for files.
 
 mod builders;
+pub(crate) mod scoped;
 mod stream;
 
 use std::fmt::Debug;
