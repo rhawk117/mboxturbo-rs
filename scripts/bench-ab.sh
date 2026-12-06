@@ -30,10 +30,12 @@ case ${BENCH} in
     ;;
 esac
 
-# How many lines of FILE open with the ab marker MARKER, after optional indentation.
+# How many lines of FILE open with the ab marker MARKER, matched as the awk programs below match
+# it: the ab:api markers at column 0, the ab:new markers after optional indentation.
 marker_count() {
-  local file=$1 marker=$2
-  grep -c "^ *// ${marker}" "${file}" || true
+  local file=$1 marker=$2 indent=
+  [[ ${marker} == ab:new* ]] && indent=' *'
+  grep -c "^${indent}// ${marker}" "${file}" || true
 }
 
 if [[ ${BENCH} == export ]]; then
