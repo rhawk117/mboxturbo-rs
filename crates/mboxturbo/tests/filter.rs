@@ -3,10 +3,9 @@
 
 #[cfg(test)]
 mod filter {
+    use std::fs;
     use std::path::Path;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::{fs, thread};
 
     use arrow_array::cast::AsArray as _;
     use mboxturbo::{
@@ -163,13 +162,6 @@ body\n";
     fn positions(fixture: &Fixture, predicate: &Predicate) -> Vec<usize> {
         let filter = Filter::new(predicate).expect("the predicate is valid");
         selected(&fixture.mailbox, &filter)
-    }
-
-    fn cancel_once_collecting(filter: &Filter, token: &CancelToken, done: &AtomicBool) {
-        while filter.headers_collected() == 0 && !done.load(Ordering::Relaxed) {
-            thread::yield_now();
-        }
-        token.cancel();
     }
 
     fn selected(mailbox: &Mailbox, filter: &Filter) -> Vec<usize> {
@@ -459,38 +451,6 @@ body\n";
             filter.headers_collected(),
             1,
             "one Subject from the one candidate"
-        );
-    }
-
-    #[test]
-    fn a_token_cancelled_mid_scan_stops_before_the_remaining_windows_are_scanned() {
-        const MESSAGES: usize = 400_000;
-        let contents =
-            "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: s\n\nb\n\n".repeat(MESSAGES);
-        let fixture = Fixture::with(&contents);
-        let filter = Filter::new(&contains("subject", "never")).expect("the predicate is valid");
-        let token = CancelToken::new();
-        let done = AtomicBool::new(false);
-        let mut result = None;
-        thread::scope(|scope| {
-            let _watcher = scope.spawn(|| cancel_once_collecting(&filter, &token, &done));
-            result = Some(
-                Narrowing::new()
-                    .filter(&filter)
-                    .select(&fixture.mailbox, Some(&token)),
-            );
-            done.store(true, Ordering::Relaxed);
-        });
-        assert!(
-            matches!(
-                result,
-                Some(Err(MboxTurboError::Cancelled { target: None, .. }))
-            ),
-            "a token cancelled between windows ends the scan with Cancelled"
-        );
-        assert!(
-            filter.headers_collected() < u64::try_from(MESSAGES).expect("the count fits u64"),
-            "windows queued after the cancel skip their messages instead of scanning them"
         );
     }
 

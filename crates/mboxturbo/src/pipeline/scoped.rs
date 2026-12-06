@@ -448,6 +448,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_token_cancelled_by_the_first_job_stops_the_scan_within_the_in_flight_window() {
+        let (_file, mailbox) = numbered_mailbox(40);
+        let token = CancelToken::new();
+        let ran = AtomicUsize::new(0);
+        let job = |_runs: &[Range<usize>]| {
+            if ran.fetch_add(1, Ordering::SeqCst) == 0 {
+                token.cancel();
+            }
+            Ok(())
+        };
+        let schedule = Schedule::new(Some(&token), 1, &mailbox);
+        let (result, in_flight) = pool(2).install(|| {
+            let result = run_ordered(Plan::whole(40), schedule, &job, &mut |()| Ok(1));
+            (result, in_flight_window())
+        });
+        assert!(
+            matches!(result, Err(MboxTurboError::Cancelled { target: None, .. })),
+            "a token cancelled while the first chunk is handled ends the run with Cancelled"
+        );
+        let worked = ran.load(Ordering::SeqCst);
+        assert!(
+            worked <= in_flight.saturating_add(1),
+            "{worked} chunks ran; the cancel leaves at most the {in_flight} in flight plus one"
+        );
+    }
+
     fn counted_jobs_until_the_stop(
         mut pipeline: Pipeline,
         deliver: impl FnMut(RecordBatch) -> Result<(), MboxTurboError> + Send,
