@@ -165,6 +165,15 @@ impl<'run> Observer<'run> {
     }
 
     fn emit(&mut self, counts: Counts, now: Instant) {
+        self.emit_with(counts, now, events::progress);
+    }
+
+    fn emit_with(
+        &mut self,
+        counts: Counts,
+        now: Instant,
+        write: impl FnOnce(Counts) -> Result<(), WriteError>,
+    ) {
         let Some(throttle) = &mut self.throttle else {
             return;
         };
@@ -172,7 +181,7 @@ impl<'run> Observer<'run> {
             return;
         }
         // An event only ever goes to standard output, so the stream need not be kept.
-        if let Err(error) = events::progress(counts)
+        if let Err(error) = write(counts)
             && self.failure.set(error.source).is_ok()
         {
             self.cancel.cancel();
@@ -482,11 +491,24 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+    use crate::report::stdio::Stream;
 
     #[derive(Debug, Parser)]
     struct Line {
         #[command(flatten)]
         args: ExportArgs,
+    }
+
+    struct FullDisk;
+
+    impl io::Write for FullDisk {
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(28_i32))
+        }
     }
 
     fn cancelled_failure(output: &str) -> Failure {
@@ -532,10 +554,25 @@ mod tests {
 
     #[test]
     fn a_progress_write_failure_keeps_its_raw_os_error() {
-        let slot = OnceLock::new();
-        slot.set(io::Error::from_raw_os_error(28_i32))
-            .expect("the slot starts empty");
-        let failure = progress_failure(slot).expect("a recorded failure is returned");
+        let failure_slot = OnceLock::new();
+        let mut observer = Observer {
+            bar: None,
+            cancel: CancelToken::new(),
+            failure: &failure_slot,
+            throttle: Some(Throttle::new(events::PROGRESS_INTERVAL)),
+        };
+        let counts = Counts {
+            bytes: 0,
+            messages: 0,
+            total: 1,
+        };
+        observer.emit_with(counts, Instant::now(), |_| {
+            io::Write::write_all(&mut FullDisk, b"{}\n").map_err(|source| WriteError {
+                source,
+                stream: Stream::Stdout,
+            })
+        });
+        let failure = progress_failure(failure_slot).expect("a failed write is recorded");
         let Failure::Core { error, .. } = failure else {
             panic!("a progress write failure is a library failure, got {failure:?}");
         };
@@ -544,7 +581,7 @@ mod tests {
                 &*error,
                 MboxTurboError::Io { source, .. } if source.raw_os_error() == Some(28_i32)
             ),
-            "the original io::Error survives, got: {error:?}"
+            "OWN-12: the error was rebuilt from its kind and lost raw_os_error, got: {error:?}"
         );
     }
 }
