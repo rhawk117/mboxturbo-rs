@@ -1,12 +1,11 @@
 use std::io;
 
-use memmap2::Mmap;
 use rayon::prelude::*;
 
 use super::format::{Layout, Writer};
 use super::scan::{self, Parallelism};
 use super::{BlockSize, Fingerprint, date};
-use crate::hint;
+use crate::mapped_file::{MappedFile, ReadAheadPattern};
 use crate::width::widen;
 
 struct Streamer<'sink> {
@@ -81,15 +80,15 @@ fn dates_before_last(
               all the writer into a `Vec` refuses"
 )]
 pub(super) fn encoded(
-    contents: &Mmap,
+    contents: &MappedFile,
     fingerprint: Fingerprint,
     block_size: BlockSize,
     parallelism: Parallelism,
 ) -> (Vec<u8>, Layout) {
-    hint::sequential(contents);
+    contents.advise(ReadAheadPattern::Sequential);
     let windows = scan::windows(contents, parallelism);
     let streamed = stream(contents, windows, fingerprint, block_size, parallelism);
-    hint::normal(contents);
+    contents.advise(ReadAheadPattern::Normal);
     let bytes = streamed.expect("scanned starts encode");
     let layout = Layout::parse(&bytes, fingerprint).expect("a freshly encoded header parses");
     (bytes, layout)

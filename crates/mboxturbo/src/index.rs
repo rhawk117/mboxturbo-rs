@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::{fmt, iter};
 
-use memmap2::Mmap;
 use tempfile::NamedTempFile;
 
 pub use self::block::BlockSize;
@@ -28,13 +27,14 @@ pub use self::fingerprint::Fingerprint;
 use self::format::{Layout, Section};
 use self::scan::Parallelism;
 use crate::error::{Corruption, MboxTurboError};
+use crate::mapped_file::MappedFile;
 use crate::width::{narrow, widen};
 
 const MAGIC: [u8; 8] = *b"MBOXTIDX";
 
 #[derive(Debug)]
 enum Backing {
-    Mapped(Mmap),
+    Mapped(MappedFile),
     Owned(Vec<u8>),
 }
 
@@ -51,7 +51,7 @@ pub struct Index {
     decoded: AtomicUsize,
     fingerprint: Fingerprint,
     layout: Layout,
-    mailbox: Arc<Mmap>,
+    mailbox: Arc<MappedFile>,
     origin: Option<PathBuf>,
     original: Backing,
     replacement: OnceLock<(Vec<u8>, Layout)>,
@@ -233,15 +233,16 @@ impl Index {
     /// A message starts at a line beginning with `From `, matching Python's `mailbox.mbox`; a
     /// message without a parsable Date header reads back as `None`, not zero; a real date of the
     /// epoch is `Some(0)`.
+    #[cfg(test)]
     #[must_use]
-    pub fn build(contents: Arc<Mmap>, fingerprint: Fingerprint) -> Self {
+    pub(crate) fn build(contents: Arc<MappedFile>, fingerprint: Fingerprint) -> Self {
         Self::build_in_blocks(contents, fingerprint, BlockSize::default())
     }
 
-    /// As [`Index::build`], with blocks of `block_size.entries()` messages.
+    /// As `Index::build`, with blocks of `block_size.entries()` messages.
     #[must_use]
-    pub fn build_in_blocks(
-        contents: Arc<Mmap>,
+    pub(crate) fn build_in_blocks(
+        contents: Arc<MappedFile>,
         fingerprint: Fingerprint,
         block_size: BlockSize,
     ) -> Self {
@@ -388,7 +389,12 @@ impl Index {
             .or_else(|| unchecked(self.rebuilt(), section, &needed, read))
     }
 
-    fn new(mailbox: Arc<Mmap>, original: Backing, layout: Layout, origin: Option<PathBuf>) -> Self {
+    fn new(
+        mailbox: Arc<MappedFile>,
+        original: Backing,
+        layout: Layout,
+        origin: Option<PathBuf>,
+    ) -> Self {
         Self {
             #[cfg(test)]
             decoded: AtomicUsize::new(0),
@@ -626,14 +632,13 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    use memmap2::Mmap;
     use proptest::collection::vec;
     use proptest::prelude::*;
     use tempfile::TempDir;
 
     use super::{BlockSize, Fingerprint, Index, Section, format, scan};
     use crate::error::MboxTurboError;
-    use crate::mapping::map_read_only;
+    use crate::mapped_file::MappedFile;
     use crate::width::{narrow, widen};
 
     const MESSAGES: usize = 600;
@@ -642,7 +647,7 @@ mod tests {
         contents: Vec<u8>,
         dir: TempDir,
         fingerprint: Fingerprint,
-        mailbox: Arc<Mmap>,
+        mailbox: Arc<MappedFile>,
     }
 
     impl Fixture {
@@ -698,7 +703,7 @@ mod tests {
             let path = dir.path().join("mbox");
             fs::write(&path, &contents).expect("the fixture mailbox is written");
             let file = File::open(&path).expect("the fixture mailbox reopens");
-            let mailbox = Arc::new(map_read_only(&file).expect("the fixture mailbox maps"));
+            let mailbox = Arc::new(MappedFile::open(&file).expect("the fixture mailbox maps"));
             Self {
                 fingerprint: Fingerprint::new(&contents, None),
                 contents,
@@ -726,7 +731,7 @@ mod tests {
         expected: Vec<Range<usize>>,
         fingerprint: Fingerprint,
         good: Vec<u8>,
-        mailbox: Arc<Mmap>,
+        mailbox: Arc<MappedFile>,
         shift: u8,
     }
 
@@ -757,7 +762,7 @@ mod tests {
             let path = dir.path().join("mbox");
             fs::write(&path, contents).expect("the mailbox is written");
             let file = File::open(&path).expect("the mailbox reopens");
-            let mailbox = Arc::new(map_read_only(&file).expect("the mailbox maps"));
+            let mailbox = Arc::new(MappedFile::open(&file).expect("the mailbox maps"));
             let fingerprint = Fingerprint::new(contents, None);
             let block_size = BlockSize::from_shift(shift).expect("the shift is within the range");
             let good = Index::build_in_blocks(Arc::clone(&mailbox), fingerprint, block_size)
@@ -1222,7 +1227,7 @@ mod tests {
         let path = dir.path().join("mbox");
         fs::write(&path, &contents).expect("the dated mailbox is written");
         let file = File::open(&path).expect("the dated mailbox reopens");
-        let mailbox = Arc::new(map_read_only(&file).expect("the dated mailbox maps"));
+        let mailbox = Arc::new(MappedFile::open(&file).expect("the dated mailbox maps"));
         let index = Index::build_in_blocks(
             mailbox,
             fingerprint,

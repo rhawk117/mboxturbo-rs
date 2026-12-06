@@ -3,12 +3,10 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use memmap2::Mmap;
-
 use super::format::Layout;
 use super::{Backing, Fingerprint, Index};
 use crate::error::MboxTurboError;
-use crate::mapping::map_read_only;
+use crate::mapped_file::MappedFile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Refusal {
@@ -56,10 +54,10 @@ impl Index {
     fn from_file(
         file: &File,
         path: &Path,
-        mailbox: Arc<Mmap>,
+        mailbox: Arc<MappedFile>,
         expected: Fingerprint,
     ) -> Result<Self, MboxTurboError> {
-        let mapped = map_read_only(file).map_err(|source| MboxTurboError::io(path, source))?;
+        let mapped = MappedFile::open(file).map_err(|source| MboxTurboError::io(path, source))?;
         let layout = Layout::parse(&mapped, expected).map_err(|rejection| rejection.at(path))?;
         let origin = Some(path.to_path_buf());
         Ok(Self::new(mailbox, Backing::Mapped(mapped), layout, origin))
@@ -75,9 +73,9 @@ impl Index {
     /// [`MboxTurboError::CorruptIndex`] when its header or length fails validation, and
     /// [`MboxTurboError::StaleIndex`] when it was written by an older format or for a different
     /// mailbox than `expected`.
-    pub fn load(
+    pub(crate) fn load(
         path: &Path,
-        mailbox: Arc<Mmap>,
+        mailbox: Arc<MappedFile>,
         expected: Fingerprint,
     ) -> Result<Self, MboxTurboError> {
         let file = File::open(path).map_err(|source| MboxTurboError::io(path, source))?;
@@ -87,7 +85,7 @@ impl Index {
     pub(crate) fn load_trusted(
         sidecar: &Path,
         mbox: &Path,
-        mailbox: Arc<Mmap>,
+        mailbox: Arc<MappedFile>,
         expected: Fingerprint,
     ) -> Result<Self, MboxTurboError> {
         let file = open_trusted(sidecar, mbox)?;

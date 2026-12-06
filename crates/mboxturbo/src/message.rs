@@ -32,13 +32,13 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use cell::Parsed;
-use memmap2::Mmap;
 
 use self::fields::{FULL_PARSER, contain_parser_panic, strip_separator};
+use crate::mapped_file::MappedFile;
 
 #[derive(Debug, Clone)]
 struct Source {
-    contents: Arc<Mmap>,
+    contents: Arc<MappedFile>,
     span: Range<usize>,
 }
 
@@ -185,7 +185,7 @@ impl MboxMessage {
         self.head()?.message_id()
     }
 
-    pub(crate) const fn new(contents: Arc<Mmap>, span: Range<usize>) -> Self {
+    pub(crate) const fn new(contents: Arc<MappedFile>, span: Range<usize>) -> Self {
         Self {
             source: Source { contents, span },
             head: OnceLock::new(),

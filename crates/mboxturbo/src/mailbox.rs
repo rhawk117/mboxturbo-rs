@@ -7,16 +7,14 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use memmap2::Mmap;
 use rayon::prelude::*;
 
 pub use self::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
 pub use self::date_bounds::DateBounds;
 pub use self::selection::Selection;
 use crate::error::MboxTurboError;
-use crate::hint;
 use crate::index::{BlockSize, Cursor, Fingerprint, Index};
-use crate::mapping::map_read_only;
+use crate::mapped_file::MappedFile;
 use crate::message::MboxMessage;
 
 const SEPARATOR: &[u8; 5] = b"From ";
@@ -46,7 +44,7 @@ impl<'index> Walk<'index> {
 #[derive(Debug)]
 pub struct Mailbox {
     check: BoundaryCheck,
-    contents: Arc<Mmap>,
+    contents: Arc<MappedFile>,
     index: Index,
     origin: IndexOrigin,
     source: IndexSource,
@@ -84,7 +82,7 @@ impl From<DateRange> for Selection {
 
 #[derive(Debug)]
 pub(crate) struct Mapped {
-    contents: Arc<Mmap>,
+    contents: Arc<MappedFile>,
     fingerprint: Fingerprint,
 }
 
@@ -118,7 +116,7 @@ impl Mapped {
             .and_then(|metadata| metadata.modified())
             .ok();
         let contents =
-            Arc::new(map_read_only(&file).map_err(|source| MboxTurboError::io(path, source))?);
+            Arc::new(MappedFile::open(&file).map_err(|source| MboxTurboError::io(path, source))?);
         let fingerprint = Fingerprint::new(&contents, modified);
         Ok(Self {
             contents,
@@ -381,15 +379,19 @@ impl Mailbox {
 
     /// Asks the kernel to start reading the messages at `positions` in the background.
     pub fn prefetch(&self, positions: Range<usize>) {
-        if let Some(span) = self.index.span_of(positions) {
-            hint::read_ahead(&self.contents, span);
+        if let Some(span) = self
+            .index
+            .span_of(positions)
+            .and_then(|range| self.contents.span(range))
+        {
+            span.read_ahead();
         }
     }
 
     /// Raw bytes of the message at `position`, including its `From ` separator line.
     #[must_use]
     pub fn raw(&self, position: usize) -> Option<&[u8]> {
-        self.contents.get(self.checked_span(position)?)
+        Some(self.contents.span(self.checked_span(position)?)?.bytes())
     }
 
     fn row(&self, position: usize) -> (Range<usize>, &[u8]) {
