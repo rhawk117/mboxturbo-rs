@@ -34,7 +34,8 @@ mod plan_allocation {
         reason = "a counting allocator must implement the unsafe GlobalAlloc trait"
     )]
     // SAFETY: every method forwards to `System` with the caller's own arguments and only adds
-    // bookkeeping on atomics, so `System`'s contract carries over unchanged.
+    // bookkeeping on const-initialised thread-local `Cell`s, which never allocate or touch the
+    // memory the caller handed over, so `System`'s contract carries over unchanged.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             // SAFETY: the caller upholds `GlobalAlloc::alloc` for `layout`, for `System`.
@@ -55,6 +56,9 @@ mod plan_allocation {
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // A block allocated on a pool thread and freed on the measuring thread lowers this
+            // thread's count (saturating at zero). That cannot hide a selection-sized allocation
+            // made on the caller: it is allocated and still live here when the peak is read.
             shrink(layout.size());
             // SAFETY: `ptr` and `layout` match the caller's allocation.
             unsafe { System.dealloc(ptr, layout) }
@@ -65,6 +69,7 @@ mod plan_allocation {
             // allocator, and `new_size` is the caller's own.
             let moved = unsafe { System.realloc(ptr, layout, new_size) };
             if !moved.is_null() {
+                // Cross-thread frees lower the count as in `dealloc`.
                 shrink(layout.size());
                 grow(new_size);
             }
