@@ -56,7 +56,7 @@ pub struct Pipeline {
     #[cfg(test)]
     probe: Option<Arc<dyn Probe>>,
     schema: SchemaRef,
-    trust: Option<Arc<TrustSet>>,
+    trust: Option<TrustSet>,
 }
 
 #[cfg(test)]
@@ -104,7 +104,7 @@ impl Pipeline {
         for (position, span, raw) in runs.iter().flat_map(|run| mailbox.rows(run.clone())) {
             let parsed = self.parse(raw);
             let record =
-                Record::new(position, span, raw, parsed.as_ref()).with_trust(self.trust.as_deref());
+                Record::new(position, span, raw, parsed.as_ref()).with_trust(self.trust.as_ref());
             for builder in &mut builders {
                 builder.append(&record);
             }
@@ -197,7 +197,7 @@ impl Pipeline {
     /// columns and the `verdict_*` columns. Without one every flag and verdict is null.
     #[must_use]
     pub fn trust(mut self, trust: TrustSet) -> Self {
-        self.trust = Some(Arc::new(trust));
+        self.trust = Some(trust);
         self
     }
 }
