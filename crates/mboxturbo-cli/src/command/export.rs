@@ -1,5 +1,3 @@
-//! The `export` subcommand: opens a mailbox and writes the selected messages in one format.
-
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -20,10 +18,9 @@ use crate::process::failure::{Failure, signal_failure, stderr_failure, stdout_fa
 use crate::process::signals::Interrupts;
 use crate::report::events::{self, Counts, File, Report, Start, Summary, Throttle};
 use crate::report::progress::{self, Bar, Feedback};
+use crate::report::stdio::{StderrWriter, StdoutWriter, WriteError};
 
-/// Messages per batch: the unit the pipeline extracts and a sink writes at a time.
 const BATCH_SIZE: usize = 4096;
-/// The `--output` value that means standard output.
 const STDOUT: &str = "-";
 
 /// The arguments of `mboxturbo export`.
@@ -80,7 +77,6 @@ struct Limits {
 }
 
 impl ExportArgs {
-    /// The library policy for an output that already exists.
     const fn overwrite_policy(&self) -> Overwrite {
         if self.overwrite {
             Overwrite::Replace
@@ -108,7 +104,6 @@ pub(crate) enum Format {
 }
 
 impl Format {
-    /// The sink that writes this format for a mailbox of `messages` messages.
     fn exporter(self, messages: usize) -> Box<dyn Exporter> {
         match self {
             Self::Arrow => Box::new(IpcExporter::new()),
@@ -120,7 +115,6 @@ impl Format {
         }
     }
 
-    /// The name the format has on the command line and in events.
     const fn name(self) -> &'static str {
         match self {
             Self::Arrow => "arrow",
@@ -133,59 +127,35 @@ impl Format {
     }
 }
 
-/// What limits an export beyond the whole mailbox, parsed before the mailbox is opened.
 struct Restrictions {
-    /// The `--since` and `--until` bounds.
     bounds: DateBounds,
-    /// The `--where` or `--where-file` filter.
     filter: Option<Filter>,
-    /// The `--select` ranges.
     ranges: Vec<Range<usize>>,
 }
 
-/// What one export reports besides the library's own progress and summary, and how.
 struct Reported<'run> {
-    /// The command line.
     args: &'run ExportArgs,
-    /// How many messages the selection holds.
     count: usize,
-    /// How much is said on standard error.
     feedback: Feedback,
-    /// How the mailbox's index was obtained.
     origin: IndexOrigin,
-    /// Whether standard output carries events or text.
     report: Report,
-    /// How many undated messages the date bounds excluded; `None` when no bound was given.
     undated: Option<usize>,
-    /// The cancellation shared with the export and the signal handlers.
     watch: &'run Watch,
 }
 
-/// The token a signal cancels and the handlers that cancel it, installed before the first scan.
 struct Watch {
-    /// Cancelled by a signal, and by the observer when an event cannot be written.
     cancel: CancelToken,
-    /// The signal handlers.
     interrupts: Interrupts,
 }
 
-/// Receives the library's progress: redraws the bar and, with events, writes throttled
-/// `progress` events. The first event write that fails is kept in `failure` and the export is
-/// cancelled at once, so no later event is written.
 struct Observer {
-    /// The bar, until a write to it fails.
-    bar: Option<Bar<io::Stderr>>,
-    /// Cancels the export when an event cannot be written.
+    bar: Option<Bar<StderrWriter>>,
     cancel: CancelToken,
-    /// The first event write that failed.
     failure: Arc<OnceLock<io::Error>>,
-    /// Admits at most one event per interval; `None` without events.
     throttle: Option<Throttle>,
 }
 
 impl Observer {
-    /// Draws the bar for `counts`; a bar that cannot be written to is dropped, since standard
-    /// error has nowhere left to report that.
     fn draw(&mut self, counts: Counts, now: Instant) {
         if let Some(bar) = &mut self.bar
             && bar.update(counts, now).is_err()
@@ -194,7 +164,6 @@ impl Observer {
         }
     }
 
-    /// Writes a `progress` event for `counts` when the throttle admits one.
     fn emit(&mut self, counts: Counts, now: Instant) {
         let Some(throttle) = &mut self.throttle else {
             return;
@@ -202,14 +171,14 @@ impl Observer {
         if !throttle.admit(now) {
             return;
         }
+        // An event only ever goes to standard output, so the stream need not be kept.
         if let Err(error) = events::progress(counts)
-            && self.failure.set(error).is_ok()
+            && self.failure.set(error.source).is_ok()
         {
             self.cancel.cancel();
         }
     }
 
-    /// An observer for the run described by `reported`.
     fn new(
         reported: &Reported<'_>,
         failure: Arc<OnceLock<io::Error>>,
@@ -220,7 +189,7 @@ impl Observer {
             bar: reported
                 .feedback
                 .draws()
-                .then(|| Bar::new(io::stderr(), now)),
+                .then(|| Bar::new(StderrWriter, now)),
             cancel,
             failure,
             throttle: (reported.report == Report::Events)
@@ -228,7 +197,6 @@ impl Observer {
         }
     }
 
-    /// Handles one library progress report.
     fn observe(&mut self, progress: Progress) {
         let now = Instant::now();
         let counts = Counts::from(progress);
@@ -237,18 +205,6 @@ impl Observer {
     }
 }
 
-/// Runs the `export` subcommand, reporting it as events when `report` asks for them.
-///
-/// # Errors
-///
-/// A [`Failure::Usage`] for an unknown column, a malformed or out-of-range selection, standard
-/// output with a format that cannot stream, or `--json` with standard output, all found before
-/// anything is written; a [`Failure::Core`] for everything the library refuses, including a
-/// predicate that is not valid, and for an event that cannot be written to standard output.
-///
-/// The signal handlers are installed before anything is read or scanned, so a signal that
-/// arrives during the predicate scan or the date scan cancels it and is reported as
-/// [`Failure::Interrupted`], naming the `-o` target, with nothing written.
 pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Result<(), Failure> {
     refuse_events_on_stdout(args, report)?;
     let cancel = CancelToken::new();
@@ -275,12 +231,10 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
         undated: selected.excluded_undated,
         watch: &watch,
     };
-    progress::note_origin(feedback, origin).map_err(stderr_failure)?;
+    progress::note_origin(feedback, origin)?;
     run_export(export, exporter, &reported)
 }
 
-/// Parses `--select`, `--since`, `--until` and the predicate, all before the mailbox is opened
-/// so a bad one costs no scan.
 fn restrictions(args: &ExportArgs) -> Result<Restrictions, Failure> {
     Ok(Restrictions {
         ranges: select::parse_all(&args.select)?,
@@ -289,7 +243,6 @@ fn restrictions(args: &ExportArgs) -> Result<Restrictions, Failure> {
     })
 }
 
-/// Standard output carries the events, so it cannot also carry the data.
 fn refuse_events_on_stdout(args: &ExportArgs, report: Report) -> Result<(), Failure> {
     if report == Report::Events && args.output.as_os_str() == STDOUT {
         return Err(Failure::Usage(
@@ -299,19 +252,13 @@ fn refuse_events_on_stdout(args: &ExportArgs, report: Report) -> Result<(), Fail
     Ok(())
 }
 
-/// Runs `export`, drawing the bar and writing the events its `reported` mode asks for: with
-/// events, `start`, `index`, throttled `progress`, a last `progress`, `file` and `summary`; then
-/// the summary line on standard error.
-///
-/// A failed event write cancels the export and is reported as an I/O failure once it has stopped.
-/// A termination signal cancels it too and is reported as [`Failure::Interrupted`].
 fn run_export(
     export: Export,
     exporter: Box<dyn Exporter>,
     reported: &Reported<'_>,
 ) -> Result<(), Failure> {
     if reported.report == Report::Events {
-        write_start(reported).map_err(stdout_failure)?;
+        write_start(reported)?;
     }
     let failure = Arc::new(OnceLock::new());
     let mut observer = Observer::new(
@@ -321,9 +268,9 @@ fn run_export(
     );
     let result = export
         .on_progress(move |progress| observer.observe(progress))
-        .run(exporter);
+        .commit(exporter);
     if reported.feedback.draws() {
-        Bar::new(io::stderr(), Instant::now())
+        Bar::new(StderrWriter, Instant::now())
             .clear()
             .map_err(stderr_failure)?;
     }
@@ -337,8 +284,7 @@ fn run_export(
     finish(reported, &summary)
 }
 
-/// Writes the `start` and `index` events.
-fn write_start(reported: &Reported<'_>) -> io::Result<()> {
+fn write_start(reported: &Reported<'_>) -> Result<(), WriteError> {
     events::start(&Start {
         command: "export",
         format: reported.args.format.name(),
@@ -349,8 +295,6 @@ fn write_start(reported: &Reported<'_>) -> io::Result<()> {
     events::index(reported.origin)
 }
 
-/// The failure for a library `error` after the mailbox is open: an interruption when it is a
-/// cancellation and a signal has arrived, otherwise an ordinary core failure.
 fn core_failure(error: MboxTurboError, interrupts: &Interrupts) -> Failure {
     let signalled = interrupts
         .code()
@@ -364,20 +308,22 @@ fn core_failure(error: MboxTurboError, interrupts: &Interrupts) -> Failure {
     }
 }
 
-/// Finishes a successful export: the events when asked for, then the summary line.
 fn finish(reported: &Reported<'_>, summary: &ExportSummary) -> Result<(), Failure> {
     // Standard output is refused for `--json`, so an event run always committed a path; a text
     // run to standard output names it `-`.
     let path = summary.path.as_deref().unwrap_or(&reported.args.output);
     if reported.report == Report::Events {
-        finish_events(reported, summary, path).map_err(stdout_failure)?;
+        finish_events(reported, summary, path)?;
     }
     progress::print_summary(reported.feedback, summary, path, reported.undated)
-        .map_err(stderr_failure)
+        .map_err(Failure::from)
 }
 
-/// Writes the events that follow a finished export: the last `progress`, `file` and `summary`.
-fn finish_events(reported: &Reported<'_>, summary: &ExportSummary, path: &Path) -> io::Result<()> {
+fn finish_events(
+    reported: &Reported<'_>,
+    summary: &ExportSummary,
+    path: &Path,
+) -> Result<(), WriteError> {
     events::progress(Counts {
         bytes: summary.bytes,
         messages: summary.messages,
@@ -398,8 +344,6 @@ fn finish_events(reported: &Reported<'_>, summary: &ExportSummary, path: &Path) 
     })
 }
 
-/// The columns to extract: a fixed set for the formats that write whole messages, otherwise the
-/// requested columns by name, or the library defaults when none are named.
 fn columns(format: Format, requested: Option<&[String]>) -> Result<Vec<Column>, Failure> {
     let whole = match format {
         Format::Eml => Some(vec![
@@ -426,13 +370,12 @@ fn columns(format: Format, requested: Option<&[String]>) -> Result<Vec<Column>, 
     Column::parse_all(names).map_err(|error| Failure::Usage(error.to_string()))
 }
 
-/// Whether the format's sink can write to standard output.
 fn streams(format: Format) -> bool {
-    format.exporter(0).accepts(DestinationKind::Stream)
+    format
+        .exporter(0)
+        .accepts_destination_kind(DestinationKind::Stream)
 }
 
-/// Where the output goes: standard output for `-`, otherwise a directory for eml and a file for
-/// the rest.
 fn destination(format: Format, output: &Path) -> Result<Destination, Failure> {
     if output.as_os_str() != STDOUT {
         return Ok(match format {
@@ -443,7 +386,7 @@ fn destination(format: Format, output: &Path) -> Result<Destination, Failure> {
         });
     }
     if streams(format) {
-        return Ok(Destination::Stream(Box::new(io::stdout())));
+        return Ok(Destination::Stream(Box::new(StdoutWriter)));
     }
     Err(Failure::Usage(format!(
         "{} output cannot be written to standard output, so `-o -` is not allowed",
@@ -451,11 +394,6 @@ fn destination(format: Format, output: &Path) -> Result<Destination, Failure> {
     )))
 }
 
-/// The messages to export: those `args` select by position, or every message, that also fall
-/// inside the bounds and satisfy the filter of `restrictions`.
-///
-/// Positions come out ascending and without repeats whatever order `--select` lists them in, so
-/// the export keeps mailbox order.
 fn kept(
     args: &ExportArgs,
     restrictions: Restrictions,
@@ -478,8 +416,6 @@ fn kept(
         .map_err(|error| scan_failure(error, args, watch))
 }
 
-/// The failure for an `error` from the scan: a cancellation names the `-o` target, or a stream
-/// for `-o -`, since the scan itself knows no target.
 fn scan_failure(error: MboxTurboError, args: &ExportArgs, watch: &Watch) -> Failure {
     let named = if let MboxTurboError::Cancelled { written, .. } = error {
         MboxTurboError::Cancelled {
@@ -492,10 +428,6 @@ fn scan_failure(error: MboxTurboError, args: &ExportArgs, watch: &Watch) -> Fail
     core_failure(named, &watch.interrupts)
 }
 
-/// The filter that `--where` or `--where-file` asks for; `None` when the command line has
-/// neither flag.
-///
-/// The predicate is checked here, before the mailbox is opened, so a bad one costs no scan.
 fn filter(args: &ExportArgs) -> Result<Option<Filter>, Failure> {
     let text = match (&args.limits.where_json, &args.limits.where_file) {
         (Some(json), _) => json.clone(),
@@ -513,8 +445,6 @@ fn filter(args: &ExportArgs) -> Result<Option<Filter>, Failure> {
         .map_err(|error| Failure::other(Box::new(error)))
 }
 
-/// The ascending positions named by `ranges` (from `--select`) united with the `--select-file`
-/// lines; `None` when neither is given.
 fn chosen_positions(
     args: &ExportArgs,
     mut ranges: Vec<Range<usize>>,
@@ -535,7 +465,6 @@ fn chosen_positions(
     Ok(Some(select::positions(ranges, mailbox.len())?))
 }
 
-/// The ranges named by the lines of the file at `path`; blank lines are ignored.
 fn select_file(path: &Path) -> Result<Vec<Range<usize>>, Failure> {
     let text = fs::read_to_string(path).map_err(|source| {
         Failure::other(Box::new(MboxTurboError::Io {
@@ -557,15 +486,12 @@ mod tests {
 
     use super::*;
 
-    /// Just enough of the command line to parse the export arguments.
     #[derive(Debug, Parser)]
     struct Line {
-        /// The arguments under test.
         #[command(flatten)]
         args: ExportArgs,
     }
 
-    /// What `scan_failure` gives a cancelled scan of an export written to `output`.
     fn cancelled_failure(output: &str) -> Failure {
         let line = Line::try_parse_from(["export", "mail.mbox", "--format", "csv", "-o", output])
             .expect("the export arguments parse");

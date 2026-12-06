@@ -1,18 +1,9 @@
-//! Parser for `Received-SPF` header values (RFC 7208 section 9.1).
-//!
-//! The value is a result word, an optional parenthesised comment and a list of `key=value`
-//! pairs separated by `;` (or only by whitespace, as some receivers write them). Tokens that
-//! touch with no whitespace or comment between them form one word, which is how
-//! `envelope-from=user@example.com` and `client-ip=2001:db8::1` are put back together from the
-//! tokenizer's atoms and delimiters.
-
 use std::borrow::Cow;
 use std::net::IpAddr;
 use std::str::from_utf8;
 
 use crate::shared::{Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, Token, TokenKind, tokenize};
 
-/// Results with a dedicated variant, matched ASCII case-insensitively.
 static RESULTS: [(&str, SpfResult<'static>); 7] = [
     ("fail", SpfResult::Fail),
     ("neutral", SpfResult::Neutral),
@@ -46,7 +37,6 @@ pub enum SpfResult<'src> {
 }
 
 impl<'src> SpfResult<'src> {
-    /// Maps a result word to its variant, keeping an unknown word verbatim.
     fn from_name(name: Cow<'src, str>) -> Self {
         RESULTS
             .iter()
@@ -86,13 +76,9 @@ pub struct SpfPair<'src> {
 /// A parsed `Received-SPF` header value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedSpf<'src> {
-    /// The value of the first `client-ip` pair when it is a valid address.
     client_ip: Option<IpAddr>,
-    /// The text of the first parenthesised comment, if any.
     comment: Option<Cow<'src, str>>,
-    /// The pairs in header order.
     pairs: Vec<SpfPair<'src>>,
-    /// The verdict word.
     result: SpfResult<'src>,
 }
 
@@ -131,20 +117,13 @@ impl<'src> ReceivedSpf<'src> {
     }
 }
 
-/// One non-comment token with the facts the word grouping needs.
 struct Item<'tok> {
-    /// Whether whitespace or a comment separates this token from the one before it.
     gap: bool,
-    /// What the token is.
     kind: TokenKind,
-    /// Byte offset of the token in the header value.
     offset: usize,
-    /// The token's decoded text.
     text: &'tok str,
 }
 
-/// A pair and the items after it, or the byte offset of the problem and the items after the
-/// segment that holds it.
 type Taken<'src, 'run, 'tok> =
     Result<(SpfPair<'src>, &'run [Item<'tok>]), (usize, &'run [Item<'tok>])>;
 
@@ -184,7 +163,6 @@ pub fn parse_received_spf(value: &[u8]) -> Parsed<ReceivedSpf<'_>> {
     Parsed::new(parsed, issues)
 }
 
-/// The text of the first comment in `tokens`, borrowed from `value` when it needs no unfolding.
 fn first_comment<'src>(value: &'src [u8], tokens: &[Token<'_>]) -> Option<Cow<'src, str>> {
     let token = tokens
         .iter()
@@ -194,7 +172,6 @@ fn first_comment<'src>(value: &'src [u8], tokens: &[Token<'_>]) -> Option<Cow<'s
     Some(text)
 }
 
-/// The bytes of `value` inside `token`'s parentheses, if they are exactly the token's text.
 #[expect(
     clippy::disallowed_methods,
     reason = "invalid UTF-8 only means the text is not borrowable, so the caller builds it owned"
@@ -209,7 +186,6 @@ fn borrowed_comment<'src>(value: &'src [u8], token: &Token<'_>) -> Option<&'src 
     from_utf8(inside).ok()
 }
 
-/// Drops comments from `tokens` and marks which tokens are set apart from their predecessor.
 fn items<'tok>(value: &[u8], tokens: &'tok [Token<'_>]) -> Vec<Item<'tok>> {
     let mut items = Vec::with_capacity(tokens.len());
     let mut after_comment = false;
@@ -229,7 +205,6 @@ fn items<'tok>(value: &[u8], tokens: &'tok [Token<'_>]) -> Vec<Item<'tok>> {
     items
 }
 
-/// Whether the byte before `offset` is ASCII whitespace, which includes a fold's line break.
 fn preceded_by_space(value: &[u8], offset: usize) -> bool {
     offset
         .checked_sub(1)
@@ -237,7 +212,6 @@ fn preceded_by_space(value: &[u8], offset: usize) -> bool {
         .is_some_and(u8::is_ascii_whitespace)
 }
 
-/// Reads each pair of `items`; a segment that holds no pair is skipped after one issue.
 fn parse_pairs<'src>(
     value: &'src [u8],
     items: &[Item<'_>],
@@ -266,8 +240,6 @@ fn parse_pairs<'src>(
     pairs
 }
 
-/// Splits one `key=value` pair off the front of `items`; the value is the touching run after
-/// the `=`, so a space ends it.
 fn take_pair<'src, 'run, 'tok>(
     value: &'src [u8],
     items: &'run [Item<'tok>],
@@ -293,7 +265,6 @@ fn take_pair<'src, 'run, 'tok>(
     Ok((pair, next))
 }
 
-/// The first `client-ip` pair's address; one that does not parse is reported at its key.
 fn client_ip(pairs: &[SpfPair<'_>], issues: &mut Vec<Issue>) -> Option<IpAddr> {
     let pair = pairs
         .iter()
@@ -305,8 +276,6 @@ fn client_ip(pairs: &[SpfPair<'_>], issues: &mut Vec<Issue>) -> Option<IpAddr> {
     None
 }
 
-/// Counts the leading items of one word: the first item, then each item that touches its
-/// predecessor and passes `keep`. The first item is taken only if it passes `keep`.
 fn word_len(items: &[Item<'_>], keep: impl Fn(&Item<'_>) -> bool) -> usize {
     items
         .iter()
@@ -315,7 +284,6 @@ fn word_len(items: &[Item<'_>], keep: impl Fn(&Item<'_>) -> bool) -> usize {
         .count()
 }
 
-/// The items after the first `;` of `items`, or none when there is no `;`.
 fn skip_segment<'run, 'tok>(items: &'run [Item<'tok>]) -> &'run [Item<'tok>] {
     let end = items
         .iter()
@@ -324,13 +292,11 @@ fn skip_segment<'run, 'tok>(items: &'run [Item<'tok>]) -> &'run [Item<'tok>] {
     items.split_at_checked(end).map_or(&[], |(_, tail)| tail)
 }
 
-/// `items` without its leading `;` delimiters.
 fn skip_semicolons<'run, 'tok>(items: &'run [Item<'tok>]) -> &'run [Item<'tok>] {
     let count = items.iter().take_while(|item| is_semicolon(item)).count();
     items.split_at_checked(count).map_or(&[], |(_, tail)| tail)
 }
 
-/// Joins the text of `items`, borrowing from `value` when they are unquoted and contiguous.
 fn join<'src>(value: &'src [u8], items: &[Item<'_>]) -> Cow<'src, str> {
     verbatim(value, items).map_or_else(
         || Cow::Owned(items.iter().map(|item| item.text).collect()),
@@ -338,7 +304,6 @@ fn join<'src>(value: &'src [u8], items: &[Item<'_>]) -> Cow<'src, str> {
     )
 }
 
-/// The bytes of `value` spanned by `items`, if they are exactly the joined item text.
 #[expect(
     clippy::disallowed_methods,
     reason = "invalid UTF-8 only means the text is not borrowable, so the caller builds it owned"
@@ -359,17 +324,14 @@ fn verbatim<'src>(value: &'src [u8], items: &[Item<'_>]) -> Option<&'src str> {
     from_utf8(value.get(first.offset..end)?).ok()
 }
 
-/// Whether `item` is the `=` delimiter.
 fn is_equals(item: &Item<'_>) -> bool {
     item.kind == TokenKind::Special(b'=')
 }
 
-/// Whether `item` is the `;` delimiter.
 fn is_semicolon(item: &Item<'_>) -> bool {
     item.kind == TokenKind::Special(b';')
 }
 
-/// An issue for a structure the grammar does not allow, at `offset`.
 const fn malformed(offset: usize) -> Issue {
     Issue::new(IssueKind::MalformedEntry, offset)
 }

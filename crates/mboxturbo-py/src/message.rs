@@ -1,4 +1,3 @@
-//! `Message`, `Address` and `Attachment`: Python views over a lazily parsed core message.
 #![expect(
     clippy::multiple_inherent_impl,
     reason = "#[pymethods] must sit alone in its impl block, and the crate-internal accessor \
@@ -21,16 +20,14 @@ use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 
 /// One message from a mailbox. Fields parse in Rust on first access and are not copied out
 /// of the mapping until read.
-#[pyclass(frozen, module = "mboxturbo")]
+#[pyclass(frozen, module = "mboxturbo", name = "MboxMessage")]
 #[derive(Debug)]
-pub(crate) struct Message {
-    /// The core message every property reads from.
-    inner: mboxturbo::Message,
+pub(crate) struct PyMboxMessage {
+    inner: mboxturbo::MboxMessage,
 }
 
-impl From<mboxturbo::Message> for Message {
-    /// Wraps a core message without copying it.
-    fn from(inner: mboxturbo::Message) -> Self {
+impl From<mboxturbo::MboxMessage> for PyMboxMessage {
+    fn from(inner: mboxturbo::MboxMessage) -> Self {
         Self { inner }
     }
 }
@@ -39,9 +36,7 @@ impl From<mboxturbo::Message> for Message {
 #[pyclass(frozen, get_all, eq, module = "mboxturbo")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Address {
-    /// The ``local@domain`` part, when the header has one.
     email: Option<String>,
-    /// The display name, when the header has one.
     name: Option<String>,
 }
 
@@ -49,11 +44,8 @@ pub(crate) struct Address {
 #[pyclass(frozen, get_all, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Attachment {
-    /// The media type, when it declares one.
     content_type: Option<String>,
-    /// The decoded content.
     data: Py<PyBytes>,
-    /// The attachment's file name, when it declares one.
     filename: Option<String>,
 }
 
@@ -89,15 +81,14 @@ impl Attachment {
     }
 }
 
-impl Message {
-    /// The message's bytes, borrowed from the mapping.
+impl PyMboxMessage {
     pub(crate) fn raw_bytes(&self) -> &[u8] {
         self.inner.raw()
     }
 }
 
 #[pymethods]
-impl Message {
+impl PyMboxMessage {
     /// Whether ``other`` is a message with the same raw bytes; ``NotImplemented`` for any
     /// other type.
     fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
@@ -111,10 +102,10 @@ impl Message {
         hasher.finish()
     }
 
-    /// ``Message(subject=..., size=N)`` with ``size`` the raw length in bytes.
+    /// ``MboxMessage(subject=..., size=N)`` with ``size`` the raw length in bytes.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         Ok(format!(
-            "Message(subject={}, size={})",
+            "MboxMessage(subject={}, size={})",
             python_repr(py, self.inner.subject())?,
             self.inner.raw().len()
         ))
@@ -215,7 +206,6 @@ impl Message {
 }
 
 impl From<mboxturbo::Address<'_>> for Address {
-    /// Copies the borrowed parts so the address outlives the message.
     fn from(address: mboxturbo::Address<'_>) -> Self {
         Self {
             name: address.name.map(str::to_owned),
@@ -224,7 +214,6 @@ impl From<mboxturbo::Address<'_>> for Address {
     }
 }
 
-/// Python's ``repr`` of the text, or ``None`` for a missing value.
 fn python_repr(py: Python<'_>, value: Option<&str>) -> PyResult<String> {
     value.map_or_else(
         || Ok("None".to_owned()),
@@ -232,7 +221,6 @@ fn python_repr(py: Python<'_>, value: Option<&str>) -> PyResult<String> {
     )
 }
 
-/// The timestamp as a datetime aware of the header's own UTC offset.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,

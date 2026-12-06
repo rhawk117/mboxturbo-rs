@@ -1,4 +1,4 @@
-//! The column pipeline agrees with the `Message` API, keeps every row in order, and round-trips
+//! The column pipeline agrees with the `MboxMessage` API, keeps every row in order, and round-trips
 //! through Parquet.
 
 #[cfg(test)]
@@ -224,7 +224,7 @@ body\n";
                 Arc::clone(&self.mailbox),
                 Destination::File(self.parquet_path()),
             )
-            .run(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
             .expect("parquet file is written")
             .messages
         }
@@ -341,7 +341,7 @@ body\n";
         assert_eq!(
             text_lists(&batch, 0)[0],
             expected,
-            "column matches Message::header_values"
+            "column matches MboxMessage::header_values"
         );
     }
 
@@ -449,12 +449,12 @@ body\n";
         assert_eq!(
             stamp.map(|found| found.unix_seconds.saturating_mul(1_000_000)),
             indexed,
-            "message {position}: Message::date matches the index"
+            "message {position}: MboxMessage::date matches the index"
         );
         assert_eq!(
             offsets.is_valid(position).then(|| offsets.value(position)),
             stamp.map(|found| found.offset_minutes),
-            "message {position}: the offset column matches Message::date"
+            "message {position}: the offset column matches MboxMessage::date"
         );
     }
 
@@ -754,7 +754,7 @@ body\n";
         let fixture = Fixture::with(STRUCTURED);
         let base = Pipeline::new(columns.to_vec(), 8);
         let pipeline = Arc::new(match trust {
-            Some(set) => base.with_trust(set),
+            Some(set) => base.trust(set),
             None => base,
         });
         pipeline
@@ -877,7 +877,7 @@ body\n";
         columns.extend(VERDICT_COLUMNS);
         let base = Pipeline::new(columns, 8);
         let pipeline = Arc::new(match trust {
-            Some(set) => base.with_trust(set),
+            Some(set) => base.trust(set),
             None => base,
         });
         pipeline
@@ -987,7 +987,7 @@ body\n";
             Column::AuthResults,
             Column::VerdictDmarc,
         ];
-        let pipeline = Arc::new(Pipeline::new(columns, 8).with_trust(trust));
+        let pipeline = Arc::new(Pipeline::new(columns, 8).trust(trust));
         pipeline
             .reader(&fixture.mailbox)
             .next()
@@ -1293,7 +1293,7 @@ body\n",
                 ],
                 2,
             )
-            .with_trust(trust_mx()),
+            .trust(trust_mx()),
         );
         assert_eq!(
             fixture.export_parquet(&pipeline),
@@ -1315,7 +1315,7 @@ body\n",
         let fixture = Fixture::with(&corpus_mbox());
         let base = Pipeline::new(vec![Column::ReceivedHops], 16);
         let pipeline = Arc::new(match trust {
-            Some(set) => base.with_trust(set),
+            Some(set) => base.trust(set),
             None => base,
         });
         pipeline

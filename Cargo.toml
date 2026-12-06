@@ -11,7 +11,7 @@ members = [
 version = "0.1.0"
 authors = ["rhawk117 <noplaceLike127dot0dot0dot1@proton.me>"]
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/rhawk117/mboxturbo"
 readme = "README.md"
@@ -92,6 +92,8 @@ pub_with_shorthand = "allow"
 separated_literal_suffix = "allow"
 # Pair with mod_module_files (denied): modules are `name.rs`, never `name/mod.rs`.
 self_named_module_files = "allow"
+# Pair with unneeded_field_pattern (denied): patterns elide unused fields with `..`.
+rest_pattern_accessible_field = "allow"
 # Pair with ref_patterns: matching through a reference needs either `ref` or match ergonomics.
 pattern_type_mismatch = "allow"
 # Pair with big_endian_bytes and host_endian_bytes: the index format is little-endian on purpose.
@@ -109,6 +111,8 @@ pub_use = "allow"
 inline_modules = "allow"
 # The lint that warns about enabling this group.
 blanket_clippy_restriction_lints = "allow"
+# Only the public API is documented (rustc's missing_docs); private items carry no doc comments.
+missing_docs_in_private_items = "allow"
 
 [profile.release]
 lto = "fat"

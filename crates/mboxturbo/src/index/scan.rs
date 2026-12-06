@@ -1,52 +1,29 @@
-//! SIMD search for mbox `From ` separator lines, split across threads by newline position.
-
 use std::ops::Range;
 use std::vec::IntoIter;
 
 use memchr::memmem::Finder;
 use rayon::prelude::*;
 
-/// The bytes that open an mbox message line.
 const SEPARATOR: &[u8] = b"From ";
-/// A separator preceded by the newline that ends the previous line, so only line starts match.
 const BOUNDARY: &[u8] = b"\nFrom ";
-/// How many bytes of a boundary can straddle the end of a segment: all but the first.
 const BOUNDARY_TAIL: usize = BOUNDARY.len().saturating_sub(1);
-/// Bytes per parallel work unit: 16 MiB.
 const SEGMENT_LEN: usize = 16 << 20;
 
-/// Segments scanned in parallel per window: 8, so 128 MiB of `contents` at [`SEGMENT_LEN`].
 pub(crate) const WINDOW_SEGMENTS: usize = 8;
 
-/// Whether a scan or an encode may spread its work over the global rayon pool.
-///
-/// A caller that is itself a rayon worker must use [`Parallelism::Sequential`]: its jobs would
-/// be stolen by workers that are blocked waiting on that caller, and it, waiting for them, would
-/// steal work that waits on it in turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Parallelism {
-    /// Split the work across the global rayon pool.
     Parallel,
-    /// Run every step on the calling thread, touching no rayon pool.
     Sequential,
 }
 
-/// Iterator over the message starts of a mailbox, one ascending `Vec` per window in file order.
-///
-/// An item may be empty. The separator at offset zero, if any, belongs to the first window.
 #[derive(Debug)]
 pub(crate) struct Windows<'mbox> {
-    /// The mailbox bytes being scanned.
     contents: &'mbox [u8],
-    /// Searcher for [`BOUNDARY`], shared by every segment.
     finder: Finder<'static>,
-    /// The offset of a separator at the very start of `contents`, until the first window takes it.
     leading: Option<usize>,
-    /// Whether the segments of a window are scanned on the rayon pool or on this thread.
     parallelism: Parallelism,
-    /// Segments not yet scanned.
     segments: IntoIter<Range<usize>>,
-    /// Segments scanned in parallel per window, at least one.
     window_segments: usize,
 }
 
@@ -69,25 +46,15 @@ impl Iterator for Windows<'_> {
     }
 }
 
-/// Byte offsets of every line in `contents` that begins with `From `, in ascending order.
-///
-/// Never panics, whatever bytes `contents` holds; empty input yields no offsets.
 #[cfg(test)]
 pub(crate) fn find_message_starts(contents: &[u8]) -> Vec<usize> {
     windows(contents, Parallelism::Parallel).flatten().collect()
 }
 
-/// Message starts of `contents` one window at a time, using [`SEGMENT_LEN`] and
-/// [`WINDOW_SEGMENTS`].
 pub(crate) fn windows(contents: &[u8], parallelism: Parallelism) -> Windows<'_> {
     windows_with(contents, SEGMENT_LEN, WINDOW_SEGMENTS, parallelism)
 }
 
-/// As [`windows`], scanning `segment_len` bytes per parallel unit and `window_segments` units
-/// per window, on the threads `parallelism` allows.
-///
-/// A zero `segment_len` or `window_segments` is treated as one. The concatenated windows are
-/// identical for every choice of either.
 pub(crate) fn windows_with(
     contents: &[u8],
     segment_len: usize,
@@ -104,9 +71,6 @@ pub(crate) fn windows_with(
     }
 }
 
-/// Splits `0..len` into consecutive ranges of `segment_len` bytes, the last one clamped to `len`.
-///
-/// A `segment_len` of zero is treated as one; `len == 0` yields no ranges.
 fn segment_ranges(len: usize, segment_len: usize) -> Vec<Range<usize>> {
     let step = segment_len.max(1);
     (0..len)
@@ -115,10 +79,6 @@ fn segment_ranges(len: usize, segment_len: usize) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Offsets of the message starts whose preceding newline lies inside `segment`.
-///
-/// The search window extends past the segment by [`BOUNDARY_TAIL`] bytes so a boundary that
-/// straddles the end is found by exactly one segment. A range outside `contents` yields none.
 fn starts_in_segment(contents: &[u8], segment: Range<usize>, finder: &Finder<'_>) -> Vec<usize> {
     let window_end = segment
         .end
@@ -136,10 +96,6 @@ fn starts_in_segment(contents: &[u8], segment: Range<usize>, finder: &Finder<'_>
         })
 }
 
-/// The synthetic mbox generator, shared with the integration tests.
-///
-/// Declared beside `tests` because a path attribute inside an inline module resolves through a
-/// directory that does not exist.
 #[cfg(test)]
 #[path = "../../tests/common/mod.rs"]
 mod common;

@@ -1,6 +1,3 @@
-//! Message boundary index over the v2 block-directory file, verified one block at a time and
-//! rebuilt from the mailbox when a block turns out to be damaged.
-
 mod block;
 mod build;
 mod cache;
@@ -33,15 +30,11 @@ use self::scan::Parallelism;
 use crate::error::{Corruption, MboxTurboError};
 use crate::width::{narrow, widen};
 
-/// First eight bytes of every index file.
 const MAGIC: [u8; 8] = *b"MBOXTIDX";
 
-/// Where the bytes of an index file live.
 #[derive(Debug)]
 enum Backing {
-    /// An index file mapped read-only; it is only ever replaced by a rename, never rewritten.
     Mapped(Mmap),
-    /// An index encoded in memory by [`Index::build`].
     Owned(Vec<u8>),
 }
 
@@ -53,26 +46,16 @@ enum Backing {
 /// from that rebuild, and the file the index was loaded from is rewritten with it when its
 /// directory allows. Lookups therefore never fail: they answer `None` only past the last message.
 pub struct Index {
-    /// One cell per dates block, filled with its parsed entry once the block passed its checksum.
     dates_entries: Box<[Cell]>,
-    /// Starts blocks decoded by cursors, counted so tests can see each block read once.
     #[cfg(test)]
     decoded: AtomicUsize,
-    /// Identity of the mailbox the index describes.
     fingerprint: Fingerprint,
-    /// Header of `original`.
     layout: Layout,
-    /// The mapped mailbox, rescanned when a block is damaged.
     mailbox: Arc<Mmap>,
-    /// The file the index was loaded from, which a rebuild rewrites.
     origin: Option<PathBuf>,
-    /// The index bytes as loaded or built, read until a rebuild replaces them.
     original: Backing,
-    /// The bytes and header of the rebuild, once a damaged block forced one; never re-verified.
     replacement: OnceLock<(Vec<u8>, Layout)>,
-    /// What rewriting `origin` with the rebuild produced, once a rebuild ran with an origin.
     rewrite: OnceLock<io::Result<()>>,
-    /// One cell per starts block, filled with its parsed entry once the block passed its checksum.
     starts_entries: Box<[Cell]>,
 }
 
@@ -101,12 +84,9 @@ impl IndexBytes {
     }
 }
 
-/// Why a stored index was not accepted; [`Rejection::at`] attaches the file path.
 #[derive(Debug)]
 enum Rejection {
-    /// The bytes are not a valid index.
     Corrupt(Corruption),
-    /// The index is well formed but built by an older format or for a different mailbox.
     Stale,
 }
 
@@ -117,7 +97,6 @@ impl From<Corruption> for Rejection {
 }
 
 impl Rejection {
-    /// The public error for this rejection of the index file at `path`.
     fn at(self, path: &Path) -> MboxTurboError {
         let index_path = path.to_path_buf();
         match self {
@@ -131,7 +110,6 @@ impl Rejection {
 }
 
 impl Backing {
-    /// The whole index file.
     fn bytes(&self) -> &[u8] {
         match self {
             Self::Mapped(mapped) => mapped,
@@ -166,34 +144,20 @@ impl PartialEq for Index {
 
 impl Eq for Index {}
 
-/// The parsed entries of the blocks one lookup reads.
 #[derive(Debug)]
 enum Entries {
-    /// The first and the last message needed lie in one block, so one entry serves both.
     One(Parsed),
-    /// The first and the last message needed lie in different blocks.
-    Two {
-        /// The entry of the block holding the first message needed.
-        first: Parsed,
-        /// The entry of the block holding the last message needed that exists.
-        last: Parsed,
-    },
+    Two { first: Parsed, last: Parsed },
 }
 
-/// What one lookup reads: the index bytes and the parsed entries of the blocks holding the first
-/// and the last message it needs.
 #[derive(Debug)]
 struct Reach<'lookup> {
-    /// The index bytes the entries point into.
     bytes: &'lookup [u8],
-    /// The entries of the blocks holding the first and the last message needed.
     entries: Entries,
-    /// The header of `bytes`.
     layout: &'lookup Layout,
 }
 
 impl<'lookup> Reach<'lookup> {
-    /// Date of the message at `position`, read from the first entry.
     fn date(&self, position: usize) -> codec::DateLookup {
         let (Some(payload), Some((_, within))) = (
             self.payload(self.first(), position),
@@ -204,14 +168,12 @@ impl<'lookup> Reach<'lookup> {
         self.first().frame().date(payload, within)
     }
 
-    /// The entry of the block holding the first message needed.
     const fn first(&self) -> &Parsed {
         match &self.entries {
             Entries::One(first) | Entries::Two { first, .. } => first,
         }
     }
 
-    /// The payload of `entry`, the entry of the block holding `position`.
     #[inline]
     fn payload(&self, entry: &Parsed, position: usize) -> Option<&'lookup [u8]> {
         let (block, _) = self.layout.place(position)?;
@@ -219,9 +181,6 @@ impl<'lookup> Reach<'lookup> {
         entry.payload(self.bytes, len)
     }
 
-    /// Byte range of the message at `position`, read from the first entry, to the next message's
-    /// start, read from the last, or to the mailbox end for the last message. `None` for a
-    /// range that would run backwards or past the `mailbox` length.
     #[inline]
     fn span(&self, position: usize, mailbox: usize) -> Option<Range<usize>> {
         let following = position.checked_add(1)?;
@@ -239,7 +198,6 @@ impl<'lookup> Reach<'lookup> {
         Layout::bounded(start, end, mailbox)
     }
 
-    /// Start of the message at `position`, which lies in `entry`'s block.
     #[inline]
     fn start(&self, entry: &Parsed, position: usize) -> Option<usize> {
         narrow(entry.frame().start(
@@ -248,7 +206,6 @@ impl<'lookup> Reach<'lookup> {
         )?)
     }
 
-    /// Starts of the message at `position` and of the next one, both in the first entry's block.
     #[inline]
     fn start_pair(&self, position: usize) -> Option<(usize, usize)> {
         let payload = self.payload(self.first(), position)?;
@@ -263,7 +220,6 @@ impl<'lookup> Reach<'lookup> {
     reason = "the loaders live beside the trust check they depend on in `trust`"
 )]
 impl Index {
-    /// The bytes and header lookups read now: the rebuild once one ran, else the original.
     fn active(&self) -> (&[u8], &Layout) {
         self.replacement.get().map_or_else(
             || (self.original.bytes(), &self.layout),
@@ -279,12 +235,12 @@ impl Index {
     /// epoch is `Some(0)`.
     #[must_use]
     pub fn build(contents: Arc<Mmap>, fingerprint: Fingerprint) -> Self {
-        Self::build_with(contents, fingerprint, BlockSize::default())
+        Self::build_in_blocks(contents, fingerprint, BlockSize::default())
     }
 
     /// As [`Index::build`], with blocks of `block_size.entries()` messages.
     #[must_use]
-    pub fn build_with(
+    pub fn build_in_blocks(
         contents: Arc<Mmap>,
         fingerprint: Fingerprint,
         block_size: BlockSize,
@@ -315,8 +271,6 @@ impl Index {
         sections
     }
 
-    /// [`Index::span`] the long way: verifying the blocks it reaches the first time, and
-    /// answering from the rebuild once one ran or when the original cannot answer.
     #[cold]
     #[inline(never)]
     fn checked_span(&self, position: usize) -> Option<Range<usize>> {
@@ -327,7 +281,6 @@ impl Index {
         })
     }
 
-    /// A cursor that walks the spans of consecutive positions one block at a time.
     pub(crate) const fn cursor(&self) -> Cursor<'_> {
         Cursor::new(self)
     }
@@ -348,10 +301,6 @@ impl Index {
         }
     }
 
-    /// Decodes into `bounds` the starts of original `block`, after verifying it and the block
-    /// that follows, then where the block's last message ends. `None` when the block or its
-    /// successor is damaged. `bounds` is left empty when they run backwards or past the
-    /// mapping, so every span of the block is answered by [`Index::span`].
     fn decode(&self, block: usize, bounds: &mut Vec<u64>) -> Option<()> {
         #[cfg(test)]
         #[expect(unused_results, reason = "the previous count is not needed")]
@@ -374,13 +323,11 @@ impl Index {
         Some(())
     }
 
-    /// Starts blocks decoded by cursors so far.
     #[cfg(test)]
     pub(crate) fn decoded_blocks(&self) -> usize {
         self.decoded.load(Ordering::Relaxed)
     }
 
-    /// The first start of the block after `block`, or the mailbox length after the last block.
     fn end_of(&self, block: usize) -> Option<usize> {
         let next = block.checked_add(1)?;
         if self.layout.is_last(self.layout.last_in_block(block)?) {
@@ -390,7 +337,6 @@ impl Index {
         narrow(entry.start(self.original.bytes(), 0)?)
     }
 
-    /// The cache of parsed entries of `section`, one cell per block.
     fn entries(&self, section: Section) -> &[Cell] {
         match section {
             Section::Dates => &self.dates_entries,
@@ -398,9 +344,6 @@ impl Index {
         }
     }
 
-    /// The parsed entry of original `section` block `block`, parsed and checked against its
-    /// checksum only the first time. `None`, caching nothing, when the layout refuses the entry
-    /// or the check fails, so every later lookup into the block fails the same way.
     #[inline]
     fn entry(&self, section: Section, block: usize) -> Option<Parsed> {
         let cell = self.entries(section).get(block)?;
@@ -413,9 +356,6 @@ impl Index {
         self.fingerprint
     }
 
-    /// Rescans the mailbox, as a damaged block does, and rewrites the file the index was loaded
-    /// from; every span is answered from the rebuild from then on. Concurrent callers wait for
-    /// one run.
     pub(crate) fn force_rebuild(&self) {
         let _rebuilt = self.rebuilt();
     }
@@ -432,10 +372,6 @@ impl Index {
         self.active().1.count
     }
 
-    /// Answers `read` from the original bytes when the `section` blocks of every message in
-    /// `needed` that exists pass their checksums, and from the rebuild otherwise, or when the
-    /// original answers `None` for a message it claims to hold. `None` when `needed` starts past
-    /// the last message.
     #[inline]
     fn lookup<T, F>(&self, section: Section, needed: Range<usize>, read: F) -> Option<T>
     where
@@ -452,7 +388,6 @@ impl Index {
             .or_else(|| unchecked(self.rebuilt(), section, &needed, read))
     }
 
-    /// An index over `original`, whose header is `layout`, with no block verified yet.
     fn new(mailbox: Arc<Mmap>, original: Backing, layout: Layout, origin: Option<PathBuf>) -> Self {
         Self {
             #[cfg(test)]
@@ -469,9 +404,6 @@ impl Index {
         }
     }
 
-    /// Parses the entry of original `section` block `block` and, when its block passes its
-    /// checksum, keeps it in `cell`. A concurrent caller may check the block too; any thread may
-    /// store, and every store writes the same bits, so both get the entry.
     #[cold]
     fn parse(&self, section: Section, block: usize, cell: &Cell) -> Option<Parsed> {
         let bytes = self.original.bytes();
@@ -484,8 +416,6 @@ impl Index {
         Some(parsed)
     }
 
-    /// The parsed, checked entries of the blocks holding the first and the last message of
-    /// `needed` that exists, `None` when either block fails its check.
     #[inline]
     fn reach(&self, section: Section, needed: &Range<usize>) -> Option<Reach<'_>> {
         let (first_block, last_block) = blocks_of(&self.layout, needed)?;
@@ -505,13 +435,6 @@ impl Index {
         })
     }
 
-    /// Rescans the mailbox and, when the index was loaded from a file, rewrites that file with
-    /// the result and keeps the outcome for [`Index::rewrite_outcome`].
-    ///
-    /// A lookup that finds a damaged block runs this inside `replacement`'s `get_or_init`, and
-    /// the lookup may be on a rayon worker, as in [`crate::Mailbox::par_iter`]. A worker that
-    /// forks here would steal lookups that wait on the same `get_or_init`, so the rebuild
-    /// encodes on the calling thread whenever it is a worker.
     fn rebuild(&self) -> (Vec<u8>, Layout) {
         let parallelism = if rayon::current_thread_index().is_some() {
             Parallelism::Sequential
@@ -536,14 +459,11 @@ impl Index {
         (bytes, layout)
     }
 
-    /// The rebuild, running it first when no lookup has; concurrent callers wait for one run.
     fn rebuilt(&self) -> (&[u8], &Layout) {
         let (bytes, layout) = self.replacement.get_or_init(|| self.rebuild());
         (bytes, layout)
     }
 
-    /// Whether a rebuild rewrote the file the index was loaded from: `None` until a rebuild of
-    /// a loaded index ran, else the outcome of the rename into place.
     pub(crate) fn rewrite_outcome(&self) -> Option<Result<(), &io::Error>> {
         self.rewrite.get().map(|outcome| outcome.as_ref().copied())
     }
@@ -580,7 +500,6 @@ impl Index {
         (first.start < last.end).then_some(first.start..last.end)
     }
 
-    /// Blocks of `section` whose checksum a lookup has checked and accepted.
     #[cfg(test)]
     pub(crate) fn verified_blocks(&self, section: Section) -> usize {
         self.entries(section)
@@ -589,10 +508,6 @@ impl Index {
             .count()
     }
 
-    /// [`Index::verified_span`] for the last message of a block or of the mailbox, as the start
-    /// at `within` of `entry`'s block and the start that follows it: the next block's first
-    /// start from its cached entry, or the mailbox end after the last message. `None` when the
-    /// next block has no cached entry yet or a read is refused.
     #[inline(never)]
     fn verified_edge(&self, entry: Parsed, position: usize, within: usize) -> Option<(u64, u64)> {
         let bytes = self.original.bytes();
@@ -606,11 +521,6 @@ impl Index {
         Some((start, next.start(bytes, 0)?))
     }
 
-    /// [`Index::span`] from the cached entries of verified original blocks alone, both starts
-    /// from one 16-byte load unless the message ends its block: `None` once a rebuild ran, past
-    /// the last message, when a block it needs has no cached entry yet, or whenever
-    /// [`codec::Frame::start_pair_at`] or the range checks refuse, so that
-    /// [`Index::checked_span`] decides. Any span it answers is the one `checked_span` answers.
     #[inline]
     fn verified_span(&self, position: usize) -> Option<Range<usize>> {
         let count = self.layout.count;
@@ -623,8 +533,6 @@ impl Index {
         Layout::bounded(narrow(first)?, narrow(next)?, self.mailbox.len())
     }
 
-    /// The starts at `within` and after it that [`Index::verified_span`] needs: both from one
-    /// load of `entry`'s block unless the message at `position` ends its block or the mailbox.
     #[inline]
     fn verified_starts(&self, entry: Parsed, position: usize, within: usize) -> Option<(u64, u64)> {
         let ends_block = self.layout.place(position.checked_add(1)?)?.1 == 0;
@@ -636,8 +544,6 @@ impl Index {
     }
 }
 
-/// The blocks holding the first message of `needed` and the last one that exists, in an index
-/// whose header is `layout`; `None` when `needed` starts past the last message.
 #[inline]
 fn blocks_of(layout: &Layout, needed: &Range<usize>) -> Option<(usize, usize)> {
     let count = layout.count;
@@ -648,12 +554,10 @@ fn blocks_of(layout: &Layout, needed: &Range<usize>) -> Option<(usize, usize)> {
     Some((layout.place(needed.start)?.0, layout.place(last)?.0))
 }
 
-/// One empty cell per block of `blocks`; nothing is parsed until a lookup reaches a block.
 fn cells(blocks: usize) -> Box<[Cell]> {
     iter::repeat_with(Cell::empty).take(blocks).collect()
 }
 
-/// Size of the index in `bytes` by section, or `None` when a directory entry is refused.
 fn measured((bytes, layout): (&[u8], &Layout)) -> Option<IndexBytes> {
     let directory = layout
         .blocks()
@@ -667,8 +571,6 @@ fn measured((bytes, layout): (&[u8], &Layout)) -> Option<IndexBytes> {
     })
 }
 
-/// Payload bytes of every block of `section`, read from the directory entries alone, or `None`
-/// on the first entry that is refused.
 fn section_bytes(layout: &Layout, bytes: &[u8], section: Section) -> Option<u64> {
     (0..layout.blocks()).try_fold(0_u64, |total, block| {
         let (entry, _) = layout.entry_at(bytes, section, block)?;
@@ -677,9 +579,6 @@ fn section_bytes(layout: &Layout, bytes: &[u8], section: Section) -> Option<u64>
     })
 }
 
-/// Answers `read` from the rebuilt `bytes` whose header is `layout`, parsing the entries it needs
-/// without checking them, since a rebuild is never re-verified. `None` when `needed` starts past
-/// the last message or the rebuild cannot answer.
 fn unchecked<T, F>(
     (bytes, layout): (&[u8], &Layout),
     section: Section,
@@ -706,7 +605,6 @@ where
     })
 }
 
-/// Writes `bytes` to a temporary file beside `path`, syncs it and renames it over `path`.
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = path
         .parent()
@@ -738,18 +636,12 @@ mod tests {
     use crate::mapping::map_read_only;
     use crate::width::{narrow, widen};
 
-    /// Messages in the fixture: two full blocks of 256 and a short third block.
     const MESSAGES: usize = 600;
 
-    /// A mailbox mapped from a temporary directory that also holds its index file.
     struct Fixture {
-        /// The bytes of the mailbox.
         contents: Vec<u8>,
-        /// The directory holding the mailbox and its index, removed on drop.
         dir: TempDir,
-        /// Identity of the mailbox.
         fingerprint: Fingerprint,
-        /// The mapped mailbox.
         mailbox: Arc<Mmap>,
     }
 
@@ -758,7 +650,6 @@ mod tests {
             Index::build(Arc::clone(&self.mailbox), self.fingerprint)
         }
 
-        /// Overwrites the index file in place with `byte` flipped.
         fn damage(&self, byte: usize) {
             let path = self.index_path();
             let mut bytes = fs::read(&path).expect("the saved index reads back");
@@ -766,7 +657,6 @@ mod tests {
             fs::write(&path, bytes).expect("the damaged index is written back");
         }
 
-        /// Where the entry of starts block `block` begins in the saved index.
         fn entry_at(&self, block: usize) -> usize {
             let bytes = fs::read(self.index_path()).expect("the saved index reads back");
             let layout =
@@ -778,7 +668,6 @@ mod tests {
             plus(directory, skipped)
         }
 
-        /// The span of every message, from a scan of the mailbox.
         fn expected(&self) -> Vec<Range<usize>> {
             let starts = scan::find_message_starts(&self.contents);
             let ends = starts.iter().skip(1).copied().chain([self.contents.len()]);
@@ -818,7 +707,6 @@ mod tests {
             }
         }
 
-        /// Saves a freshly built index and returns its bytes.
         fn saved(&self) -> Vec<u8> {
             self.built()
                 .save(&self.index_path())
@@ -826,7 +714,6 @@ mod tests {
             fs::read(self.index_path()).expect("the saved index reads back")
         }
 
-        /// Every span `index` answers for the fixture's positions.
         fn spans(index: &Index) -> Vec<Range<usize>> {
             (0..MESSAGES)
                 .filter_map(|position| index.span(position))
@@ -834,25 +721,16 @@ mod tests {
         }
     }
 
-    /// A mailbox on disk with its index in blocks of `2^shift` messages, from which indexes are
-    /// loaded over any bytes.
     struct Disk {
-        /// The directory holding the files, removed on drop.
         dir: TempDir,
-        /// The span of every message, from a scan of the mailbox.
         expected: Vec<Range<usize>>,
-        /// Identity of the mailbox.
         fingerprint: Fingerprint,
-        /// The index file a built index saved, valid.
         good: Vec<u8>,
-        /// The mapped mailbox.
         mailbox: Arc<Mmap>,
-        /// The block shift of the index.
         shift: u8,
     }
 
     impl Disk {
-        /// `good` with the checksum of starts block `block` flipped, so the block fails its check.
         fn damaged(&self, block: usize) -> Vec<u8> {
             let layout = format::Layout::parse(&self.good, self.fingerprint)
                 .expect("the saved header is valid");
@@ -867,7 +745,6 @@ mod tests {
             bytes
         }
 
-        /// A fresh index loaded from `bytes`, with no block verified yet.
         fn load(&self, bytes: &[u8]) -> Index {
             let path = self.dir.path().join("mbox.idx");
             fs::write(&path, bytes).expect("the index file is written");
@@ -883,7 +760,7 @@ mod tests {
             let mailbox = Arc::new(map_read_only(&file).expect("the mailbox maps"));
             let fingerprint = Fingerprint::new(contents, None);
             let block_size = BlockSize::from_shift(shift).expect("the shift is within the range");
-            let good = Index::build_with(Arc::clone(&mailbox), fingerprint, block_size)
+            let good = Index::build_in_blocks(Arc::clone(&mailbox), fingerprint, block_size)
                 .active()
                 .0
                 .to_vec();
@@ -906,12 +783,10 @@ mod tests {
         }
     }
 
-    /// `left + right` for test offsets that cannot overflow.
     fn plus(left: usize, right: usize) -> usize {
         left.checked_add(right).expect("test offsets are small")
     }
 
-    /// A mailbox of [`MESSAGES`] messages in which every seventh has no Date header.
     fn contents() -> Vec<u8> {
         (0..MESSAGES)
             .flat_map(|number| {
@@ -927,7 +802,6 @@ mod tests {
             .collect()
     }
 
-    /// Where the payload of starts block `block` begins, read from its directory entry.
     fn payload_at(fixture: &Fixture, block: usize) -> usize {
         let bytes = fs::read(fixture.index_path()).expect("the saved index reads back");
         let field = plus(fixture.entry_at(block), 8);
@@ -937,7 +811,6 @@ mod tests {
         narrow(u64::from_le_bytes(word)).expect("the payload offset fits usize")
     }
 
-    /// The inode of the fixture's index file, which a rename into place changes.
     #[cfg(unix)]
     fn inode(fixture: &Fixture) -> u64 {
         use std::os::unix::fs::MetadataExt as _;
@@ -947,9 +820,6 @@ mod tests {
             .ino()
     }
 
-    /// Damages the saved index at `byte`, then checks that the first lookup into the damaged
-    /// block rebuilds the index, renames the rebuilt file into place and answers correctly, and
-    /// that no later lookup renames another file into place.
     #[cfg(unix)]
     fn assert_one_rebuild(fixture: &Fixture, byte: usize) {
         fixture.damage(byte);
@@ -1284,7 +1154,6 @@ mod tests {
         );
     }
 
-    /// Looks up every position from `first` onwards, wrapping around, against `expected`.
     fn walk(index: &Index, expected: &[Range<usize>], first: usize) {
         for step in 0..MESSAGES {
             let position = plus(step, first).rem_euclid(MESSAGES);
@@ -1330,8 +1199,6 @@ mod tests {
         );
     }
 
-    /// A mailbox of `messages` messages dated every other message, with varying body lengths so
-    /// message starts do not line up with segment boundaries.
     pub(super) fn dated_mailbox(messages: usize) -> Vec<u8> {
         (0..messages)
             .flat_map(|number| {
@@ -1356,7 +1223,7 @@ mod tests {
         fs::write(&path, &contents).expect("the dated mailbox is written");
         let file = File::open(&path).expect("the dated mailbox reopens");
         let mailbox = Arc::new(map_read_only(&file).expect("the dated mailbox maps"));
-        let index = Index::build_with(
+        let index = Index::build_in_blocks(
             mailbox,
             fingerprint,
             BlockSize::from_shift(5).expect("5 is within the range"),
@@ -1377,30 +1244,32 @@ mod tests {
         );
     }
 
-    /// Asserts that the first and the second `Index::span` of every position of `index`, and
-    /// `Cursor::span` over them in order, answer the scanned span; `None` one past the end.
     fn assert_readers_agree(disk: &Disk, index: &Index) -> Result<(), TestCaseError> {
         let mut cursor = index.cursor();
         for position in 0..=disk.expected.len() {
-            let expected = disk.expected.get(position).cloned();
+            let expected = || disk.expected.get(position).cloned();
             prop_assert_eq!(
                 index.span(position),
-                expected.clone(),
+                expected(),
                 "span {} first call",
                 position
             );
             prop_assert_eq!(
                 index.span(position),
-                expected.clone(),
+                expected(),
                 "span {} second call",
                 position
             );
-            prop_assert_eq!(cursor.span(position), expected, "cursor span {}", position);
+            prop_assert_eq!(
+                cursor.span(position),
+                expected(),
+                "cursor span {}",
+                position
+            );
         }
         Ok(())
     }
 
-    /// A mailbox whose message `n` has a body of `bodies[n]` bytes, so starts differ in gap.
     fn bodied_mailbox(bodies: &[usize]) -> Vec<u8> {
         bodies
             .iter()
@@ -1423,12 +1292,12 @@ mod tests {
             let disk = Disk::new(&bodied_mailbox(&bodies), shift);
             for position in 0..=disk.expected.len() {
                 let cold = disk.load(&disk.good);
-                let expected = disk.expected.get(position).cloned();
-                prop_assert_eq!(cold.span(position), expected.clone(), "cold span {}", position);
-                prop_assert_eq!(cold.span(position), expected.clone(), "warm span {}", position);
+                let expected = || disk.expected.get(position).cloned();
+                prop_assert_eq!(cold.span(position), expected(), "cold span {}", position);
+                prop_assert_eq!(cold.span(position), expected(), "warm span {}", position);
                 prop_assert_eq!(
                     disk.load(&disk.good).cursor().span(position),
-                    expected,
+                    expected(),
                     "cursor span {} on a fresh index",
                     position
                 );

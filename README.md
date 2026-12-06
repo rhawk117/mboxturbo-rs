@@ -69,7 +69,7 @@ january = mailbox.select(Column.defaults()).filter_messages(
   - `header:<Name>` selects the raw values of any header and is not in any list.
 - `select(columns, *, options=ColumnSelectionOptions(batch_size=, trusted_relays=))` picks the columns; `.batch_size(n)` and `.trusted_relays(TrustedRelays(...))` on the selection set the same values, and setting the relays replays earlier filters under them. `verdict(AuthenticationMethod.DMARC).equals('pass')` reads one verdict and `verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal('pass')` requires several. `MailboxColumnSelection.filter_messages(DatetimeRange(since, until), HeaderFilters(*predicates), Positions([...]))` returns a new, narrower selection: `DatetimeRange` takes timezone-aware datetimes (`since <= date < until` on the index date, so an undated message is dropped once either is given), and filters of one kind intersect.
 - `use_exporter(ParquetExporter, MailboxExporterOptions(path, ...))` writes atomically while the next batches are extracted on other threads; `extra={'compression': ...}` is `zstd` (default, level 1), `snappy` or `none`. An existing file raises `FileExistsError` unless `overwrite=True`. Any object with `begin(schema, out, extra)`, `write_batch(batch, out)` and `finish(out)` works as an exporter too, passed as an instance or a class.
-- `Mailbox` is a `collections.abc.Sequence` of `Message` (messages compare by raw bytes). Use it with `with` or call `close()`: one garbage-collected while still open raises `ResourceWarning`, which `disable_memory_leak_warnings()` turns off. `index_mbox_file(path, out=None)` writes the index file without keeping a mailbox open.
+- `Mailbox` is a `collections.abc.Sequence` of `MboxMessage` (messages compare by raw bytes). Use it with `with` or call `close()`: one garbage-collected while still open raises `ResourceWarning`, which `disable_memory_leak_warnings()` turns off. `index_mbox_file(path, out=None)` writes the index file without keeping a mailbox open.
 
 ## Command line
 
@@ -102,12 +102,12 @@ let range = mailbox.date_range(january);
 let pipeline = Arc::new(Pipeline::new(Column::defaults(), 8192));
 let summary = Export::new(pipeline, mailbox, Destination::File("inbox.parquet".into()))
     .selection(range.into())
-    .run(Box::new(
-        ParquetExporter::new(Compression::Zstd).with_row_groups_for_batch_size(8192),
+    .commit(Box::new(
+        ParquetExporter::new(Compression::Zstd).batch_aligned_row_groups(8192),
     ))?;
 ```
 
-`with_row_groups_for_batch_size` sizes a row group as 16 batches, so it closes on a batch boundary.
+`batch_aligned_row_groups` sizes a row group as 16 batches, so it closes on a batch boundary.
 
 By default an opened mailbox checks each span its index stores against the mapped bytes before handing it out (`BoundaryCheck::Verified`), and a mismatch rebuilds the index. `MailboxBuilder::boundary_check(BoundaryCheck::Trusted)` skips that check, which suits a static archive; if the mailbox is rewritten in place while its index is kept, it returns stale slices with no error.
 

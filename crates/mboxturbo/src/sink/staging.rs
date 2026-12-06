@@ -1,5 +1,3 @@
-//! Export destinations staged next to their target and committed atomically.
-
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -10,11 +8,8 @@ use tempfile::{NamedTempFile, TempDir};
 
 use crate::error::MboxTurboError;
 
-/// Name of the previous output inside its set-aside holder directory.
 const SET_ASIDE: &str = "previous";
 
-/// The manifest's file name: the EML sink writes it, and the staging check relies on it to
-/// recognise a directory left by an earlier export.
 pub(crate) const MANIFEST: &str = "manifest.jsonl";
 
 /// Where an export goes.
@@ -57,9 +52,9 @@ impl fmt::Display for DestinationKind {
 /// The destination a sink writes to, by the kind it accepted.
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a sink matches every output kind and must not need a wildcard arm"
+    reason = "a sink matches every destination kind and must not need a wildcard arm"
 )]
-pub enum Output<'staged> {
+pub enum DestinationSink<'staged> {
     /// The staging directory of a directory destination; the sink creates its files inside it.
     Directory(&'staged Path),
     /// The writer of a file or stream destination; the sink writes its bytes to it.
@@ -96,29 +91,19 @@ pub struct ExportSummary {
 /// Dropping a `Staged` without committing removes the staged file or directory, leaving the
 /// target untouched.
 pub struct Staged {
-    /// The staging area or stream, with the target it commits to.
     kind: Kind,
-    /// Whether an existing target is replaced on commit.
     overwrite: Overwrite,
 }
 
-/// The staging area behind a [`Staged`].
 enum Kind {
-    /// A staged directory, removed on drop, and the directory it commits to.
     Directory {
-        /// The staging directory.
         staging: TempDir,
-        /// The final path.
         target: PathBuf,
     },
-    /// A staged file, removed on drop, and the file it commits to.
     File {
-        /// The staging file.
         staging: NamedTempFile,
-        /// The final path.
         target: PathBuf,
     },
-    /// The caller's writer.
     Stream(Box<dyn Write + Send>),
 }
 
@@ -136,7 +121,7 @@ impl fmt::Debug for Destination {
     }
 }
 
-impl fmt::Debug for Output<'_> {
+impl fmt::Debug for DestinationSink<'_> {
     #[expect(
         clippy::renamed_function_params,
         reason = "the trait calls it `f`, a one-letter name the min_ident_chars lint bans"
@@ -174,7 +159,6 @@ impl Destination {
         }
     }
 
-    /// The path this destination will be committed to; `None` for a stream.
     pub(crate) fn path(&self) -> Option<PathBuf> {
         match self {
             Self::Directory(path) | Self::File(path) => Some(path.clone()),
@@ -246,7 +230,6 @@ impl Staged {
         }
     }
 
-    /// The kind of destination staged, implied by the staged area.
     const fn destination(&self) -> DestinationKind {
         match self.kind {
             Kind::Directory { .. } => DestinationKind::Directory,
@@ -257,13 +240,13 @@ impl Staged {
 
     /// The destination to write to, matching the kind this sink accepted.
     ///
-    /// A directory destination yields [`Output::Directory`]; a file or stream destination
-    /// yields [`Output::Writer`].
-    pub fn output(&mut self) -> Output<'_> {
+    /// A directory destination yields [`DestinationSink::Directory`]; a file or stream destination
+    /// yields [`DestinationSink::Writer`].
+    pub fn sink(&mut self) -> DestinationSink<'_> {
         match &mut self.kind {
-            Kind::Directory { staging, .. } => Output::Directory(staging.path()),
-            Kind::File { staging, .. } => Output::Writer(staging),
-            Kind::Stream(writer) => Output::Writer(writer.as_mut()),
+            Kind::Directory { staging, .. } => DestinationSink::Directory(staging.path()),
+            Kind::File { staging, .. } => DestinationSink::Writer(staging),
+            Kind::Stream(writer) => DestinationSink::Writer(writer.as_mut()),
         }
     }
 
@@ -276,7 +259,7 @@ impl Staged {
         }
     }
 
-    /// The refusal a sink returns when handed an output kind it does not accept: an
+    /// The refusal a sink returns when handed a destination kind it does not accept: an
     /// [`MboxTurboError::UnsupportedDestination`] naming the staged kind and its target.
     #[must_use]
     pub fn unsupported(&self) -> MboxTurboError {
@@ -287,10 +270,6 @@ impl Staged {
     }
 }
 
-/// Renames the staged directory onto `target`. When replacing, the existing output is set
-/// aside first and restored if the staged directory cannot be put in place. If the restore
-/// fails as well, the holder directory is kept and the error's path is where the previous
-/// output now sits.
 fn commit_directory(
     directory: TempDir,
     target: PathBuf,
@@ -301,7 +280,6 @@ fn commit_directory(
     })
 }
 
-/// [`commit_directory`] with the rename injectable, so a failing restore can be tested.
 fn commit_directory_with(
     directory: TempDir,
     target: PathBuf,
@@ -327,9 +305,6 @@ fn commit_directory_with(
     })
 }
 
-/// Moves the set-aside previous output back to `target` after the new output could not be put
-/// there, and returns the error to report: `source` when the restore worked, otherwise an
-/// error naming where the previous output is kept.
 fn restore_previous(
     holder: TempDir,
     target: &Path,
@@ -345,8 +320,6 @@ fn restore_previous(
     restore_failure(&previous, target, &restore, &source)
 }
 
-/// The error for a restore that failed after the commit rename failed; its path is where the
-/// previous output now sits.
 fn restore_failure(
     previous: &Path,
     target: &Path,
@@ -366,9 +339,6 @@ fn restore_failure(
     )
 }
 
-/// Creates a staging directory in `parent` with the mode `fs::create_dir` would give it (the
-/// umask still applies). The mode is pinned rather than left to tempfile's default, so the
-/// committed directory, which is the staging directory renamed into place, does not depend on it.
 fn staging_directory(parent: &Path) -> io::Result<TempDir> {
     #[cfg(unix)]
     {
@@ -383,9 +353,6 @@ fn staging_directory(parent: &Path) -> io::Result<TempDir> {
     }
 }
 
-/// Moves an existing file or directory at `target` into a fresh holder directory in the same
-/// parent, so the move is a rename; `None` when nothing is at `target`. The holder is removed
-/// when dropped.
 fn set_aside_existing(target: &Path) -> Result<Option<TempDir>, MboxTurboError> {
     match fs::symlink_metadata(target) {
         Ok(_) => {},
@@ -399,8 +366,6 @@ fn set_aside_existing(target: &Path) -> Result<Option<TempDir>, MboxTurboError> 
     Ok(Some(holder))
 }
 
-/// Persists the staged file at `target`, never replacing one that appeared after staging
-/// unless replacing was asked for.
 fn commit_file(
     mut file: NamedTempFile,
     target: PathBuf,
@@ -425,8 +390,6 @@ fn commit_file(
     }
 }
 
-/// The directory a target's staging area lives in: its parent, or the working directory for
-/// a bare file name.
 fn parent_of(target: &Path) -> &Path {
     target
         .parent()
@@ -434,12 +397,6 @@ fn parent_of(target: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-/// Fails when `target` exists and may not be replaced by output of `kind`.
-///
-/// Without [`Overwrite::Replace`] any existing target is refused with
-/// [`MboxTurboError::TargetExists`]. With it, a target of the other kind and a directory that is
-/// neither empty nor holds a [`MANIFEST`] from an earlier export are refused with
-/// [`MboxTurboError::TargetNotReplaceable`].
 fn refuse_existing(
     target: &Path,
     overwrite: Overwrite,
@@ -459,8 +416,6 @@ fn refuse_existing(
     Ok(())
 }
 
-/// The replace-path half of [`refuse_existing`]: nothing at `target` is fine, a target of the
-/// wanted kind is fine unless it is an unrelated directory.
 fn refuse_unreplaceable(target: &Path, kind: DestinationKind) -> Result<(), MboxTurboError> {
     let metadata = match fs::symlink_metadata(target) {
         Ok(metadata) => metadata,
@@ -482,7 +437,6 @@ fn refuse_unreplaceable(target: &Path, kind: DestinationKind) -> Result<(), Mbox
     })
 }
 
-/// Whether `directory` is empty or holds a [`MANIFEST`].
 fn is_replaceable_directory(directory: &Path) -> Result<bool, MboxTurboError> {
     let has_manifest = directory
         .join(MANIFEST)

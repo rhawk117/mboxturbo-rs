@@ -1,21 +1,24 @@
 //! The CSV sink writes a header and one RFC 4180 row per selected message, defuses spreadsheet
 //! formulas by default, and leaves nothing behind when an export stops early.
 
+mod exporters;
+
 #[cfg(test)]
 mod export_csv {
+    use std::fs;
     use std::iter::Peekable;
     use std::path::PathBuf;
     use std::str::Chars;
     use std::sync::Arc;
-    use std::{fs, io};
 
-    use arrow_array::RecordBatch;
-    use arrow_schema::{DataType, Field, Schema, SchemaRef};
+    use arrow_schema::{DataType, Field, Schema};
     use mboxturbo::{
-        CancelToken, Column, CsvExporter, Destination, Export, Exporter, FormulaEscaping, Mailbox,
-        MboxTurboError, Overwrite, Pipeline, Staged,
+        CancelToken, Column, CsvExporter, Destination, Export, Exporter as _, FormulaEscaping,
+        Mailbox, MboxTurboError, Overwrite, Pipeline,
     };
     use tempfile::TempDir;
+
+    use crate::exporters::FailAfter;
 
     const BATCH_SIZE: usize = 2;
     const MAILBOX: &[u8] = concat!(
@@ -40,41 +43,6 @@ mod export_csv {
         "To: z@example.com\n\nno subject, no final newline",
     )
     .as_bytes();
-
-    /// Delegates to another sink until `batches` have been written, then fails.
-    struct FailAfter {
-        batches: usize,
-        inner: CsvExporter,
-    }
-
-    impl Exporter for FailAfter {
-        fn accepts(&self, kind: mboxturbo::DestinationKind) -> bool {
-            self.inner.accepts(kind)
-        }
-
-        fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-            self.inner.begin(schema, staged)
-        }
-
-        fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-            self.inner.finish(staged)
-        }
-
-        fn write(
-            &mut self,
-            batch: &RecordBatch,
-            staged: &mut Staged,
-        ) -> Result<u64, MboxTurboError> {
-            if self.batches == 0 {
-                return Err(MboxTurboError::Io {
-                    path: PathBuf::from("sink"),
-                    source: io::Error::other("injected sink failure"),
-                });
-            }
-            self.batches = self.batches.saturating_sub(1);
-            self.inner.write(batch, staged)
-        }
-    }
 
     struct Fixture {
         _input: TempDir,
@@ -135,7 +103,7 @@ mod export_csv {
         drop(
             fixture
                 .export(columns(), Destination::File(fixture.target()))
-                .run(Box::new(CsvExporter::new(escaping)))
+                .commit(Box::new(CsvExporter::new(escaping)))
                 .expect("the export succeeds"),
         );
         fs::read_to_string(fixture.target()).expect("the target is readable")
@@ -284,7 +252,7 @@ mod export_csv {
         drop(
             fixture
                 .export(columns(), Destination::File(file_target.clone()))
-                .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+                .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.csv");
@@ -292,7 +260,7 @@ mod export_csv {
         drop(
             fixture
                 .export(columns(), Destination::Stream(Box::new(stream)))
-                .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+                .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
                 .expect("the stream export succeeds"),
         );
 
@@ -308,7 +276,7 @@ mod export_csv {
         let fixture = Fixture::new();
         let error = fixture
             .export(columns(), Destination::Directory(fixture.target()))
-            .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -327,7 +295,7 @@ mod export_csv {
             .export(columns(), Destination::File(fixture.target()))
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
             .expect_err("the export is cancelled");
 
         assert!(
@@ -345,9 +313,9 @@ mod export_csv {
         let fixture = Fixture::new();
         let error = fixture
             .export(columns(), Destination::File(fixture.target()))
-            .run(Box::new(FailAfter {
+            .commit(Box::new(FailAfter {
                 batches: 1,
-                inner: CsvExporter::new(FormulaEscaping::Prefix),
+                inner: Box::new(CsvExporter::new(FormulaEscaping::Prefix)),
             }))
             .expect_err("the sink fails on its second batch");
 
@@ -369,7 +337,7 @@ mod export_csv {
                 vec![Column::Subject, Column::Raw],
                 Destination::File(fixture.target()),
             )
-            .run(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
+            .commit(Box::new(CsvExporter::new(FormulaEscaping::Prefix)))
             .expect_err("raw cannot be a CSV cell");
 
         let MboxTurboError::UnsupportedColumn { column, sink, .. } = error else {

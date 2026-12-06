@@ -1,61 +1,42 @@
-//! What `export` shows on standard error: the live progress bar, the summary line and the note
-//! that the index was rebuilt.
-//!
-//! Whether the run is "styled" is decided once, from the terminal and the colour variables, by
-//! [`Environment::styled`]; the same decision picks clap's colours and whether the bar is drawn.
-
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io::{self, IsTerminal as _};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use mboxturbo::{ExportSummary, IndexOrigin};
 
 use crate::report::events::{Counts, Throttle};
+use crate::report::stdio::{self, WriteError};
 
-/// The least time between two redraws of the bar.
 const REDRAW_INTERVAL: Duration = Duration::from_millis(250);
-/// Returns the cursor to the line start and erases the line.
 const CLEAR_LINE: &str = "\r\x1b[2K";
 
-/// How much `export` says on standard error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Feedback {
-    /// The summary line and the rebuild note, and a live bar.
     Live,
-    /// Nothing but error lines (`--quiet`).
     Silent,
-    /// The summary line and the rebuild note, with no bar and no escape codes.
     Summary,
 }
 
 impl Feedback {
-    /// Whether the progress bar is drawn.
     pub(crate) const fn draws(self) -> bool {
         matches!(self, Self::Live)
     }
 
-    /// Whether the summary line and the rebuild note are printed.
     pub(crate) const fn speaks(self) -> bool {
         !matches!(self, Self::Silent)
     }
 }
-/// The facts that decide whether output is styled.
 #[derive(Debug, Default)]
 pub(crate) struct Environment {
-    /// `CLICOLOR`: `0` turns styling off.
     pub clicolor: Option<OsString>,
-    /// `CLICOLOR_FORCE`: any non-empty value other than `0` turns styling on.
     pub clicolor_force: Option<OsString>,
-    /// `NO_COLOR`: any non-empty value turns styling off.
     pub no_color: Option<OsString>,
-    /// Whether standard error is a terminal.
     pub terminal: bool,
 }
 
 impl Environment {
-    /// The environment of this process.
     pub(crate) fn from_process() -> Self {
         Self {
             clicolor: env::var_os("CLICOLOR"),
@@ -65,8 +46,6 @@ impl Environment {
         }
     }
 
-    /// Whether output is styled: `NO_COLOR` wins, then a `CLICOLOR_FORCE` other than empty or `0`,
-    /// then `CLICOLOR=0`, then whether standard error is a terminal.
     pub(crate) fn styled(&self) -> bool {
         if self
             .no_color
@@ -89,29 +68,19 @@ impl Environment {
     }
 }
 
-/// A one-line progress bar redrawn in place.
 #[derive(Debug)]
 pub(crate) struct Bar<W: io::Write> {
-    /// Where the line is drawn.
     out: W,
-    /// When the export began; rate and ETA are measured from it.
     started: Instant,
-    /// Keeps redraws from outrunning the eye.
     throttle: Throttle,
 }
 
 impl<W: io::Write> Bar<W> {
-    /// Erases the bar line.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error of writing to the output.
     pub(crate) fn clear(&mut self) -> io::Result<()> {
         write!(self.out, "{CLEAR_LINE}")?;
         self.out.flush()
     }
 
-    /// A bar for an export that began at `started`.
     pub(crate) const fn new(out: W, started: Instant) -> Self {
         Self {
             out,
@@ -120,11 +89,6 @@ impl<W: io::Write> Bar<W> {
         }
     }
 
-    /// Redraws the bar for `counts` at `now`, unless it was redrawn within the last interval.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error of writing to the output.
     pub(crate) fn update(&mut self, counts: Counts, now: Instant) -> io::Result<()> {
         if !self.throttle.admit(now) {
             return Ok(());
@@ -135,8 +99,6 @@ impl<W: io::Write> Bar<W> {
     }
 }
 
-/// The bar text for `counts` after `elapsed`: messages done of total, messages per second and the
-/// time left at that rate; rate and ETA read `-` until a message and a millisecond have passed.
 pub(crate) fn render(counts: Counts, elapsed: Duration) -> String {
     let millis = elapsed.as_millis();
     let done = u128::from(counts.messages);
@@ -154,7 +116,6 @@ pub(crate) fn render(counts: Counts, elapsed: Duration) -> String {
     )
 }
 
-/// `seconds` as `42s`, `3m05s` or `1h02m`.
 fn clock(seconds: u128) -> String {
     let minutes = seconds.div_euclid(60);
     if minutes == 0 {
@@ -166,8 +127,6 @@ fn clock(seconds: u128) -> String {
     format!("{}h{:02}m", minutes.div_euclid(60), minutes.rem_euclid(60))
 }
 
-/// The summary line of a finished export written to `path`, with the number of undated messages
-/// the date bounds excluded when it is not zero.
 pub(crate) fn summary_line(
     summary: &ExportSummary,
     path: &Path,
@@ -185,37 +144,23 @@ pub(crate) fn summary_line(
     )
 }
 
-/// Prints the note that the index was rebuilt, when `feedback` speaks and `origin` says so.
-///
-/// # Errors
-///
-/// The I/O error of writing to standard error.
-pub(crate) fn note_origin(feedback: Feedback, origin: IndexOrigin) -> io::Result<()> {
+pub(crate) fn note_origin(feedback: Feedback, origin: IndexOrigin) -> Result<(), WriteError> {
     if feedback.speaks() && origin == IndexOrigin::Rebuilt {
-        writeln!(io::stderr(), "mboxturbo: index rebuilt")?;
+        stdio::write_err_unbuffered(b"mboxturbo: index rebuilt\n")?;
     }
     Ok(())
 }
 
-/// Prints the summary line of a finished export, when `feedback` speaks.
-///
-/// # Errors
-///
-/// The I/O error of writing to standard error.
 pub(crate) fn print_summary(
     feedback: Feedback,
     summary: &ExportSummary,
     path: &Path,
     excluded_undated: Option<usize>,
-) -> io::Result<()> {
+) -> Result<(), WriteError> {
     if !feedback.speaks() {
         return Ok(());
     }
-    writeln!(
-        io::stderr(),
-        "{}",
-        summary_line(summary, path, excluded_undated)
-    )
+    stdio::write_err(format!("{}\n", summary_line(summary, path, excluded_undated)).as_bytes())
 }
 
 #[cfg(test)]

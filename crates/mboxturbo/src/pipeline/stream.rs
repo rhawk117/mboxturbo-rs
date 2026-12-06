@@ -1,6 +1,3 @@
-//! Ordered hand-off of parallel work: jobs run on rayon threads and their results come back in
-//! submission order, each as soon as it and every job before it has finished.
-
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -9,34 +6,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, TryRecvError, sync_channel};
 use std::thread;
 
-/// Jobs in flight on the rayon pool, whose results are read back in the order they were submitted.
-///
-/// Dropping the stream cancels the jobs that have not started yet; a job already running finishes
-/// and its result is discarded. A job that panics does not abort the process: the panic is caught
-/// on the pool thread and [`Ordered::next`] re-raises it on the reading thread.
 #[derive(Debug)]
 pub(crate) struct Ordered<T> {
-    /// Set on drop so queued jobs skip their work.
     cancelled: Arc<AtomicBool>,
-    /// One receiver per submitted job with its submission number, oldest first.
     pending: VecDeque<PendingJob<T>>,
-    /// Number of jobs submitted so far.
     submitted: usize,
 }
 
-/// What a job sent back: its result, or the payload of the panic it raised.
 type JobOutcome<T> = Result<T, Box<dyn Any + Send>>;
 
-/// A submitted job's number and the receiver of its outcome.
 type PendingJob<T> = (usize, Receiver<JobOutcome<T>>);
 
 impl<T: Send + 'static> Ordered<T> {
-    /// Number of submitted jobs whose result has not been taken yet.
     pub(crate) fn in_flight(&self) -> usize {
         self.pending.len()
     }
 
-    /// A stream with nothing in flight.
     pub(crate) fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -45,14 +30,6 @@ impl<T: Send + 'static> Ordered<T> {
         }
     }
 
-    /// Blocks until the oldest submitted job has finished and returns its result, or `None` when
-    /// nothing is in flight.
-    ///
-    /// # Panics
-    ///
-    /// Re-raises the panic of the job whose result is taken, on the calling thread. Also panics,
-    /// naming the job, if that job ended without sending anything, which only a cancelled job
-    /// does and cancellation happens only when the stream is dropped.
     #[expect(
         clippy::panic,
         reason = "a job that vanished without a result must not read as a shorter stream"
@@ -66,8 +43,6 @@ impl<T: Send + 'static> Ordered<T> {
         }
     }
 
-    /// Queues `job` on the rayon pool; its result is returned by a later [`Ordered::next`] after
-    /// the results of every job submitted before it.
     pub(crate) fn submit<F>(&mut self, job: F)
     where
         F: FnOnce() -> T + Send + 'static,
@@ -98,8 +73,6 @@ impl<T> Drop for Ordered<T> {
     }
 }
 
-/// Waits for the result on `receiver`. On a rayon worker thread the wait runs other queued jobs
-/// instead of blocking, because the awaited job may sit in this very thread's queue.
 fn wait_for<T>(receiver: &Receiver<JobOutcome<T>>) -> Result<JobOutcome<T>, RecvError> {
     if rayon::current_thread_index().is_none() {
         return receiver.recv();
@@ -127,7 +100,6 @@ mod tests {
 
     use super::*;
 
-    /// A bound that only a broken implementation reaches: it turns a deadlock into a failure.
     const STUCK: Duration = Duration::from_secs(60);
 
     fn pool(threads: usize) -> rayon::ThreadPool {
@@ -240,7 +212,6 @@ mod tests {
         );
     }
 
-    /// A job that counts itself, announces its start and then waits, bounded, for `gate`.
     fn gated_job(
         ran: &Arc<AtomicUsize>,
         started: &Sender<()>,

@@ -1,5 +1,3 @@
-//! How a [`Mailbox`] is opened: where its index lives and how large its blocks are.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -7,7 +5,6 @@ use crate::error::MboxTurboError;
 use crate::index::BlockSize;
 use crate::mailbox::{Mailbox, Mapped};
 
-/// Suffix appended to the mbox path to name its sidecar index file.
 const SIDECAR_SUFFIX: &str = ".mbxidx";
 
 /// Where [`MailboxBuilder::open`] keeps the message index.
@@ -102,11 +99,8 @@ impl IndexOrigin {
 /// [`Mailbox::open`] uses.
 #[derive(Clone, Debug, Default)]
 pub struct MailboxBuilder {
-    /// Block size for an index built by this open.
     block_size: BlockSize,
-    /// Whether the opened mailbox checks stored spans against the mapped bytes.
     check: BoundaryCheck,
-    /// Where the index is kept.
     policy: IndexPolicy,
 }
 
@@ -167,8 +161,6 @@ impl MailboxBuilder {
         opened.map(|mailbox| mailbox.checking(self.check))
     }
 
-    /// Serves the index at `index_path`, rebuilding and saving it when it is missing or stale;
-    /// any other failure propagates.
     fn open_at(&self, mapped: Mapped, index_path: &Path) -> Result<Mailbox, MboxTurboError> {
         let source = IndexSource::File(index_path.to_path_buf());
         match mapped.load(index_path) {
@@ -182,9 +174,6 @@ impl MailboxBuilder {
         }
     }
 
-    /// Serves the sidecar of `mbox` when it loads and is trusted, else rebuilds it; a refused
-    /// sidecar is replaced, not followed. A rebuild that cannot be written is kept in memory,
-    /// because a cache the caller never named must not fail the open.
     fn open_sidecar(&self, mapped: Mapped, mbox: &Path) -> Result<Mailbox, MboxTurboError> {
         let sidecar_file = sidecar_path(mbox);
         let sidecar = sidecar_file.as_path();
@@ -204,7 +193,6 @@ impl MailboxBuilder {
     }
 }
 
-/// The sidecar index file for the mbox at `mbox`: its path with `.mbxidx` appended.
 pub(crate) fn sidecar_path(mbox: &Path) -> PathBuf {
     let mut name = OsString::from(mbox);
     name.push(SIDECAR_SUFFIX);

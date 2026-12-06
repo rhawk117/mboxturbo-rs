@@ -1,6 +1,3 @@
-//! The export driver: one place that owns selection, progress, cancellation, overwrite
-//! refusal and staging, so a format only has to write batches.
-
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +15,6 @@ use crate::width::widen;
 /// A flag that asks a running export to stop, shared between clones and threads.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
-    /// Set once cancellation is requested.
     flag: Arc<AtomicBool>,
 }
 
@@ -59,13 +55,13 @@ pub struct Progress {
 /// existing target, stages the output, streams batches, reports progress, honours
 /// cancellation and commits. Implementations only encode.
 ///
-/// The driver calls [`accepts`](Self::accepts) first, then [`begin`](Self::begin) once,
-/// [`write`](Self::write) once per batch in selection order, and [`finish`](Self::finish)
-/// once if every batch was written.
+/// The driver calls [`accepts_destination_kind`](Self::accepts_destination_kind) first, then
+/// [`begin`](Self::begin) once, [`write_batch`](Self::write_batch) once per batch in selection
+/// order, and [`finish`](Self::finish) once if every batch was written.
 pub trait Exporter: Send {
     /// Whether this format can be written to a destination of `kind`. Checked before anything
     /// is staged or extracted.
-    fn accepts(&self, kind: DestinationKind) -> bool;
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool;
 
     /// Prepares to receive batches of `schema`, for example by writing a header.
     ///
@@ -87,29 +83,25 @@ pub trait Exporter: Send {
     /// # Errors
     ///
     /// Any [`MboxTurboError`]; the driver discards the staged output and returns it.
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError>;
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError>;
 }
 
-/// A callback the export calls with running totals after each batch it writes.
 type ProgressHook = Box<dyn FnMut(Progress) + Send>;
 
-/// An export of a selection of a mailbox to a destination, run with [`Export::run`].
+/// An export of a selection of a mailbox to a destination, run with [`Export::commit`].
 ///
 /// The defaults are every message and [`Overwrite::Refuse`].
 pub struct Export {
-    /// Raised to stop the export.
     cancel: Option<CancelToken>,
-    /// Where the output goes.
     destination: Destination,
-    /// The mailbox to read.
     mailbox: Arc<Mailbox>,
-    /// Whether an existing target is replaced.
     overwrite: Overwrite,
-    /// The columns to extract.
     pipeline: Arc<Pipeline>,
-    /// Called after each written batch.
     progress: Option<ProgressHook>,
-    /// Which messages to export.
     selection: Selection,
 }
 
@@ -134,6 +126,52 @@ impl Export {
     pub fn cancel_token(mut self, token: CancelToken) -> Self {
         self.cancel = Some(token);
         self
+    }
+
+    /// Runs the export through `exporter`.
+    ///
+    /// The selection is validated and the destination kind checked before anything is staged.
+    /// On cancellation or any error the staged output is removed and nothing is left at the
+    /// target or beside it.
+    ///
+    /// # Errors
+    ///
+    /// [`MboxTurboError::PositionOutOfRange`] for a bad selection,
+    /// [`MboxTurboError::UnsupportedDestination`] when `exporter` does not accept the
+    /// destination kind, [`MboxTurboError::TargetExists`] when the target exists and the
+    /// policy is [`Overwrite::Refuse`], [`MboxTurboError::Cancelled`] when the token is
+    /// cancelled, and whatever staging, extraction or the exporter fails with.
+    pub fn commit(self, exporter: Box<dyn Exporter>) -> Result<ExportSummary, MboxTurboError> {
+        let started = Instant::now();
+        let reader = self.pipeline.select(&self.mailbox, self.selection)?;
+        let kind = self.destination.kind();
+        if !exporter.accepts_destination_kind(kind) {
+            return Err(MboxTurboError::UnsupportedDestination {
+                kind,
+                target: self.destination.path(),
+            });
+        }
+        let schema = self.pipeline.schema();
+        let mut run = Run {
+            bytes: 0,
+            cancel: self.cancel,
+            done: 0,
+            exporter,
+            progress: self.progress,
+            reader,
+            staged: self.destination.stage(self.overwrite)?,
+        };
+        run.exporter.begin(&schema, &mut run.staged)?;
+        run.drain()?;
+        let trailing = run.exporter.finish(&mut run.staged)?;
+        run.bytes = run.bytes.saturating_add(trailing);
+        let path = run.staged.commit()?;
+        Ok(ExportSummary {
+            bytes: run.bytes,
+            elapsed: started.elapsed(),
+            messages: run.done,
+            path,
+        })
     }
 
     /// An export of every message of `mailbox` through `pipeline` to `destination`.
@@ -167,52 +205,6 @@ impl Export {
         self
     }
 
-    /// Runs the export through `exporter`.
-    ///
-    /// The selection is validated and the destination kind checked before anything is staged.
-    /// On cancellation or any error the staged output is removed and nothing is left at the
-    /// target or beside it.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::PositionOutOfRange`] for a bad selection,
-    /// [`MboxTurboError::UnsupportedDestination`] when `exporter` does not accept the
-    /// destination kind, [`MboxTurboError::TargetExists`] when the target exists and the
-    /// policy is [`Overwrite::Refuse`], [`MboxTurboError::Cancelled`] when the token is
-    /// cancelled, and whatever staging, extraction or the exporter fails with.
-    pub fn run(self, exporter: Box<dyn Exporter>) -> Result<ExportSummary, MboxTurboError> {
-        let started = Instant::now();
-        let reader = self.pipeline.select(&self.mailbox, self.selection)?;
-        let kind = self.destination.kind();
-        if !exporter.accepts(kind) {
-            return Err(MboxTurboError::UnsupportedDestination {
-                kind,
-                target: self.destination.path(),
-            });
-        }
-        let schema = self.pipeline.schema();
-        let mut run = Run {
-            bytes: 0,
-            cancel: self.cancel,
-            done: 0,
-            exporter,
-            progress: self.progress,
-            reader,
-            staged: self.destination.stage(self.overwrite)?,
-        };
-        run.exporter.begin(&schema, &mut run.staged)?;
-        run.drain()?;
-        let trailing = run.exporter.finish(&mut run.staged)?;
-        run.bytes = run.bytes.saturating_add(trailing);
-        let path = run.staged.commit()?;
-        Ok(ExportSummary {
-            bytes: run.bytes,
-            elapsed: started.elapsed(),
-            messages: run.done,
-            path,
-        })
-    }
-
     /// Exports only the messages `selection` names, in its order.
     #[must_use]
     pub fn selection(mut self, selection: Selection) -> Self {
@@ -221,26 +213,17 @@ impl Export {
     }
 }
 
-/// The state of an export in flight; dropping it removes the staged output.
 struct Run {
-    /// Bytes written so far.
     bytes: u64,
-    /// Raised to stop the export.
     cancel: Option<CancelToken>,
-    /// Messages written so far.
     done: u64,
-    /// The format being written.
     exporter: Box<dyn Exporter>,
-    /// Called after each written batch.
     progress: Option<ProgressHook>,
-    /// The batches still to write.
     reader: BatchReader,
-    /// Where the batches go.
     staged: Staged,
 }
 
 impl Run {
-    /// Fails with [`MboxTurboError::Cancelled`] once the token is cancelled.
     fn check_cancelled(&self) -> Result<(), MboxTurboError> {
         let cancelled = self.cancel.as_ref().is_some_and(CancelToken::is_cancelled);
         if cancelled {
@@ -252,7 +235,6 @@ impl Run {
         Ok(())
     }
 
-    /// Writes every batch, checking for cancellation before each one.
     fn drain(&mut self) -> Result<(), MboxTurboError> {
         loop {
             self.check_cancelled()?;
@@ -263,9 +245,8 @@ impl Run {
         }
     }
 
-    /// Writes one batch, then counts it and reports progress.
     fn write(&mut self, batch: &RecordBatch) -> Result<(), MboxTurboError> {
-        let written = self.exporter.write(batch, &mut self.staged)?;
+        let written = self.exporter.write_batch(batch, &mut self.staged)?;
         self.bytes = self.bytes.saturating_add(written);
         self.done = self.done.saturating_add(widen(batch.num_rows()));
         if let Some(hook) = &mut self.progress {

@@ -1,4 +1,3 @@
-//! Python-written exporters: an [`Exporter`] that hands Arrow batches to a Python object.
 #![expect(
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
@@ -13,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use arrow_array::ffi::{FFI_ArrowSchema, to_ffi};
 use arrow_array::{Array as _, RecordBatch, StructArray};
 use arrow_schema::{ArrowError, Schema, SchemaRef};
-use mboxturbo::{DestinationKind, Exporter, MboxTurboError, Output, Staged};
+use mboxturbo::{DestinationKind, DestinationSink, Exporter, MboxTurboError, Staged};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
@@ -21,16 +20,12 @@ use pyo3::types::{PyCapsule, PyTuple};
 
 use crate::errors::MboxTurboError as PyMboxTurboError;
 
-/// The exception a Python exporter raised, kept until the export has been discarded so the call
-/// site can raise the original object instead of a core error.
 #[derive(Debug, Default)]
 pub(crate) struct Failure {
-    /// The first exception recorded.
     raised: Mutex<Option<PyErr>>,
 }
 
 impl Failure {
-    /// Keeps `error` unless an earlier exception is already recorded.
     fn record(&self, error: PyErr) {
         let mut slot = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {
@@ -38,7 +33,6 @@ impl Failure {
         }
     }
 
-    /// The recorded exception, if the exporter raised one.
     pub(crate) fn take(&self) -> Option<PyErr> {
         self.raised
             .lock()
@@ -50,7 +44,6 @@ impl Failure {
 /// The schema of an export, readable through the Arrow `PyCapsule` interface.
 #[pyclass(frozen, module = "mboxturbo", name = "ArrowSchema")]
 struct ArrowSchema {
-    /// The schema of every batch of the export.
     schema: SchemaRef,
 }
 
@@ -65,7 +58,6 @@ impl ArrowSchema {
 /// One batch of an export, readable through the Arrow `PyCapsule` interface.
 #[pyclass(frozen, module = "mboxturbo", name = "ArrowBatch")]
 struct ArrowBatch {
-    /// The rows of the batch.
     batch: RecordBatch,
 }
 
@@ -93,7 +85,6 @@ impl ArrowBatch {
 #[pyclass(frozen, module = "mboxturbo", name = "ExportWriter")]
 #[derive(Debug, Default)]
 struct ExportWriter {
-    /// Bytes written during the current Python call.
     pending: Mutex<Vec<u8>>,
 }
 
@@ -113,39 +104,23 @@ impl ExportWriter {
     }
 }
 
-/// An [`Exporter`] that calls ``begin(schema, out, extra)``, ``write_batch(batch, out)`` and
-/// ``finish(out)`` on a Python object. A raised exception is recorded in the shared
-/// [`Failure`] and a core error is returned, so the driver discards the staged output.
 pub(crate) struct PythonExporter {
-    /// Bytes written by ``begin``, counted with the first batch, or at ``finish`` when no batch
-    /// was written, because ``begin`` reports none.
     carried: u64,
-    /// Where the Python exception goes when a call raises.
     failure: Arc<Failure>,
-    /// Whether the exporter writes a file or a directory.
     kind: DestinationKind,
-    /// The user's exporter.
     object: Py<PyAny>,
-    /// The ``MailboxExporterOptions.extra`` mapping ``begin`` receives after ``out``.
     options: Py<PyAny>,
 }
 
-/// What a call to the Python exporter passes after `out`.
 #[derive(Debug, Clone, Copy)]
 enum Last {
-    /// The extra options, as ``begin`` takes them.
     Options,
-    /// Nothing: `out` is the last argument.
     Out,
 }
 
-/// The `out` argument for a call, with the writer behind it when the destination is a file.
 type Out<'py> = (Bound<'py, PyAny>, Option<Bound<'py, ExportWriter>>);
 
 impl PythonExporter {
-    /// Calls `method` with the arguments `first` (when given), the output and, for `Last::Options`,
-    /// the extra options, then moves what the call wrote into the staged file; returns how many
-    /// bytes that was.
     fn call(
         &self,
         staged: &mut Staged,
@@ -154,7 +129,7 @@ impl PythonExporter {
         last: Last,
     ) -> Result<u64, Box<MboxTurboError>> {
         let outcome = Python::attach(|py| {
-            let (out, writer) = output(py, staged)?;
+            let (out, writer) = sink(py, staged)?;
             let mut arguments = vec![out];
             if let Some(subject) = first {
                 arguments.insert(0, subject?.into_bound(py));
@@ -182,8 +157,6 @@ impl PythonExporter {
         }
     }
 
-    /// The destination kind ``object`` declares with its ``kind`` attribute, ``file`` when it has
-    /// none; `ValueError` for any other value.
     pub(crate) fn declared_kind(object: &Bound<'_, PyAny>) -> PyResult<DestinationKind> {
         let Some(declared) = object.getattr_opt("kind")? else {
             return Ok(DestinationKind::File);
@@ -197,8 +170,6 @@ impl PythonExporter {
         }
     }
 
-    /// An exporter of `kind` over `object` that records its exceptions in `failure` and hands
-    /// `options` to ``begin``.
     pub(crate) const fn new(
         object: Py<PyAny>,
         kind: DestinationKind,
@@ -216,7 +187,7 @@ impl PythonExporter {
 }
 
 impl Exporter for PythonExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind == self.kind
     }
 
@@ -240,7 +211,11 @@ impl Exporter for PythonExporter {
         Ok(written.saturating_add(take(&mut self.carried)))
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let subject = Python::attach(|py| {
             let wrapped = ArrowBatch {
                 batch: batch.clone(),
@@ -254,28 +229,25 @@ impl Exporter for PythonExporter {
     }
 }
 
-/// The base mboxturbo exception for an Arrow failure.
 fn arrow_error(error: &ArrowError) -> PyErr {
     PyMboxTurboError::new_err(error.to_string())
 }
 
-/// Appends `bytes` to the staged file and returns their count; a directory takes none.
 #[expect(
     clippy::disallowed_methods,
     reason = "usize is at most 64 bits on every supported target, so the conversion never fails"
 )]
 fn append(staged: &mut Staged, bytes: &[u8]) -> Result<u64, Box<MboxTurboError>> {
     let target = staged.target().map(Path::to_path_buf);
-    match staged.output() {
-        Output::Writer(writer) => writer
+    match staged.sink() {
+        DestinationSink::Writer(writer) => writer
             .write_all(bytes)
             .map_err(|source| Box::new(MboxTurboError::write_failure(target.as_deref(), source)))?,
-        Output::Directory(_) => return Ok(0),
+        DestinationSink::Directory(_) => return Ok(0),
     }
     Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
 }
 
-/// The bytes `writer` received since the last call, leaving it empty.
 fn drain(writer: &ExportWriter) -> Vec<u8> {
     take(
         &mut *writer
@@ -285,22 +257,20 @@ fn drain(writer: &ExportWriter) -> Vec<u8> {
     )
 }
 
-/// The `out` argument for the staged destination, with the writer behind it for a file.
-fn output<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<Out<'py>> {
-    match staged.output() {
-        Output::Directory(path) => {
+fn schema_capsule<'py>(py: Python<'py>, schema: &Schema) -> PyResult<Bound<'py, PyCapsule>> {
+    let exported = FFI_ArrowSchema::try_from(schema).map_err(|error| arrow_error(&error))?;
+    PyCapsule::new_with_value(py, exported, c"arrow_schema")
+}
+
+fn sink<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<Out<'py>> {
+    match staged.sink() {
+        DestinationSink::Directory(path) => {
             let made = py.import("pathlib")?.getattr("Path")?.call1((path,))?;
             Ok((made, None))
         },
-        Output::Writer(_) => {
+        DestinationSink::Writer(_) => {
             let writer = Bound::new(py, ExportWriter::default())?;
             Ok((writer.clone().into_any(), Some(writer)))
         },
     }
-}
-
-/// An Arrow C schema capsule for `schema`.
-fn schema_capsule<'py>(py: Python<'py>, schema: &Schema) -> PyResult<Bound<'py, PyCapsule>> {
-    let exported = FFI_ArrowSchema::try_from(schema).map_err(|error| arrow_error(&error))?;
-    PyCapsule::new_with_value(py, exported, c"arrow_schema")
 }

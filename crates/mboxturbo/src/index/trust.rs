@@ -1,5 +1,3 @@
-//! Loading a sidecar: the trust check on the opened file, then mapping and header parsing.
-
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -12,21 +10,16 @@ use super::{Backing, Fingerprint, Index};
 use crate::error::MboxTurboError;
 use crate::mapping::map_read_only;
 
-/// Why a sidecar is not mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Refusal {
-    /// The sidecar belongs to a different user than the mbox.
     #[cfg(unix)]
     ForeignOwner,
-    /// The sidecar is a symlink, FIFO, directory, socket or anything else but a regular file.
     NotRegularFile,
-    /// The path named another file when it was opened than when it was inspected.
     #[cfg(unix)]
     Replaced,
 }
 
 impl Refusal {
-    /// The reason, as carried by the error the refusal becomes.
     const fn reason(self) -> &'static str {
         match self {
             #[cfg(unix)]
@@ -38,21 +31,16 @@ impl Refusal {
     }
 }
 
-/// Device, inode and owner of a file, the values the sidecar trust rules compare.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Identity {
-    /// Device holding the file.
     device: u64,
-    /// Inode number on that device.
     inode: u64,
-    /// Owning user id.
     owner: u32,
 }
 
 #[cfg(unix)]
 impl Identity {
-    /// The identity `metadata` reports.
     fn of(metadata: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt as _;
 
@@ -65,7 +53,6 @@ impl Identity {
 }
 
 impl Index {
-    /// Maps the opened index `file`, which was opened from `path`, and checks its header.
     fn from_file(
         file: &File,
         path: &Path,
@@ -97,15 +84,6 @@ impl Index {
         Self::from_file(&file, path, mailbox, expected)
     }
 
-    /// Like [`Index::load`] for the sidecar of the mbox at `mbox`, but maps `sidecar` only when
-    /// it is a regular file, not a symlink, FIFO, directory or socket, that was not swapped for
-    /// another file while it was opened and, on Unix, is owned by the user who owns the mbox.
-    /// The checks and the mapping use the same open file.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::Io`] with [`io::ErrorKind::PermissionDenied`] when the sidecar is
-    /// refused, and the errors of [`Index::load`] otherwise.
     pub(crate) fn load_trusted(
         sidecar: &Path,
         mbox: &Path,
@@ -117,7 +95,6 @@ impl Index {
     }
 }
 
-/// Refuses an opened sidecar that is not the file `inspected` or not owned by the mbox's owner.
 #[cfg(unix)]
 fn check_opened(
     file: &File,
@@ -137,7 +114,6 @@ fn check_opened(
         .map_err(|refusal| refused(sidecar, refusal))
 }
 
-/// Without ownership and inode data the `lstat` check alone applies.
 #[cfg(not(unix))]
 #[expect(
     clippy::unnecessary_wraps,
@@ -152,8 +128,6 @@ fn check_opened(
     Ok(())
 }
 
-/// Whether the sidecar `opened` is the file `inspected` earlier and is owned by `mbox_owner`.
-/// std has no `getuid`, so the mbox's owner stands for the current user.
 #[cfg(unix)]
 const fn judge(inspected: Identity, opened: Identity, mbox_owner: u32) -> Result<(), Refusal> {
     if inspected.device != opened.device || inspected.inode != opened.inode {
@@ -165,15 +139,11 @@ const fn judge(inspected: Identity, opened: Identity, mbox_owner: u32) -> Result
     Ok(())
 }
 
-/// The error a refusal of `sidecar` becomes.
 fn refused(sidecar: &Path, refusal: Refusal) -> MboxTurboError {
     let source = io::Error::new(io::ErrorKind::PermissionDenied, refusal.reason());
     MboxTurboError::io(sidecar, source)
 }
 
-/// Opens `sidecar` for reading once it is known to be a regular file owned by the mbox's owner.
-/// The path is inspected with `lstat` before it is opened, because opening a FIFO blocks, and
-/// the opened file is inspected again to catch a swap between the two calls.
 fn open_trusted(sidecar: &Path, mbox: &Path) -> Result<File, MboxTurboError> {
     let inspected =
         fs::symlink_metadata(sidecar).map_err(|source| MboxTurboError::io(sidecar, source))?;

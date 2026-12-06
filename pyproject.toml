@@ -50,6 +50,7 @@ mboxturbo-cli = { path = "crates/mboxturbo-cli" }
 
 [tool.uv]
 default-groups = ["dev", "polars"]
+exclude-newer = "14 days"
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "Cargo.toml" },

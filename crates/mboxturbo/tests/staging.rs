@@ -10,22 +10,22 @@ mod staging {
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
-    use mboxturbo::{Destination, MboxTurboError, Output, Overwrite, Staged};
+    use mboxturbo::{Destination, DestinationSink, MboxTurboError, Overwrite, Staged};
     use tempfile::TempDir;
 
     /// The staged file or stream writer.
     fn staged_writer(staged: &mut Staged) -> &mut (dyn Write + Send) {
-        match staged.output() {
-            Output::Writer(writer) => writer,
-            Output::Directory(_) => panic!("a file or stream is staged"),
+        match staged.sink() {
+            DestinationSink::Writer(writer) => writer,
+            DestinationSink::Directory(_) => panic!("a file or stream is staged"),
         }
     }
 
     /// The staging directory.
     fn staged_directory(staged: &mut Staged) -> &Path {
-        match staged.output() {
-            Output::Directory(path) => path,
-            Output::Writer(_) => panic!("a directory is staged"),
+        match staged.sink() {
+            DestinationSink::Directory(path) => path,
+            DestinationSink::Writer(_) => panic!("a directory is staged"),
         }
     }
 

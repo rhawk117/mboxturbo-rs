@@ -1,12 +1,8 @@
-//! The date window a narrowing keeps, and the one place a date is compared with it.
-
 /// A window over index dates, in unix seconds: `since` is inclusive and `until` is exclusive.
 /// A `None` side is open, so the default window admits every dated message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DateBounds {
-    /// The inclusive lower bound, or `None` for no lower bound.
     since: Option<i64>,
-    /// The exclusive upper bound, or `None` for no upper bound.
     until: Option<i64>,
 }
 

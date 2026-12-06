@@ -1,6 +1,3 @@
-//! What the export sinks share: encoding a cell, checking a schema, finding a column and writing
-//! to the staged stream.
-
 use std::path::Path;
 
 use arrow_array::Array;
@@ -16,24 +13,15 @@ use serde_json::{Map, Value};
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
-use crate::sink::staging::{Output, Staged};
+use crate::sink::staging::{DestinationSink, Staged};
 use crate::width::widen;
 
-/// Whether a sink writes binary columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Binary {
-    /// Binary columns are encoded, as base64 text.
     Allowed,
-    /// A binary column is refused.
     Refused,
 }
 
-/// The JSON value of `array` at `row`: `null` for a missing value, an array for a list, an
-/// object keyed by field name for a struct.
-///
-/// # Errors
-///
-/// An [`ArrowError::SchemaError`] for an array type the columns never produce.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "Arrow has dozens of types and only the ones the columns produce are encoded"
@@ -49,7 +37,6 @@ pub(crate) fn cell_value(array: &dyn Array, row: usize) -> Result<Value, ArrowEr
     }
 }
 
-/// The JSON value of the non-nested `array` at `row`, which is not null.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "Arrow has dozens of types and only the ones the columns produce are encoded"
@@ -76,7 +63,6 @@ fn scalar_value(array: &dyn Array, row: usize) -> Result<Value, ArrowError> {
     }
 }
 
-/// The JSON object of the struct at `row`, keyed by field name.
 fn struct_value(array: &dyn Array, row: usize) -> Result<Value, ArrowError> {
     let fields = array.as_struct();
     let mut object = Map::new();
@@ -87,7 +73,6 @@ fn struct_value(array: &dyn Array, row: usize) -> Result<Value, ArrowError> {
     Ok(Value::Object(object))
 }
 
-/// The JSON array of the list at `row`.
 fn list_value(array: &dyn Array, row: usize) -> Result<Value, ArrowError> {
     let items = array.as_list::<i32>().value(row);
     let values = (0..items.len())
@@ -96,8 +81,6 @@ fn list_value(array: &dyn Array, row: usize) -> Result<Value, ArrowError> {
     Ok(Value::Array(values))
 }
 
-/// Whether `data_type` is one of the types the columns produce, or a list or struct of them;
-/// binary only when `binary` allows it.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "Arrow has dozens of types and only the ones the columns produce are encoded"
@@ -122,11 +105,6 @@ pub(crate) fn is_encodable(data_type: &DataType, binary: Binary) -> bool {
     }
 }
 
-/// Refuses a schema holding a column `sink` cannot encode, naming the first such column.
-///
-/// # Errors
-///
-/// [`MboxTurboError::UnsupportedColumn`] for that column.
 pub(crate) fn check_encodable(
     schema: &SchemaRef,
     sink: &'static str,
@@ -145,19 +123,12 @@ pub(crate) fn check_encodable(
         })
 }
 
-/// The index of `column` in `schema`, or `None` when the export did not extract it.
 pub(crate) fn optional_index(schema: &SchemaRef, column: &Column) -> Option<usize> {
     schema
         .column_with_name(&column.name())
         .map(|(index, _field)| index)
 }
 
-/// The index of `column` in `schema`.
-///
-/// # Errors
-///
-/// [`MboxTurboError::UnsupportedColumn`] naming the column and `sink` when the export did not
-/// extract it.
 pub(crate) fn column_index(
     schema: &SchemaRef,
     column: &Column,
@@ -170,7 +141,6 @@ pub(crate) fn column_index(
     })
 }
 
-/// An encoder failure of `sink` writing to the destination `staged` stands for.
 pub(crate) fn encode_failure(
     sink: &'static str,
     staged: &Staged,
@@ -183,15 +153,9 @@ pub(crate) fn encode_failure(
     }
 }
 
-/// Writes `bytes` to the staged file or stream and returns how many.
-///
-/// # Errors
-///
-/// [`MboxTurboError::UnsupportedDestination`] for a directory, which the sinks that call this
-/// refuse in `accepts`, and [`MboxTurboError::Io`] when the write fails.
 pub(crate) fn write_stream(staged: &mut Staged, bytes: &[u8]) -> Result<u64, MboxTurboError> {
-    let Output::Writer(destination) = staged.output() else {
-        // `accepts` refuses directory destinations
+    let DestinationSink::Writer(destination) = staged.sink() else {
+        // `accepts_destination_kind` refuses directory destinations
         return Err(staged.unsupported());
     };
     let written = destination.write_all(bytes);
@@ -209,7 +173,6 @@ pub(crate) mod fixtures {
     };
     use arrow_schema::{DataType, Field, Fields};
 
-    /// One struct of the `sets` column.
     struct Set {
         count: Option<u32>,
         flag: bool,
@@ -217,7 +180,6 @@ pub(crate) mod fixtures {
         tags: &'static [&'static str],
     }
 
-    /// Appends `set` to `item`.
     fn append_set(item: &mut StructBuilder, set: &Set) {
         let Set {
             count,
@@ -244,7 +206,6 @@ pub(crate) mod fixtures {
         item.append(true);
     }
 
-    /// An empty builder of the `sets` structs.
     fn set_builder() -> StructBuilder {
         let tags_type = DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)));
         let fields = Fields::from(vec![
@@ -262,8 +223,6 @@ pub(crate) mod fixtures {
         StructBuilder::new(fields, builders)
     }
 
-    /// A `List<Struct>` array of one row holding two structs, the second with a null `count`
-    /// and an empty nested `tags` list.
     pub(crate) fn sets_column() -> ArrayRef {
         let mut sets = ListBuilder::new(set_builder());
         append_set(

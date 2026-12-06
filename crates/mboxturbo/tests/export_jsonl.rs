@@ -1,25 +1,29 @@
 //! The JSONL sink writes one JSON object per selected message, decoding to the same values a
 //! select of the same columns yields, and leaves nothing behind when an export stops early.
 
+mod exporters;
+
 #[cfg(test)]
 mod export_jsonl {
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::{fs, io};
 
     use arrow_array::cast::AsArray as _;
     use arrow_array::types::{Int32Type, TimestampMicrosecondType, UInt64Type};
     use arrow_array::{Array as _, ArrayRef, RecordBatch};
-    use arrow_schema::{DataType, Field, Schema, SchemaRef};
+    use arrow_schema::{DataType, Field, Schema};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use mail_parser::DateTime;
     use mboxturbo::{
-        CancelToken, Column, Destination, Export, Exporter, JsonlExporter, Mailbox, MboxTurboError,
-        Overwrite, Pipeline, Selection, Staged,
+        CancelToken, Column, Destination, Export, Exporter as _, JsonlExporter, Mailbox,
+        MboxTurboError, Overwrite, Pipeline, Selection,
     };
     use serde_json::{Map, Value};
     use tempfile::TempDir;
+
+    use crate::exporters::FailAfter;
 
     const BATCH_SIZE: usize = 2;
     const MAILBOX: &[u8] = concat!(
@@ -42,41 +46,6 @@ mod export_jsonl {
         "Subject: three\nTo: z@example.com\n\nno final newline",
     )
     .as_bytes();
-
-    /// Delegates to another sink until `batches` have been written, then fails.
-    struct FailAfter {
-        batches: usize,
-        inner: JsonlExporter,
-    }
-
-    impl Exporter for FailAfter {
-        fn accepts(&self, kind: mboxturbo::DestinationKind) -> bool {
-            self.inner.accepts(kind)
-        }
-
-        fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-            self.inner.begin(schema, staged)
-        }
-
-        fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
-            self.inner.finish(staged)
-        }
-
-        fn write(
-            &mut self,
-            batch: &RecordBatch,
-            staged: &mut Staged,
-        ) -> Result<u64, MboxTurboError> {
-            if self.batches == 0 {
-                return Err(MboxTurboError::Io {
-                    path: PathBuf::from("sink"),
-                    source: io::Error::other("injected sink failure"),
-                });
-            }
-            self.batches = self.batches.saturating_sub(1);
-            self.inner.write(batch, staged)
-        }
-    }
 
     struct Fixture {
         _input: TempDir,
@@ -216,7 +185,7 @@ mod export_jsonl {
             fixture
                 .export(all_columns(), Destination::File(fixture.target()))
                 .selection(Selection::Positions(positions.clone()))
-                .run(Box::new(JsonlExporter::new()))
+                .commit(Box::new(JsonlExporter::new()))
                 .expect("the export succeeds"),
         );
 
@@ -238,7 +207,7 @@ mod export_jsonl {
             fixture
                 .export(all_columns(), Destination::File(fixture.target()))
                 .selection(Selection::Positions(vec![position]))
-                .run(Box::new(JsonlExporter::new()))
+                .commit(Box::new(JsonlExporter::new()))
                 .expect("the export succeeds"),
         );
         fs::read_to_string(fixture.target()).expect("the target is readable")
@@ -293,7 +262,7 @@ mod export_jsonl {
         drop(
             fixture
                 .export(all_columns(), Destination::File(file_target.clone()))
-                .run(Box::new(JsonlExporter::new()))
+                .commit(Box::new(JsonlExporter::new()))
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.jsonl");
@@ -301,7 +270,7 @@ mod export_jsonl {
         drop(
             fixture
                 .export(all_columns(), Destination::Stream(Box::new(stream)))
-                .run(Box::new(JsonlExporter::new()))
+                .commit(Box::new(JsonlExporter::new()))
                 .expect("the stream export succeeds"),
         );
 
@@ -317,7 +286,7 @@ mod export_jsonl {
         let fixture = Fixture::new();
         let error = fixture
             .export(all_columns(), Destination::Directory(fixture.target()))
-            .run(Box::new(JsonlExporter::new()))
+            .commit(Box::new(JsonlExporter::new()))
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -336,7 +305,7 @@ mod export_jsonl {
             .export(all_columns(), Destination::File(fixture.target()))
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .run(Box::new(JsonlExporter::new()))
+            .commit(Box::new(JsonlExporter::new()))
             .expect_err("the export is cancelled");
 
         assert!(
@@ -354,9 +323,9 @@ mod export_jsonl {
         let fixture = Fixture::new();
         let error = fixture
             .export(all_columns(), Destination::File(fixture.target()))
-            .run(Box::new(FailAfter {
+            .commit(Box::new(FailAfter {
                 batches: 1,
-                inner: JsonlExporter::new(),
+                inner: Box::new(JsonlExporter::new()),
             }))
             .expect_err("the sink fails on its second batch");
 

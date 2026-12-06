@@ -1,4 +1,4 @@
-msrv = "1.98"
+msrv = "1.100"
 avoid-breaking-exported-api = false
 
 # Tests may panic: a panic is a test failure (rust-tests.md). Silent fallbacks stay banned there.

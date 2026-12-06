@@ -1,23 +1,10 @@
-//! Parses `--select` and `--select-file` specs into message positions.
-
 use std::fmt;
 use std::ops::Range;
 
-/// Why a selection could not be turned into message positions.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SelectError {
-    /// A spec is neither a position nor a half-open `a..b` range.
-    Malformed {
-        /// The text of the rejected spec.
-        spec: String,
-    },
-    /// A spec names a position at or past the last message.
-    OutOfRange {
-        /// The number of messages in the mailbox.
-        len: usize,
-        /// The first position of the selection that is at or past the end of the mailbox.
-        position: usize,
-    },
+    Malformed { spec: String },
+    OutOfRange { len: usize, position: usize },
 }
 
 impl fmt::Display for SelectError {
@@ -39,11 +26,6 @@ impl fmt::Display for SelectError {
     }
 }
 
-/// Parses every spec list in `lists` into ranges of positions, in the order written.
-///
-/// # Errors
-///
-/// [`SelectError::Malformed`] for the first list that does not parse.
 pub(crate) fn parse_all(lists: &[String]) -> Result<Vec<Range<usize>>, SelectError> {
     let mut ranges = Vec::new();
     for list in lists {
@@ -52,18 +34,10 @@ pub(crate) fn parse_all(lists: &[String]) -> Result<Vec<Range<usize>>, SelectErr
     Ok(ranges)
 }
 
-/// Parses one comma-separated list of specs, each a 0-based position `N` or a half-open range
-/// `A..B`, into ranges of positions in the order written.
-///
-/// # Errors
-///
-/// [`SelectError::Malformed`] for an empty item, a non-numeric bound, or a range whose start is
-/// past its end.
 fn parse_list(list: &str) -> Result<Vec<Range<usize>>, SelectError> {
     list.split(',').map(parse_spec).collect()
 }
 
-/// Parses one spec: a position `N` (the range `N..N+1`) or a half-open range `A..B`.
 fn parse_spec(spec: &str) -> Result<Range<usize>, SelectError> {
     let malformed = || SelectError::Malformed {
         spec: spec.to_owned(),
@@ -81,12 +55,6 @@ fn parse_spec(spec: &str) -> Result<Range<usize>, SelectError> {
     Ok(start..end)
 }
 
-/// The sorted, de-duplicated positions the `ranges` cover, checked against a mailbox of `len`
-/// messages before any range is expanded so a huge range cannot allocate.
-///
-/// # Errors
-///
-/// [`SelectError::OutOfRange`] naming the first position at or past `len`.
 pub(crate) fn positions(
     mut ranges: Vec<Range<usize>>,
     len: usize,

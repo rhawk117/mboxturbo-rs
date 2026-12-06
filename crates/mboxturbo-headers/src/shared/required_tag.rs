@@ -1,5 +1,3 @@
-//! The tags a `DKIM-Signature` must carry.
-
 /// A tag a `DKIM-Signature` must carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

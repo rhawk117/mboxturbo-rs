@@ -1,44 +1,3 @@
-//! The v2 index file: a fixed header, interleaved block payloads and two block directories.
-//!
-//! Everything is little-endian. A file is, in order:
-//!
-//! 1. The 72-byte header.
-//!
-//!    | bytes   | field                                                        |
-//!    | ------- | ------------------------------------------------------------ |
-//!    | 0..8    | magic `MBOXTIDX`                                             |
-//!    | 8..12   | version, `u32`, 4                                            |
-//!    | 12      | block shift, `u8`, 1 to 16: a block holds `2^shift` messages |
-//!    | 13      | flags, `u8`, 0                                               |
-//!    | 14..16  | reserved, `u16`                                              |
-//!    | 16..24  | fingerprint length, `u64`                                    |
-//!    | 24..40  | fingerprint modification time in nanoseconds, `i128`         |
-//!    | 40..48  | fingerprint sample hash, `u64`                               |
-//!    | 48..56  | message count, `u64`                                         |
-//!    | 56..64  | directory offset from the file start, `u64`                  |
-//!    | 64..72  | `xxh3_64` of bytes 0..64, `u64`                              |
-//!
-//! 2. The block payloads in push order: for block `b`, its starts payload and then its dates
-//!    payload, each packed by [`codec`].
-//! 3. The starts directory and then the dates directory at the directory offset. Each holds
-//!    `ceil(count / 2^shift)` entries of 32 bytes.
-//!
-//!    | bytes   | field                                                 |
-//!    | ------- | ----------------------------------------------------- |
-//!    | 0..8    | block base, `u64`                                     |
-//!    | 8..16   | payload offset from the file start, `u64`             |
-//!    | 16..24  | checksum over base, width, flags and payload, `u64`   |
-//!    | 24      | width in bits per code, `u8`                          |
-//!    | 25      | flags, `u8`                                           |
-//!    | 26..32  | reserved                                              |
-//!
-//! The file ends exactly at the directory offset plus both directories. Opening checks the
-//! header and that length arithmetic only; an entry and its payload are checked when a lookup
-//! reaches them, and a lookup that finds them inconsistent answers `None`.
-//!
-//! The span of message `n` runs from its start to the next message's start, or to the
-//! fingerprint length (the mailbox end) for the last message.
-
 #[cfg(test)]
 use std::io::Cursor;
 use std::io::{self, Seek, Write};
@@ -50,69 +9,44 @@ use super::{BlockSize, Fingerprint, MAGIC, Rejection, codec};
 use crate::error::Corruption;
 use crate::width::{narrow, widen};
 
-/// Bytes of the header covered by its checksum.
 const CHECKED_LEN: usize = 64;
-/// Bytes in one directory entry.
 pub(crate) const ENTRY_LEN: usize = 32;
-/// Bytes before the first block payload.
 pub(crate) const HEADER_LEN: usize = 72;
-/// Format version this build writes and reads; older files count as stale, newer as corrupt.
 pub(crate) const VERSION: u32 = 4;
 
-/// A directory entry and where its payload sits.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    /// The decoded entry.
     block: codec::Block,
-    /// Payload offset from the file start.
     offset: u64,
 }
 
-/// The header of an opened file: enough to find any block without reading the rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout {
-    /// Each block holds this many messages, except possibly the last.
     pub block_size: BlockSize,
-    /// The number of messages the index records, which a rebuild replaces with its own count.
     pub count: usize,
-    /// Where the starts directory begins, from the file start.
     pub dir_offset: u64,
-    /// Identity of the mailbox the index was built from.
     pub fingerprint: Fingerprint,
 }
 
-/// Which of the two block directories an entry belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Section {
-    /// Message dates in unix seconds.
     Dates,
-    /// Message start offsets.
     Starts,
 }
 
-/// Builds an index file a block at a time, keeping only the directory entries in memory.
 #[derive(Debug)]
 pub(crate) struct Writer<W: Write + Seek> {
-    /// Each full block holds this many messages.
     block_size: BlockSize,
-    /// Whether a block shorter than a full one was pushed, which must be the last.
     closed: bool,
-    /// Messages pushed so far.
     count: usize,
-    /// Dates directory entries, one per block.
     dates: Vec<Entry>,
-    /// Identity of the mailbox being indexed.
     fingerprint: Fingerprint,
-    /// Bytes written so far, which is where the next payload goes.
     offset: u64,
-    /// Where the file goes; the writer owns its position.
     sink: W,
-    /// Starts directory entries, one per block.
     starts: Vec<Entry>,
 }
 
 impl Entry {
-    /// The 32 bytes of the directory entry.
     fn bytes(&self) -> Vec<u8> {
         let mut raw = Vec::with_capacity(ENTRY_LEN);
         raw.extend_from_slice(&self.block.base.to_le_bytes());
@@ -124,7 +58,6 @@ impl Entry {
 }
 
 impl Layout {
-    /// Messages in block `block`, or `None` when the block does not exist.
     pub(crate) fn block_len(&self, block: usize) -> Option<usize> {
         let per_block = self.block_size.entries();
         let first = block.checked_mul(per_block)?;
@@ -132,20 +65,15 @@ impl Layout {
         (held > 0).then_some(held)
     }
 
-    /// Number of blocks in each directory.
     pub(crate) const fn blocks(&self) -> usize {
         self.count.div_ceil(self.block_size.entries())
     }
 
-    /// The range `start..end` when it runs forward and ends no later than the `mailbox` length,
-    /// else `None`: a span the index claims must lie inside the mailbox it describes.
     #[inline]
     pub(crate) fn bounded(start: usize, end: usize, mailbox: usize) -> Option<Range<usize>> {
         (start <= end && end <= mailbox).then_some(start..end)
     }
 
-    /// Checks that the directory offset and block count put the end of the directories exactly
-    /// at `actual`, the length of the file.
     fn check_extent(&self, actual: usize) -> Result<(), Corruption> {
         if self.dir_offset < widen(HEADER_LEN) {
             return Err(Corruption::Bounds {
@@ -165,8 +93,6 @@ impl Layout {
         }
     }
 
-    /// Date of message `position` in unix seconds, [`codec::DateLookup::Undated`] when it has
-    /// none, or [`codec::DateLookup::Refused`] when it does not exist or its block is unreadable.
     #[cfg(test)]
     pub(crate) fn date(&self, bytes: &[u8], position: usize) -> codec::DateLookup {
         let Some((block, within)) = self.held(position) else {
@@ -178,9 +104,6 @@ impl Layout {
         codec::date(&entry, payload, within)
     }
 
-    /// The directory entry of `block` in `section` and its payload, or `None` when the block does
-    /// not exist, the entry lies outside `bytes`, or the payload does not fit before the
-    /// directories. The checksum is not checked here.
     #[cfg(test)]
     pub(crate) fn entry<'bytes>(
         &self,
@@ -192,9 +115,6 @@ impl Layout {
         Some((entry, bytes.get(payload)?))
     }
 
-    /// The directory entry of `block` in `section` and its payload as a byte range in `bytes`,
-    /// which lies between the header and the directories but is not checked against the length
-    /// of `bytes`. `None` when the block does not exist or the entry lies outside `bytes`.
     pub(crate) fn entry_at(
         &self,
         bytes: &[u8],
@@ -213,7 +133,6 @@ impl Layout {
         Some((entry, payload))
     }
 
-    /// Byte offset of the entry of `block` in `section`.
     fn entry_offset(&self, section: Section, block: usize) -> Option<usize> {
         let skipped = match section {
             Section::Dates => self.blocks(),
@@ -223,15 +142,12 @@ impl Layout {
         narrow(self.dir_offset)?.checked_add(entries.checked_mul(ENTRY_LEN)?)
     }
 
-    /// As [`Layout::place`], `None` when message `position` does not exist.
     #[cfg(test)]
     fn held(&self, position: usize) -> Option<(usize, usize)> {
         let (block, within) = self.place(position)?;
         (within < self.block_len(block)?).then_some((block, within))
     }
 
-    /// Whether `position` is the last message, whose end is the mailbox end and not a
-    /// successor's start.
     #[inline]
     pub(crate) fn is_last(&self, position: usize) -> bool {
         position
@@ -239,16 +155,11 @@ impl Layout {
             .is_some_and(|following| following == self.count)
     }
 
-    /// The highest position block `block` holds, or `None` when the block does not exist.
     pub(crate) fn last_in_block(&self, block: usize) -> Option<usize> {
         let first = block.checked_shl(u32::from(self.block_size.shift()))?;
         first.checked_add(self.block_len(block)?.checked_sub(1)?)
     }
 
-    /// Reads and checks the header of `bytes`, and that its length matches the header.
-    ///
-    /// Nothing past the header is read, and nothing is allocated, so a header that claims
-    /// an absurd count is rejected by arithmetic on the claimed values alone.
     pub(crate) fn parse(bytes: &[u8], expected: Fingerprint) -> Result<Self, Rejection> {
         let head = bytes
             .get(..HEADER_LEN)
@@ -263,22 +174,15 @@ impl Layout {
         Ok(layout)
     }
 
-    /// The range of `block`'s payload when it starts at `first`, holds `width`-bit codes and
-    /// lies between the header and the directories.
     fn payload_range(&self, first: usize, block: usize, width: u8) -> Option<Range<usize>> {
         let last = first.checked_add(codec::payload_len(self.block_len(block)?, width)?)?;
         (first >= HEADER_LEN && last <= narrow(self.dir_offset)?).then_some(first..last)
     }
 
-    /// Messages in a full block.
     const fn per_block(&self) -> u64 {
         self.block_size.messages()
     }
 
-    /// The block holding `position` and the place of `position` within it, by the block shift.
-    ///
-    /// Arithmetic alone: it does not check that the message exists, which the caller proved or
-    /// [`Layout::block_len`] answers.
     #[inline]
     pub(crate) fn place(&self, position: usize) -> Option<(usize, usize)> {
         let shift = u32::from(self.block_size.shift());
@@ -288,9 +192,6 @@ impl Layout {
         ))
     }
 
-    /// Byte range of message `position`: its start to the next start, or to the mailbox end for
-    /// the last message. `None` past the end, for an unreadable block of the message or of its
-    /// successor, or for a range that would run backwards or past the mailbox.
     #[cfg(test)]
     pub(crate) fn span(&self, bytes: &[u8], position: usize) -> Option<Range<usize>> {
         let start = narrow(self.start(bytes, position)?)?;
@@ -303,8 +204,6 @@ impl Layout {
         Self::bounded(start, end, mailbox)
     }
 
-    /// Start offset of message `position`, or `None` when it does not exist or its block cannot
-    /// be read.
     #[cfg(test)]
     pub(crate) fn start(&self, bytes: &[u8], position: usize) -> Option<u64> {
         let (block, within) = self.held(position)?;
@@ -314,8 +213,6 @@ impl Layout {
 }
 
 impl<W: Write + Seek> Writer<W> {
-    /// Checks that a block of `starts` and `dates` values may follow the blocks pushed so far,
-    /// and closes the file to further blocks when it is short.
     fn admit(&mut self, starts: usize, dates: usize) -> io::Result<()> {
         let full = self.block_size.entries();
         if starts != dates {
@@ -328,7 +225,6 @@ impl<W: Write + Seek> Writer<W> {
         Ok(())
     }
 
-    /// Counts a block of `messages` and `written` payload bytes; returns where the block began.
     fn advance(&mut self, written: u64, messages: usize) -> io::Result<u64> {
         let began = self.offset;
         self.offset = began
@@ -338,7 +234,6 @@ impl<W: Write + Seek> Writer<W> {
         Ok(began)
     }
 
-    /// Writes both directories and the final header, flushes, and returns the message count.
     pub(crate) fn finish(mut self) -> io::Result<usize> {
         let dir_offset = self.offset;
         for entry in self.starts.iter().chain(&self.dates) {
@@ -351,7 +246,6 @@ impl<W: Write + Seek> Writer<W> {
         Ok(self.count)
     }
 
-    /// The header fields for a directory at `dir_offset`.
     const fn layout(&self, dir_offset: u64) -> Layout {
         Layout {
             block_size: self.block_size,
@@ -361,8 +255,6 @@ impl<W: Write + Seek> Writer<W> {
         }
     }
 
-    /// Starts a file at the front of `sink` with a provisional header whose zero checksum makes
-    /// an unfinished file read as corrupt.
     pub(crate) fn new(
         mut sink: W,
         fingerprint: Fingerprint,
@@ -384,7 +276,6 @@ impl<W: Write + Seek> Writer<W> {
         Ok(writer)
     }
 
-    /// Appends one block: every block but the last holds exactly `block_size.entries()` values.
     pub(crate) fn push(&mut self, starts: &[u64], dates: &[Option<i64>]) -> io::Result<()> {
         self.admit(starts.len(), dates.len())?;
         let mut payload = Vec::new();
@@ -414,7 +305,6 @@ impl<W: Write + Seek> Writer<W> {
     }
 }
 
-/// Checks the header checksum over its first 64 bytes.
 fn check_header_checksum(head: &[u8]) -> Result<(), Corruption> {
     let covered = head
         .get(..CHECKED_LEN)
@@ -427,7 +317,6 @@ fn check_header_checksum(head: &[u8]) -> Result<(), Corruption> {
     }
 }
 
-/// Checks the magic and version; an older version is stale, a newer one corrupt.
 fn check_signature_and_version(head: &[u8]) -> Result<(), Rejection> {
     if head.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
         return Err(Corruption::Signature.into());
@@ -444,15 +333,12 @@ fn check_signature_and_version(head: &[u8]) -> Result<(), Rejection> {
     Ok(())
 }
 
-/// Where the file ends if a header claiming `count` messages is true, or `None` on overflow.
 fn end_of_directories(count: u64, per_block: u64, dir_offset: u64) -> Option<u64> {
     let entries = count.div_ceil(per_block).checked_mul(2)?;
     let bytes = entries.checked_mul(widen(ENTRY_LEN))?;
     dir_offset.checked_add(bytes)
 }
 
-/// The header's `count` as a `usize`, or the length refusal for a count this target cannot hold,
-/// which no file of `actual` bytes can match.
 fn narrow_count(
     count: u64,
     block_size: BlockSize,
@@ -465,9 +351,6 @@ fn narrow_count(
     })
 }
 
-/// Reads the layout fields out of a header whose checksum already held, refusing a block shift
-/// outside the range the format allows and a count that does not fit `usize`; `actual` is the
-/// file length.
 fn decode_header(head: &[u8], actual: usize) -> Result<Layout, Rejection> {
     let missing = || short_header(head.len());
     let raw = *head.get(12).ok_or_else(missing)?;
@@ -485,7 +368,6 @@ fn decode_header(head: &[u8], actual: usize) -> Result<Layout, Rejection> {
     })
 }
 
-/// The index file for `starts` and `dates` as bytes, split into blocks of `block_size.entries()`.
 #[cfg(test)]
 pub(crate) fn encode(
     starts: &[u64],
@@ -505,7 +387,6 @@ pub(crate) fn encode(
     Ok(sink.into_inner())
 }
 
-/// The first 64 header bytes, which the checksum covers.
 fn header_body(layout: &Layout) -> Vec<u8> {
     let mut head = Vec::with_capacity(HEADER_LEN);
     head.extend_from_slice(&MAGIC);
@@ -519,29 +400,24 @@ fn header_body(layout: &Layout) -> Vec<u8> {
     head
 }
 
-/// An invalid-input error carrying `reason`.
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
-/// The header with a zero checksum, so a file that was never finished fails its checksum.
 fn provisional_header(layout: &Layout) -> Vec<u8> {
     let mut head = header_body(layout);
     head.extend_from_slice(&0_u64.to_le_bytes());
     head
 }
 
-/// `N` bytes of `bytes` from offset `at`, or `None` when they are not all there.
 fn read<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
     bytes.get(at..)?.first_chunk::<N>().copied()
 }
 
-/// The `u64` at offset `at`.
 fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
     read::<8>(bytes, at).map(u64::from_le_bytes)
 }
 
-/// The header with its checksum.
 fn sealed_header(layout: &Layout) -> Vec<u8> {
     let mut head = header_body(layout);
     let checksum = xxh3_64(&head);
@@ -549,7 +425,6 @@ fn sealed_header(layout: &Layout) -> Vec<u8> {
     head
 }
 
-/// The error for a header missing bytes it must hold, in a file of `actual` bytes.
 fn short_header(actual: usize) -> Corruption {
     Corruption::Length {
         declared: widen(HEADER_LEN),
@@ -565,17 +440,14 @@ mod tests {
     use super::super::scan;
     use super::*;
 
-    /// `left + right` for test positions that cannot overflow.
     fn plus(left: usize, right: usize) -> usize {
         left.checked_add(right).expect("test offsets are small")
     }
 
-    /// Mailbox identity used by the hand-built files.
     const fn print() -> Fingerprint {
         Fingerprint::from_parts(900_000, 7, 9)
     }
 
-    /// Starts for `count` messages inside the hand-built mailbox.
     fn starts_of(count: u64) -> Vec<u64> {
         (0..count)
             .map(|position| {
@@ -586,7 +458,6 @@ mod tests {
             .collect()
     }
 
-    /// Dates for `count` messages, with every ninth missing.
     fn dates_of(count: u64) -> Vec<Option<i64>> {
         (0..count)
             .map(|position| {
@@ -598,30 +469,24 @@ mod tests {
             .collect()
     }
 
-    /// An encoded file of `count` messages at `shift`.
     fn file(count: u64, shift: u8) -> Vec<u8> {
         let block_size = size(shift);
         encode(&starts_of(count), &dates_of(count), print(), block_size)
             .expect("the writer encodes")
     }
 
-    /// The layout of `bytes`, which must parse.
     fn open(bytes: &[u8]) -> Layout {
         Layout::parse(bytes, print()).expect("the header is valid")
     }
 
-    /// The rejection from parsing `bytes`.
     fn rejection(bytes: &[u8]) -> Rejection {
         Layout::parse(bytes, print()).expect_err("the header is invalid")
     }
 
-    /// The block size of `shift`, which must be within the range.
     fn size(shift: u8) -> BlockSize {
         BlockSize::from_shift(shift).expect("the shift is within the range")
     }
 
-    /// A sealed header for a layout with these fields, whose shift byte may lie outside the range
-    /// a `BlockSize` holds.
     fn sealed(count: usize, block_shift: u8, dir_offset: u64) -> Vec<u8> {
         let mut head = header_body(&Layout {
             block_size: BlockSize::default(),
@@ -635,13 +500,11 @@ mod tests {
         head
     }
 
-    /// `bytes` with `value` stored at `at`.
     fn patched(mut bytes: Vec<u8>, at: usize, value: &[u8]) -> Vec<u8> {
         bytes[at..plus(at, value.len())].copy_from_slice(value);
         bytes
     }
 
-    /// Where the first starts directory entry of `bytes` begins.
     fn first_entry(bytes: &[u8]) -> usize {
         narrow(open(bytes).dir_offset).expect("the offset fits")
     }

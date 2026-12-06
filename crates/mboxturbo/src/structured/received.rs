@@ -1,6 +1,3 @@
-//! Nested Arrow columns for the parsed `Received` chain, `Received-SPF` and Microsoft antispam
-//! headers. The field layouts are defined here once and documented on the `Column` variants.
-
 use std::sync::Arc;
 
 use arrow_array::builder::{
@@ -22,13 +19,10 @@ use crate::message::fields::Mail;
 use crate::message::record::{ColumnBuilder, Record};
 use crate::width::widen;
 
-/// The `Received-SPF` header name, lowercase.
 const RECEIVED_SPF: &str = "received-spf";
 
-/// The Microsoft antispam header names, lowercase.
 const MS_ANTISPAM_HEADERS: [&str; 2] = ["x-forefront-antispam-report", "x-microsoft-antispam"];
 
-/// The names of the text fields of a Microsoft antispam element, in the order of [`ms_texts`].
 const MS_TEXT: [&str; 10] = [
     "category",
     "country",
@@ -42,28 +36,17 @@ const MS_TEXT: [&str; 10] = [
     "spam_verdict",
 ];
 
-/// Microseconds per second.
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
-/// One list of `{key, value, offset}` entries per element.
 #[derive(Debug)]
 struct PairLists {
-    /// The key of each pair, as written before the separator.
     key: StringBuilder,
-    /// Byte offsets of the keys into the header value.
     offset: UInt64Builder,
-    /// List boundaries: which pairs belong to which element.
     shape: Shape,
-    /// The value of each pair, as written after the separator; empty when the pair has none.
     value: StringBuilder,
 }
 
 impl PairLists {
-    /// The pair lists, as an Arrow array with one list per element pushed.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the pair arrays do not fit [`pair_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let values = StructArray::try_new(
             pair_fields(),
@@ -78,7 +61,6 @@ impl PairLists {
             .wrap(struct_item(pair_fields()), Arc::new(values))
     }
 
-    /// Empty pair lists.
     fn new() -> Self {
         Self {
             key: StringBuilder::new(),
@@ -88,7 +70,6 @@ impl PairLists {
         }
     }
 
-    /// Appends one list holding `pairs`, each a key, a value and the offset of the key.
     fn push<'pair>(&mut self, pairs: impl Iterator<Item = (&'pair str, &'pair str, usize)>) {
         let mut len = 0_usize;
         for (key, value, offset) in pairs {
@@ -101,23 +82,14 @@ impl PairLists {
     }
 }
 
-/// The TLS details of the hops, one row per hop, null where the hop has none.
 #[derive(Debug)]
 struct TlsRows {
-    /// Cipher suites.
     cipher: StringBuilder,
-    /// Whether each hop had TLS details; null rows make the struct null.
     present: BooleanBuilder,
-    /// Protocol versions.
     version: StringBuilder,
 }
 
 impl TlsRows {
-    /// The rows as a struct array, null where the hop had no TLS details.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the arrays do not fit [`tls_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let nulls = self.present.finish().nulls().cloned();
         Ok(Arc::new(StructArray::try_new(
@@ -130,7 +102,6 @@ impl TlsRows {
         )?))
     }
 
-    /// Empty rows.
     fn new() -> Self {
         Self {
             cipher: StringBuilder::new(),
@@ -139,7 +110,6 @@ impl TlsRows {
         }
     }
 
-    /// Appends the row for `tls`.
     fn push(&mut self, tls: Option<&Tls<'_>>) {
         self.version.append_option(tls.map(Tls::version));
         self.cipher.append_option(tls.and_then(Tls::cipher));
@@ -150,43 +120,24 @@ impl TlsRows {
     }
 }
 
-/// The hops of every message, one row per hop.
 #[derive(Debug)]
 struct HopRows {
-    /// Hosts after `by`.
     by_host: StringBuilder,
-    /// Dates as UTC microseconds.
     date: TimestampMicrosecondBuilder,
-    /// Minutes east of UTC of each date.
     date_offset_minutes: Int32Builder,
-    /// Seconds since the previous hop.
     delay_seconds: Int64Builder,
-    /// Whether each hop is the first external one.
     first_external: BooleanBuilder,
-    /// First comments of the `from` clauses.
     from_comment: StringBuilder,
-    /// Hosts after `from`.
     from_host: StringBuilder,
-    /// Positions of the headers.
     header_index: UInt64Builder,
-    /// Queue ids.
     id: StringBuilder,
-    /// Client addresses.
     ip: StringBuilder,
-    /// Protocols after `with`.
     protocol: StringBuilder,
-    /// Recipients after `for`.
     recipient: StringBuilder,
-    /// TLS details.
     tls: TlsRows,
 }
 
 impl HopRows {
-    /// The arrays of [`hop_fields`].
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the TLS arrays do not fit their layout.
     fn finish(&mut self) -> Result<Vec<ArrayRef>, ArrowError> {
         Ok(vec![
             Arc::new(self.header_index.finish()),
@@ -205,7 +156,6 @@ impl HopRows {
         ])
     }
 
-    /// Empty rows.
     fn new() -> Self {
         Self {
             by_host: StringBuilder::new(),
@@ -224,7 +174,6 @@ impl HopRows {
         }
     }
 
-    /// Appends the row for `hop`; `first_external` is null without a trust set.
     fn push(&mut self, hop: &Hop<'_>, first_external: Option<bool>) {
         self.header_index.append_value(widen(hop.header_index()));
         self.from_host.append_option(hop.from_host());
@@ -246,19 +195,14 @@ impl HopRows {
     }
 }
 
-/// Builder of the `received_hops` column.
 #[derive(Debug)]
 pub(crate) struct ReceivedHopsColumn {
-    /// The hops of every message.
     hops: HopRows,
-    /// Every issue of each message's chain.
     issues: IssueLists,
-    /// Hop boundaries of each message.
     shape: Shape,
 }
 
 impl ReceivedHopsColumn {
-    /// An empty column.
     pub(crate) fn new() -> Self {
         Self {
             hops: HopRows::new(),
@@ -269,8 +213,6 @@ impl ReceivedHopsColumn {
 }
 
 impl ColumnBuilder for ReceivedHopsColumn {
-    /// Appends the hop chain of `mail`, parsed from the raw bytes of every `Received` header in
-    /// header order; an unparsed message appends an empty list of each.
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let trust = record.trust();
@@ -287,12 +229,6 @@ impl ColumnBuilder for ReceivedHopsColumn {
         self.issues.push(issues.iter());
     }
 
-    /// The column, as an Arrow struct array holding the `{hops, issues}` of every message appended.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the nested arrays do not fit [`hop_fields`] or
-    /// [`received_hops_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let values = StructArray::try_new(hop_fields(), self.hops.finish()?, None)?;
         let hops = self
@@ -306,25 +242,17 @@ impl ColumnBuilder for ReceivedHopsColumn {
     }
 }
 
-/// Builder of the `received_spf_parsed` column.
 #[derive(Debug)]
 pub(crate) struct ReceivedSpfColumn {
-    /// The `client-ip` pairs.
     client_ip: StringBuilder,
-    /// The first comments.
     comment: StringBuilder,
-    /// Issues of each header.
     issues: IssueLists,
-    /// The `key=value` pairs.
     pairs: PairLists,
-    /// The verdict words.
     result: StringBuilder,
-    /// Message boundaries.
     shape: Shape,
 }
 
 impl ReceivedSpfColumn {
-    /// An empty column.
     pub(crate) fn new() -> Self {
         Self {
             client_ip: StringBuilder::new(),
@@ -336,7 +264,6 @@ impl ReceivedSpfColumn {
         }
     }
 
-    /// Appends the row for `spf`, without its issues.
     fn push_header(&mut self, spf: &ReceivedSpf<'_>) {
         self.result.append_value(spf.result().name());
         self.client_ip
@@ -351,8 +278,6 @@ impl ReceivedSpfColumn {
 }
 
 impl ColumnBuilder for ReceivedSpfColumn {
-    /// Appends the list of every `Received-SPF` header of `mail`, parsed from its raw bytes in
-    /// header order; an unparsed message appends an empty list.
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let mut len = 0_usize;
@@ -368,11 +293,6 @@ impl ColumnBuilder for ReceivedSpfColumn {
         self.shape.push_list(len);
     }
 
-    /// The column, as an Arrow array with one list per message appended.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the nested arrays do not fit [`received_spf_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let columns: Vec<ArrayRef> = vec![
             Arc::new(self.result.finish()),
@@ -387,29 +307,19 @@ impl ColumnBuilder for ReceivedSpfColumn {
     }
 }
 
-/// Builder of the `microsoft_antispam` column.
 #[derive(Debug)]
 pub(crate) struct MicrosoftAntispamColumn {
-    /// The `BCL` entries.
     bcl: UInt8Builder,
-    /// The `CIP` entries.
     client_ip: StringBuilder,
-    /// Every entry of each header.
     entries: PairLists,
-    /// The header names.
     header: StringBuilder,
-    /// Issues of each header.
     issues: IssueLists,
-    /// The `SCL` entries.
     scl: Int8Builder,
-    /// Message boundaries.
     shape: Shape,
-    /// The text entries, in the order of [`MS_TEXT`].
     text: Vec<StringBuilder>,
 }
 
 impl MicrosoftAntispamColumn {
-    /// An empty column.
     pub(crate) fn new() -> Self {
         Self {
             bcl: UInt8Builder::new(),
@@ -423,7 +333,6 @@ impl MicrosoftAntispamColumn {
         }
     }
 
-    /// Appends the row for `antispam`, without its header name or issues.
     fn push_header(&mut self, antispam: &MsAntispam<'_>) {
         self.scl.append_option(antispam.scl());
         self.bcl.append_option(antispam.bcl());
@@ -442,8 +351,6 @@ impl MicrosoftAntispamColumn {
 }
 
 impl ColumnBuilder for MicrosoftAntispamColumn {
-    /// Appends the list of every Microsoft antispam header of `mail`, parsed from its raw bytes
-    /// in header order; an unparsed message appends an empty list.
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let mut len = 0_usize;
@@ -457,11 +364,6 @@ impl ColumnBuilder for MicrosoftAntispamColumn {
         self.shape.push_list(len);
     }
 
-    /// The column, as an Arrow array with one list per message appended.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the nested arrays do not fit [`microsoft_antispam_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let mut columns: Vec<ArrayRef> = vec![
             Arc::new(self.header.finish()),
@@ -482,7 +384,6 @@ impl ColumnBuilder for MicrosoftAntispamColumn {
     }
 }
 
-/// The struct of one hop of `received_hops`.
 fn hop_fields() -> Fields {
     Fields::from(vec![
         field("header_index", DataType::UInt64),
@@ -504,12 +405,10 @@ fn hop_fields() -> Fields {
     ])
 }
 
-/// The Arrow type of the `microsoft_antispam` column.
 pub(crate) fn microsoft_antispam_type() -> DataType {
     list_of_structs(microsoft_antispam_fields())
 }
 
-/// The struct of one `microsoft_antispam` element.
 fn microsoft_antispam_fields() -> Fields {
     let mut fields = vec![
         field("header", DataType::Utf8),
@@ -522,8 +421,6 @@ fn microsoft_antispam_fields() -> Fields {
     with_issues(&Fields::from(fields))
 }
 
-/// The Microsoft antispam headers of `mail` in header order, each with its lowercase name and
-/// raw value.
 fn ms_antispam_headers<'mail>(
     mail: &'mail Mail<'mail>,
 ) -> impl Iterator<Item = (&'static str, &'mail [u8])> {
@@ -536,7 +433,6 @@ fn ms_antispam_headers<'mail>(
     })
 }
 
-/// The text entries of `antispam` in the order of [`MS_TEXT`].
 fn ms_texts<'antispam>(antispam: &'antispam MsAntispam<'_>) -> [Option<&'antispam str>; 10] {
     [
         antispam.category(),
@@ -552,7 +448,6 @@ fn ms_texts<'antispam>(antispam: &'antispam MsAntispam<'_>) -> [Option<&'antispa
     ]
 }
 
-/// The `{key, value, offset}` struct of one entry or pair.
 fn pair_fields() -> Fields {
     Fields::from(vec![
         field("key", DataType::Utf8),
@@ -561,12 +456,10 @@ fn pair_fields() -> Fields {
     ])
 }
 
-/// The Arrow type of the `received_hops` column.
 pub(crate) fn received_hops_type() -> DataType {
     DataType::Struct(received_hops_fields())
 }
 
-/// The struct of one `received_hops` value: the hops plus the issues of the whole chain.
 fn received_hops_fields() -> Fields {
     Fields::from(vec![
         struct_list_field("hops", hop_fields()),
@@ -574,7 +467,6 @@ fn received_hops_fields() -> Fields {
     ])
 }
 
-/// The struct of one `received_spf_parsed` element.
 fn received_spf_fields() -> Fields {
     with_issues(&Fields::from(vec![
         field("result", DataType::Utf8),
@@ -584,12 +476,10 @@ fn received_spf_fields() -> Fields {
     ]))
 }
 
-/// The Arrow type of the `received_spf_parsed` column.
 pub(crate) fn received_spf_parsed_type() -> DataType {
     list_of_structs(received_spf_fields())
 }
 
-/// The `{version, cipher}` struct of a hop's TLS details.
 fn tls_fields() -> Fields {
     Fields::from(vec![
         field("version", DataType::Utf8),

@@ -6,7 +6,7 @@ from email.utils import parsedate_to_datetime
 import pytest
 from hypothesis import example, given
 
-from mboxturbo import Mailbox, Message
+from mboxturbo import Mailbox, MboxMessage
 from mboxturbo.tests.drafts import (
     DatedDraft,
     MailboxWriter,
@@ -19,7 +19,7 @@ from mboxturbo.tests.drafts import (
 pytestmark = pytest.mark.integration
 
 
-def read_every_field(message: Message) -> list[object]:
+def read_every_field(message: MboxMessage) -> list[object]:
     return [
         message.raw,
         message.subject,
@@ -53,13 +53,13 @@ class TestHeaders:
     )
 
     @pytest.fixture
-    def message(self, mailbox_writer: MailboxWriter) -> Message:
+    def message(self, mailbox_writer: MailboxWriter) -> MboxMessage:
         return Mailbox(mailbox_writer.write_raw(self.PLAIN))[0]
 
-    def test_encoded_words_in_the_subject_are_decoded(self, message: Message) -> None:
+    def test_encoded_words_in_the_subject_are_decoded(self, message: MboxMessage) -> None:
         assert message.subject == 'café'
 
-    def test_addresses_keep_display_names(self, message: Message) -> None:
+    def test_addresses_keep_display_names(self, message: MboxMessage) -> None:
         senders = [(address.name, address.email) for address in message.from_]
         recipients = [address.email for address in message.to]
         assert senders == [('Jane Doe', 'jane@example.com')]
@@ -69,14 +69,21 @@ class TestHeaders:
             repr(message.from_[0]) == "Address(name='Jane Doe', email='jane@example.com')"
         )
 
+    def test_the_repr_names_the_class_with_subject_and_size(
+        self, message: MboxMessage
+    ) -> None:
+        text = repr(message)
+        assert text.startswith('MboxMessage(subject=')
+        assert text.endswith(f'size={len(message.raw)})')
+
     def test_the_mbox_separator_is_not_mistaken_for_a_from_header(
-        self, message: Message
+        self, message: MboxMessage
     ) -> None:
         assert message.get('from') == 'Jane Doe <jane@example.com>'
         assert message.message_id == 'one@example.com'
 
     def test_repeated_headers_come_back_in_file_order_unfolded(
-        self, message: Message
+        self, message: MboxMessage
     ) -> None:
         assert message.get_all('RECEIVED') == [
             'from mx1.example.com\tby mail.example.org; Mon, 1 Jan 2024',
@@ -84,7 +91,9 @@ class TestHeaders:
         ]
         assert message.get('x-absent') is None
 
-    def test_the_date_is_aware_and_keeps_its_own_offset(self, message: Message) -> None:
+    def test_the_date_is_aware_and_keeps_its_own_offset(
+        self, message: MboxMessage
+    ) -> None:
         minus_five = timezone(timedelta(hours=-5))
         assert message.date == datetime(2024, 1, 1, 5, tzinfo=UTC)
         assert message.date == datetime(2024, 1, 1, tzinfo=minus_five)
@@ -115,10 +124,12 @@ class TestBodies:
     )
 
     @pytest.fixture
-    def message(self, mailbox_writer: MailboxWriter) -> Message:
+    def message(self, mailbox_writer: MailboxWriter) -> MboxMessage:
         return Mailbox(mailbox_writer.write_raw(self.MULTIPART))[0]
 
-    def test_attachments_are_decoded_with_name_and_type(self, message: Message) -> None:
+    def test_attachments_are_decoded_with_name_and_type(
+        self, message: MboxMessage
+    ) -> None:
         (attachment,) = message.attachments
         assert attachment.filename == 'x.bin'
         assert attachment.content_type == 'application/octet-stream'
@@ -129,7 +140,7 @@ class TestBodies:
         )
 
     def test_html_only_messages_offer_html_and_derived_text(
-        self, message: Message
+        self, message: MboxMessage
     ) -> None:
         assert '<p>hello</p>' in message.html[0]
         assert 'hello' in message.text[0]

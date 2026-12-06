@@ -1,5 +1,3 @@
-//! The columns the extraction pipeline offers, and the Arrow type of each.
-
 use std::borrow::Cow;
 
 use arrow_schema::{DataType, Field, TimeUnit};
@@ -7,22 +5,16 @@ use mail_parser::{HeaderForm, HeaderName};
 
 use crate::structured;
 
-/// Needs the full MIME parse.
 const BODY: u8 = 2;
 
-/// Prefix that selects an arbitrary header column; the rest of the name is the header name.
 const HEADER_PREFIX: &str = "header:";
 
-/// Left out of [`Column::defaults`].
 const OPT_IN: u8 = 1;
 
-/// Comes from the index or the raw bytes alone.
 const UNPARSED: u8 = 4;
 
-/// The row shared by every `header:<Name>` column, which the catalogue does not list.
 static HEADER_SPEC: ColumnSpec = ColumnSpec::new("", Column::Header(String::new()), text_list, 0);
 
-/// The catalogue row of every named column; the order is what [`Column::names`] yields.
 static NAMED: [ColumnSpec; 33] = [
     ColumnSpec::new("position", Column::Position, uint64, UNPARSED),
     ColumnSpec::new("offset", Column::Offset, uint64, UNPARSED),
@@ -134,17 +126,11 @@ static NAMED: [ColumnSpec; 33] = [
     ColumnSpec::new("verdict_compauth", Column::VerdictCompauth, utf8, OPT_IN),
 ];
 
-/// One catalogue row: everything the pipeline knows about a column besides how its builder is made.
 struct ColumnSpec {
-    /// The variant this row describes.
     column: Column,
-    /// Builds the Arrow type of the column's values.
     data_type: fn() -> DataType,
-    /// The `OPT_IN`, `BODY` and `UNPARSED` traits of the column.
     flags: u8,
-    /// The header the column reads and how to decode it, when it reads one decoded.
     header_form: Option<(HeaderName<'static>, HeaderForm)>,
-    /// The public name, as accepted by [`Column::from_name`].
     name: &'static str,
 }
 
@@ -164,7 +150,7 @@ pub enum Column {
     /// struct with the fields of [`Column::AuthResults`] except `issues`, null when the set
     /// lacks that header; `chain_validation: Utf8`, the seal's `cv` tag, null when absent.
     /// `trusted` inside `authentication_results` is true or false when a trust set was given
-    /// to [`Pipeline::with_trust`](crate::Pipeline::with_trust) and null otherwise.
+    /// to [`Pipeline::trust`](crate::Pipeline::trust) and null otherwise.
     ArcSets,
     /// Attachment file names; unnamed attachments are null.
     AttachmentNames,
@@ -181,7 +167,7 @@ pub enum Column {
     /// `version: UInt32`, null when absent; `entries: List<Struct<method: Utf8, result: Utf8,
     /// reason: Utf8 (nullable), properties: List<Struct<ptype: Utf8, property: Utf8, value:
     /// Utf8>>>>`; `trusted: Boolean`, true when the authserv-id is in the trust set given to
-    /// [`Pipeline::with_trust`](crate::Pipeline::with_trust), false when it is not and null
+    /// [`Pipeline::trust`](crate::Pipeline::trust), false when it is not and null
     /// when no trust set was given; `issues: List<Struct<kind: Utf8, offset: UInt64>>`, where
     /// `kind` is the `snake_case` name of the issue and `offset` a byte offset into the
     /// header value.
@@ -249,7 +235,7 @@ pub enum Column {
     /// missing or unreadable; `delay_seconds: Int64` from the previous hop's date, null when
     /// either date is missing; `first_external: Boolean`, true on the first external hop
     /// found with the trust set given to
-    /// [`Pipeline::with_trust`](crate::Pipeline::with_trust), false on every other hop and null
+    /// [`Pipeline::trust`](crate::Pipeline::trust), false on every other hop and null
     /// when no trust set was given.
     ReceivedHops,
     /// Every raw `Received-SPF:` value.
@@ -286,7 +272,7 @@ pub enum Column {
     /// topmost trusted `Authentication-Results` that has one; opt-in, never a default.
     ///
     /// Utf8, null when no trust set was given to
-    /// [`Pipeline::with_trust`](crate::Pipeline::with_trust) or no trusted header has such an
+    /// [`Pipeline::trust`](crate::Pipeline::trust) or no trusted header has such an
     /// entry, so a forged header outside the trust set never sets a verdict. Trust is decided as
     /// for the `trusted` flag of [`Column::AuthResults`], including the positional rule of
     /// [`TrustSet::trust_idless_inside`](crate::TrustSet::trust_idless_inside).
@@ -305,7 +291,6 @@ pub enum Column {
 pub struct UnknownColumn(String);
 
 impl ColumnSpec {
-    /// A column that reads `header` decoded as its form.
     const fn decoded(
         name: &'static str,
         column: Column,
@@ -321,12 +306,10 @@ impl ColumnSpec {
         }
     }
 
-    /// Whether the column needs the full MIME parse.
     const fn needs_body(&self) -> bool {
         self.flags & BODY != 0
     }
 
-    /// A column with the traits in `flags` and no decoded header.
     const fn new(
         name: &'static str,
         column: Column,
@@ -342,12 +325,10 @@ impl ColumnSpec {
         }
     }
 
-    /// Whether the column is left out of the defaults.
     const fn opt_in(&self) -> bool {
         self.flags & OPT_IN != 0
     }
 
-    /// Whether the column needs the message parsed at all.
     const fn parsed(&self) -> bool {
         self.flags & UNPARSED == 0
     }
@@ -360,7 +341,6 @@ impl Column {
         NAMED.iter().map(|spec| spec.column.clone()).collect()
     }
 
-    /// The Arrow type of the values this column extracts; list-typed for multi-valued headers.
     fn data_type(&self) -> DataType {
         (self.spec().data_type)()
     }
@@ -378,7 +358,6 @@ impl Column {
             .collect()
     }
 
-    /// The Arrow field for this column: named by [`Column::name`], always nullable.
     pub(crate) fn field(&self) -> Field {
         Field::new(self.name(), self.data_type(), true)
     }
@@ -395,8 +374,6 @@ impl Column {
             .map(|spec| spec.column.clone())
     }
 
-    /// The header this column reads and how to decode it, or `None` when it needs no header
-    /// decoded: it reads the raw bytes, offsets, the body, or a header kept as raw text.
     pub(crate) fn header_form(&self) -> Option<(HeaderName<'static>, HeaderForm)> {
         self.spec().header_form.clone()
     }
@@ -428,8 +405,6 @@ impl Column {
         self.spec().needs_body()
     }
 
-    /// Whether extracting this column requires parsing the message at all; position, offset,
-    /// size, raw bytes and the date columns come from the index or the raw bytes alone.
     pub(crate) fn needs_parsing(&self) -> bool {
         self.spec().parsed()
     }
@@ -452,7 +427,6 @@ impl Column {
             .collect()
     }
 
-    /// This column's catalogue row; every header column shares one row.
     #[expect(
         clippy::expect_used,
         reason = "the test `every_non_header_variant_has_its_own_named_row` pins one NAMED row per \
@@ -477,37 +451,30 @@ impl UnknownColumn {
     }
 }
 
-/// Raw bytes.
 const fn binary() -> DataType {
     DataType::LargeBinary
 }
 
-/// A signed 32-bit integer.
 const fn int32() -> DataType {
     DataType::Int32
 }
 
-/// A list of byte counts.
 fn size_list() -> DataType {
     DataType::new_list(DataType::UInt64, true)
 }
 
-/// A list of text values.
 fn text_list() -> DataType {
     DataType::new_list(DataType::Utf8, true)
 }
 
-/// An unsigned 64-bit integer.
 const fn uint64() -> DataType {
     DataType::UInt64
 }
 
-/// A UTC timestamp, microsecond precision so Parquet keeps the type.
 fn utc_micros() -> DataType {
     DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
 }
 
-/// A text value.
 const fn utf8() -> DataType {
     DataType::Utf8
 }
@@ -516,7 +483,6 @@ const fn utf8() -> DataType {
 mod tests {
     use super::{Column, NAMED};
 
-    /// Every non-header variant, so a new one without a `NAMED` row fails the test below.
     static NON_HEADER: [Column; 33] = [
         Column::ArcSets,
         Column::AttachmentNames,

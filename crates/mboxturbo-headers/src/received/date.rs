@@ -1,27 +1,15 @@
-//! Lenient `Date` parsing: RFC 5322 (with its obsolete forms), asctime and ISO 8601 values
-//! become a UTC instant plus the offset they were written with.
-//!
-//! Every guess made on the way is reported as an [`Issue`]: an assumed zone, a weekday that
-//! disagrees with the date, a widened year, a clamped or rejected field and ignored trailing
-//! text. The parsers make one pass over the tokens (or bytes) of the value, so the work is
-//! linear in its length.
-
 use std::ops::RangeInclusive;
 
 use crate::shared::{Issue, IssueKind, Parsed, Token, TokenKind, bound, slice_checked, tokenize};
 
-/// Seconds in a day.
 const DAY_SECONDS: i64 = 86_400;
 
-/// Microseconds in a second.
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
-/// Month names by their first three letters; month numbers start at 1.
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
 
-/// Time zone names RFC 5322 defines, with their offsets in minutes east of UTC.
 const NAMED_ZONES: [(&str, i16); 10] = [
     ("ut", 0),
     ("gmt", 0),
@@ -35,24 +23,17 @@ const NAMED_ZONES: [(&str, i16); 10] = [
     ("pdt", -420),
 ];
 
-/// Weekday names by their first three letters; Sunday is 0.
 const WEEKDAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-/// A position in the non-comment tokens of a value.
 #[derive(Debug)]
 struct Cursor<'tok> {
-    /// Byte length of the value, where a missing zone is reported.
     end: usize,
-    /// The issues found so far, including the tokenizer's.
     issues: Vec<Issue>,
-    /// Index of the next unread token in `words`.
     position: usize,
-    /// The tokens other than comments.
     words: Vec<&'tok Token<'tok>>,
 }
 
 impl<'tok> Cursor<'tok> {
-    /// Reads `Mon Jan  1 12:00:00 2024` after the weekday, with an optional zone at the end.
     fn asctime_fields(&mut self, weekday: Option<Weekday>) -> Option<Fields> {
         let month = self.month()?;
         let day = self.day()?;
@@ -69,18 +50,15 @@ impl<'tok> Cursor<'tok> {
         })
     }
 
-    /// Reports a zone that had to be assumed to be UTC.
     fn assume_zone(&mut self, offset: usize) -> i16 {
         self.issues.push(Issue::new(IssueKind::AssumedZone, offset));
         0
     }
 
-    /// Advances past the current token.
     const fn bump(&mut self) {
         self.position = self.position.saturating_add(1);
     }
 
-    /// The minutes of a `+01:00` zone, once its hours are read.
     fn colon_minutes(&mut self) -> Option<Number> {
         if self.eat_special(b':') {
             return self.number();
@@ -88,13 +66,11 @@ impl<'tok> Cursor<'tok> {
         None
     }
 
-    /// Reads a day of the month, 1 to 31.
     fn day(&mut self) -> Option<Number> {
         let number = self.required()?;
         day_of(&mut self.issues, number)
     }
 
-    /// Consumes `byte` when it is the next token.
     fn eat_special(&mut self, byte: u8) -> bool {
         let found = self
             .peek()
@@ -105,7 +81,6 @@ impl<'tok> Cursor<'tok> {
         found
     }
 
-    /// Reports an unreadable date at the current token and gives up.
     fn fail<T>(&mut self) -> Option<T> {
         let offset = self.peek().map_or(self.end, Token::offset);
         self.issues
@@ -113,7 +88,6 @@ impl<'tok> Cursor<'tok> {
         None
     }
 
-    /// The instant of an RFC 5322 or asctime value, or `None` with an issue.
     fn instant(&mut self) -> Option<Instant> {
         let weekday = self.weekday();
         let fields = if self.month_ahead() {
@@ -129,7 +103,6 @@ impl<'tok> Cursor<'tok> {
         instant_of(&mut self.issues, &fields)
     }
 
-    /// Consumes a month name and gives its number, 1 to 12.
     fn month(&mut self) -> Option<i16> {
         let found = self
             .peek()
@@ -141,13 +114,11 @@ impl<'tok> Cursor<'tok> {
         Some(month)
     }
 
-    /// Whether the next token is a month name.
     fn month_ahead(&self) -> bool {
         self.peek()
             .is_some_and(|token| name_index(&MONTHS, token.text(), 1).is_some())
     }
 
-    /// Creates a cursor over the non-comment `tokens`, continuing the tokenizer's `issues`.
     fn new(tokens: &'tok [Token<'tok>], issues: Vec<Issue>, end: usize) -> Self {
         let words = tokens
             .iter()
@@ -161,7 +132,6 @@ impl<'tok> Cursor<'tok> {
         }
     }
 
-    /// Consumes the next token when it is one to four digits.
     fn number(&mut self) -> Option<Number> {
         let token = self.peek().filter(|word| word.kind() == TokenKind::Atom)?;
         let number = number_of(token.text().as_bytes(), token.offset())?;
@@ -169,7 +139,6 @@ impl<'tok> Cursor<'tok> {
         Some(number)
     }
 
-    /// Reads the zone `+0100`, `+01:00` or `+01` in `token`, which is the next token.
     fn numeric_zone(&mut self, token: &Token<'_>, sign: Sign) -> Option<i16> {
         self.bump();
         let offset = token.offset();
@@ -190,12 +159,10 @@ impl<'tok> Cursor<'tok> {
         zone_magnitude(&mut self.issues, hours, minutes).map(|total| sign.apply(total))
     }
 
-    /// The next unread token.
     fn peek(&self) -> Option<&'tok Token<'tok>> {
         self.words.get(self.position).copied()
     }
 
-    /// Consumes `byte` or reports an unreadable date.
     fn require_special(&mut self, byte: u8) -> Option<()> {
         if self.eat_special(byte) {
             return Some(());
@@ -203,7 +170,6 @@ impl<'tok> Cursor<'tok> {
         self.fail()
     }
 
-    /// Consumes a number, or reports an unreadable date.
     fn required(&mut self) -> Option<Number> {
         let Some(number) = self.number() else {
             return self.fail();
@@ -211,13 +177,11 @@ impl<'tok> Cursor<'tok> {
         Some(number)
     }
 
-    /// Consumes a number in `range`, or reports why not.
     fn required_in(&mut self, range: RangeInclusive<i16>) -> Option<i16> {
         let number = self.required()?;
         ranged(&mut self.issues, number, range)
     }
 
-    /// Reads `day month year time zone` after the weekday.
     fn rfc_fields(&mut self, weekday: Option<Weekday>) -> Option<Fields> {
         let day = self.day()?;
         let month = self.month()?;
@@ -234,7 +198,6 @@ impl<'tok> Cursor<'tok> {
         })
     }
 
-    /// Reads `:ss` when present; no seconds is zero.
     fn second(&mut self) -> Option<i16> {
         if !self.eat_special(b':') {
             return Some(0);
@@ -243,7 +206,6 @@ impl<'tok> Cursor<'tok> {
         seconds(&mut self.issues, number)
     }
 
-    /// Consumes a comma when it is the next token.
     fn skip_comma(&mut self) {
         let comma = self
             .peek()
@@ -253,7 +215,6 @@ impl<'tok> Cursor<'tok> {
         }
     }
 
-    /// Reads `hh:mm` or `hh:mm:ss`.
     fn time(&mut self) -> Option<Time> {
         let hour = self.required_in(0..=23)?;
         self.require_special(b':')?;
@@ -266,7 +227,6 @@ impl<'tok> Cursor<'tok> {
         })
     }
 
-    /// Consumes an optional weekday name and the comma after it.
     fn weekday(&mut self) -> Option<Weekday> {
         let token = self.peek().filter(|word| word.kind() == TokenKind::Atom)?;
         let value = name_index(&WEEKDAYS, token.text(), 0)?;
@@ -278,13 +238,11 @@ impl<'tok> Cursor<'tok> {
         })
     }
 
-    /// Reads and widens the year.
     fn year(&mut self) -> Option<i16> {
         let number = self.required()?;
         widen_year(&mut self.issues, number)
     }
 
-    /// Reads the zone, assuming UTC and reporting it when absent or not understood.
     fn zone(&mut self) -> Option<i16> {
         let Some(token) = self.peek().filter(|word| word.kind() == TokenKind::Atom) else {
             return Some(self.assume_zone(self.end));
@@ -309,29 +267,20 @@ impl<'tok> Cursor<'tok> {
     }
 }
 
-/// Everything read from a value, before the calendar checks.
 #[derive(Debug, Clone, Copy)]
 struct Fields {
-    /// The day of the month as written.
     day: Number,
-    /// Month, 1 to 12.
     month: i16,
-    /// The time of day.
     time: Time,
-    /// A weekday name, when the value had one.
     weekday: Option<Weekday>,
-    /// Four-digit year.
     year: i16,
-    /// Minutes east of UTC.
     zone_minutes: i16,
 }
 
 /// A moment in time with the zone offset the message gave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Instant {
-    /// Minutes east of UTC that the original value was written in.
     offset_minutes: i16,
-    /// Seconds since 1970-01-01T00:00:00Z.
     unix_seconds: i64,
 }
 
@@ -350,35 +299,25 @@ impl Instant {
     }
 }
 
-/// A run of one to four ASCII digits.
 #[derive(Debug, Clone, Copy)]
 struct Number {
-    /// How many digits were written.
     digits: usize,
-    /// Byte offset of the first digit in the value.
     offset: usize,
-    /// The value read.
     value: i16,
 }
 
-/// A position in the bytes of an ISO 8601 value.
 #[derive(Debug)]
 struct Raw<'src> {
-    /// The issues found so far.
     issues: Vec<Issue>,
-    /// Index of the next unread byte.
     position: usize,
-    /// The whole value.
     value: &'src [u8],
 }
 
 impl<'src> Raw<'src> {
-    /// Moves past `count` bytes.
     const fn advance(&mut self, count: usize) {
         self.position = self.position.saturating_add(count);
     }
 
-    /// Reads exactly `count` digits.
     fn digits(&mut self, count: usize) -> Option<Number> {
         let end = self.position.saturating_add(count);
         let number = self
@@ -393,13 +332,11 @@ impl<'src> Raw<'src> {
         Some(found)
     }
 
-    /// Reads exactly `count` digits whose value lies in `range`, or reports why not.
     fn digits_in(&mut self, count: usize, range: RangeInclusive<i16>) -> Option<i16> {
         let number = self.digits(count)?;
         ranged(&mut self.issues, number, range)
     }
 
-    /// Consumes `byte` when it is next.
     fn eat(&mut self, byte: u8) -> bool {
         let found = self.peek() == Some(byte);
         if found {
@@ -408,14 +345,12 @@ impl<'src> Raw<'src> {
         found
     }
 
-    /// Reports an unreadable date at the current byte and gives up.
     fn fail<T>(&mut self) -> Option<T> {
         self.issues
             .push(Issue::new(IssueKind::UnparsableDate, self.position));
         None
     }
 
-    /// Reads `yyyy-mm-dd` with an optional time and zone.
     fn fields(&mut self) -> Option<Fields> {
         let year = self.digits(4)?.value;
         self.require(b'-')?;
@@ -435,7 +370,6 @@ impl<'src> Raw<'src> {
         })
     }
 
-    /// The instant of an ISO 8601 value, or `None` with an issue.
     fn instant(&mut self) -> Option<Instant> {
         let fields = self.fields()?;
         self.skip_space();
@@ -446,8 +380,6 @@ impl<'src> Raw<'src> {
         instant_of(&mut self.issues, &fields)
     }
 
-    /// Whether the value starts, after whitespace, with four digits and a hyphen; moves to
-    /// that point when it does.
     fn looks_iso(&mut self) -> bool {
         self.skip_space();
         let rest = slice_checked(
@@ -462,7 +394,6 @@ impl<'src> Raw<'src> {
         year && rest.get(4) == Some(&b'-')
     }
 
-    /// Creates a cursor at the start of `value`.
     const fn new(value: &'src [u8]) -> Self {
         Self {
             issues: Vec::new(),
@@ -471,12 +402,10 @@ impl<'src> Raw<'src> {
         }
     }
 
-    /// The next unread byte.
     fn peek(&self) -> Option<u8> {
         self.value.get(self.position).copied()
     }
 
-    /// Consumes `byte` or reports an unreadable date.
     fn require(&mut self, byte: u8) -> Option<()> {
         if self.eat(byte) {
             return Some(());
@@ -484,7 +413,6 @@ impl<'src> Raw<'src> {
         self.fail()
     }
 
-    /// Reads `:ss` and an ignored fraction when present; no seconds is zero.
     fn second(&mut self) -> Option<i16> {
         if !self.eat(b':') {
             return Some(0);
@@ -494,7 +422,6 @@ impl<'src> Raw<'src> {
         seconds(&mut self.issues, number)
     }
 
-    /// Skips `.123` or `,123` after the seconds.
     fn skip_fraction(&mut self) {
         if self.eat(b'.') || self.eat(b',') {
             while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
@@ -503,14 +430,12 @@ impl<'src> Raw<'src> {
         }
     }
 
-    /// Skips ASCII whitespace.
     fn skip_space(&mut self) {
         while self.peek().is_some_and(|byte| byte.is_ascii_whitespace()) {
             self.advance(1);
         }
     }
 
-    /// Reads an optional `Thh:mm:ss`; a date alone is midnight.
     fn time(&mut self) -> Option<Time> {
         if !(self.eat(b'T') || self.eat(b't') || self.eat(b' ')) {
             return Some(Time {
@@ -530,7 +455,6 @@ impl<'src> Raw<'src> {
         })
     }
 
-    /// Reads `Z`, `+hh:mm`, `+hhmm` or `+hh`; a missing zone is assumed to be UTC.
     fn zone(&mut self) -> Option<i16> {
         if self.eat(b'Z') || self.eat(b'z') {
             return Some(0);
@@ -552,17 +476,13 @@ impl<'src> Raw<'src> {
     }
 }
 
-/// Which side of UTC a written zone lies on.
 #[derive(Debug, Clone, Copy)]
 enum Sign {
-    /// `+`: ahead of UTC.
     East,
-    /// `-`: behind UTC.
     West,
 }
 
 impl Sign {
-    /// Gives `minutes` this sign.
     const fn apply(self, minutes: i16) -> i16 {
         match self {
             Self::East => minutes,
@@ -570,7 +490,6 @@ impl Sign {
         }
     }
 
-    /// The sign `byte` writes, if it is `+` or `-`.
     const fn of(byte: u8) -> Option<Self> {
         match byte {
             b'+' => Some(Self::East),
@@ -580,27 +499,19 @@ impl Sign {
     }
 }
 
-/// The time of day.
 #[derive(Debug, Clone, Copy)]
 struct Time {
-    /// Hour, 0 to 23.
     hour: i16,
-    /// Minute, 0 to 59.
     minute: i16,
-    /// Second, 0 to 59 after clamping a leap second.
     second: i16,
 }
 
-/// A weekday name that preceded the date.
 #[derive(Debug, Clone, Copy)]
 struct Weekday {
-    /// Byte offset of the name in the value.
     offset: usize,
-    /// Days after Sunday.
     value: i16,
 }
 
-/// Reports a weekday name that is not the weekday of `days` after the epoch.
 fn check_weekday(issues: &mut Vec<Issue>, weekday: Option<Weekday>, days: i64) {
     let Some(named) = weekday else {
         return;
@@ -611,17 +522,10 @@ fn check_weekday(issues: &mut Vec<Issue>, weekday: Option<Weekday>, days: i64) {
     }
 }
 
-/// Reports a day outside 1 to 31, otherwise gives `number` back.
 fn day_of(issues: &mut Vec<Issue>, number: Number) -> Option<Number> {
     ranged(issues, number, 1..=31).map(|_| number)
 }
 
-/// The instant of `value` when it is exactly `[Www, ]D[D] Mon YYYY HH:MM[:SS] +ZZZZ` in single
-/// spaces and raises no issue; `None` for every other value, which the general reader handles.
-///
-/// This is the form nearly every message carries, read without building tokens, so the result
-/// and the empty issue list match [`parse_general`] by construction: the calendar and range
-/// checks are the ones the general path runs, and any issue they raise sends the value there.
 fn clean_instant(value: &[u8]) -> Option<Instant> {
     let mut issues = Vec::new();
     let fields = clean_fields(value, &mut issues)?;
@@ -629,7 +533,6 @@ fn clean_instant(value: &[u8]) -> Option<Instant> {
     issues.is_empty().then_some(instant?)
 }
 
-/// The fields of a value in the clean form, with the issues their range checks raise.
 fn clean_fields(value: &[u8], issues: &mut Vec<Issue>) -> Option<Fields> {
     let mut rest = value;
     let weekday = if rest.first()?.is_ascii_alphabetic() {
@@ -649,7 +552,6 @@ fn clean_fields(value: &[u8], issues: &mut Vec<Issue>) -> Option<Fields> {
     })
 }
 
-/// Reads `D[D] Mon YYYY `.
 fn clean_date(rest: &mut &[u8], issues: &mut Vec<Issue>) -> Option<(Number, i16, i16)> {
     let day_width = if rest.get(1) == Some(&b' ') { 1 } else { 2 };
     let day = day_of(issues, clean_number(rest, day_width, b' ')?)?;
@@ -658,7 +560,6 @@ fn clean_date(rest: &mut &[u8], issues: &mut Vec<Issue>) -> Option<(Number, i16,
     Some((day, month, year))
 }
 
-/// Reads `HH:MM[:SS] +ZZZZ` through the end of the value.
 fn clean_clock(mut rest: &[u8], issues: &mut Vec<Issue>) -> Option<(Time, i16)> {
     let hour = ranged(issues, clean_number(&mut rest, 2, b':')?, 0..=23)?;
     let (minute, second) = clean_minute(&mut rest, issues)?;
@@ -673,7 +574,6 @@ fn clean_clock(mut rest: &[u8], issues: &mut Vec<Issue>) -> Option<(Time, i16)> 
     ))
 }
 
-/// The index, plus `first`, of the entry of `table` that the next three bytes spell in any case.
 fn clean_name(rest: &mut &[u8], table: &[&str], first: i16, end: u8) -> Option<i16> {
     let name = take(rest, 3, end)?;
     table
@@ -683,12 +583,10 @@ fn clean_name(rest: &mut &[u8], table: &[&str], first: i16, end: u8) -> Option<i
         .map(|(_, index)| index)
 }
 
-/// Reads `width` digits and the `end` byte after them.
 fn clean_number(rest: &mut &[u8], width: usize, end: u8) -> Option<Number> {
     number_of(take(rest, width, end)?, 0)
 }
 
-/// Reads `MM ` or `MM:SS `.
 fn clean_minute(rest: &mut &[u8], issues: &mut Vec<Issue>) -> Option<(i16, i16)> {
     let minute = ranged(issues, number_of(rest.get(..2)?, 0)?, 0..=59)?;
     let (&separator, tail) = rest.get(2..)?.split_first()?;
@@ -700,14 +598,12 @@ fn clean_minute(rest: &mut &[u8], issues: &mut Vec<Issue>) -> Option<(i16, i16)>
     }
 }
 
-/// Reads `Www, `.
 fn clean_weekday(rest: &mut &[u8]) -> Option<Weekday> {
     let value = clean_name(rest, &WEEKDAYS, 0, b',')?;
     *rest = rest.strip_prefix(b" ")?;
     Some(Weekday { offset: 0, value })
 }
 
-/// Reads the whole of `rest` as `+HHMM` or `-HHMM`.
 fn clean_zone(rest: &[u8], issues: &mut Vec<Issue>) -> Option<i16> {
     let (&sign, digits) = rest.split_first().filter(|(_, digits)| digits.len() == 4)?;
     let (hours, minutes) = digits.split_at(2);
@@ -715,7 +611,6 @@ fn clean_zone(rest: &[u8], issues: &mut Vec<Issue>) -> Option<i16> {
     Some(Sign::of(sign)?.apply(total))
 }
 
-/// Splits `width` bytes and then the `end` byte off the front of `rest`.
 fn take<'src>(rest: &mut &'src [u8], width: usize, end: u8) -> Option<&'src [u8]> {
     let (head, tail) = rest.split_at_checked(width)?;
     *rest = tail.strip_prefix(&[end])?;
@@ -811,7 +706,6 @@ pub fn rfc3339_micros(micros: i64) -> String {
     text
 }
 
-/// `seconds` since the Unix epoch as `YYYY-MM-DDTHH:MM:SS`, with no zone designator.
 fn date_and_time(seconds: i64) -> String {
     let (year, month, day) = civil_from_days(seconds.div_euclid(DAY_SECONDS));
     let rest = seconds.rem_euclid(DAY_SECONDS);
@@ -823,7 +717,6 @@ fn date_and_time(seconds: i64) -> String {
     )
 }
 
-/// The number of days in `month` (1 to 12) of `year`.
 const fn days_in_month(year: i16, month: i16) -> i16 {
     match month {
         2 if is_leap(year) => 29,
@@ -833,8 +726,6 @@ const fn days_in_month(year: i16, month: i16) -> i16 {
     }
 }
 
-/// The instant `fields` name, after checking the day against its month and the weekday
-/// against the date.
 fn instant_of(issues: &mut Vec<Issue>, fields: &Fields) -> Option<Instant> {
     if fields.day.value > days_in_month(fields.year, fields.month) {
         issues.push(Issue::new(IssueKind::OutOfRange, fields.day.offset));
@@ -852,13 +743,10 @@ fn instant_of(issues: &mut Vec<Issue>, fields: &Fields) -> Option<Instant> {
     })
 }
 
-/// Whether `year` has a 29 February.
 const fn is_leap(year: i16) -> bool {
     year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0)
 }
 
-/// The index of the entry of `table` that `text` names, plus `first`; `text` may be a longer
-/// spelling such as `Sept` or `Tuesday`.
 fn name_index(table: &[&str], text: &str, first: i16) -> Option<i16> {
     let long_enough = (3..=9).contains(&text.len());
     let prefix = text.get(..3).filter(|_| long_enough)?;
@@ -872,7 +760,6 @@ fn name_index(table: &[&str], text: &str, first: i16) -> Option<i16> {
         .map(|(_, index)| index)
 }
 
-/// Reads `bytes` as one to four ASCII digits starting at `offset` in the value.
 fn number_of(bytes: &[u8], offset: usize) -> Option<Number> {
     if bytes.is_empty() || bytes.len() > 4 || !bytes.iter().all(u8::is_ascii_digit) {
         return None;
@@ -907,7 +794,6 @@ pub fn parse_date(value: &[u8]) -> Parsed<Option<Instant>> {
     parse_general(value)
 }
 
-/// [`parse_date`] without the clean-form shortcut: tokens or bytes, with every issue reported.
 fn parse_general(value: &[u8]) -> Parsed<Option<Instant>> {
     let (head, cut) = bound(value);
     let mut raw = Raw::new(head);
@@ -923,7 +809,6 @@ fn parse_general(value: &[u8]) -> Parsed<Option<Instant>> {
     Parsed::new(instant, cursor.issues)
 }
 
-/// `number`'s value when it lies in `range`; otherwise reports [`IssueKind::OutOfRange`].
 fn ranged(issues: &mut Vec<Issue>, number: Number, range: RangeInclusive<i16>) -> Option<i16> {
     if range.contains(&number.value) {
         return Some(number.value);
@@ -932,7 +817,6 @@ fn ranged(issues: &mut Vec<Issue>, number: Number, range: RangeInclusive<i16>) -
     None
 }
 
-/// The second `number` names, with a leap second (60) clamped to 59 and reported.
 fn seconds(issues: &mut Vec<Issue>, number: Number) -> Option<i16> {
     let value = ranged(issues, number, 0..=60)?;
     if value < 60 {
@@ -942,7 +826,6 @@ fn seconds(issues: &mut Vec<Issue>, number: Number) -> Option<i16> {
     Some(59)
 }
 
-/// UTC seconds since the epoch for the date `days` after it, at `time` in `zone_minutes`.
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "days is below 3 * 10^6 and the rest is below 10^5, so the sum fits in i64"
@@ -952,7 +835,6 @@ fn unix_seconds(days: i64, time: Time, zone_minutes: i16) -> i64 {
     days * DAY_SECONDS + local - i64::from(zone_minutes) * 60
 }
 
-/// The four-digit year for `number`, widening two and three digit years and reporting it.
 fn widen_year(issues: &mut Vec<Issue>, number: Number) -> Option<i16> {
     let base = match (number.digits, number.value) {
         (4, _) => return Some(number.value),
@@ -967,7 +849,6 @@ fn widen_year(issues: &mut Vec<Issue>, number: Number) -> Option<i16> {
     Some(base.saturating_add(number.value))
 }
 
-/// Unsigned minutes of a written zone, rejecting hours past 23 and minutes past 59.
 fn zone_magnitude(issues: &mut Vec<Issue>, hours: Number, minutes: Option<Number>) -> Option<i16> {
     let whole_hours = ranged(issues, hours, 0..=23)?;
     let extra = match minutes {
@@ -989,7 +870,6 @@ mod tests {
     };
     use crate::shared::{Cap, Issue, IssueKind, MAX_HEADER_BYTES};
 
-    /// 2024-01-01T12:00:00Z.
     const NOON: i64 = 1_704_110_400;
 
     #[test]
@@ -1392,9 +1272,6 @@ mod tests {
         );
     }
 
-    /// An RFC 5322 date built from independently varied fields, so most draws are near the clean
-    /// form and the rest break it in one place: a wrong weekday, an out-of-range field, a short
-    /// or long field, another separator or trailing text.
     fn near_clean_dates() -> impl Strategy<Value = String> {
         (
             prop_oneof![

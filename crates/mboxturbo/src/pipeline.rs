@@ -40,41 +40,27 @@ pub enum Compression {
     Zstd,
 }
 
-/// How much of each message must be parsed to fill the selected columns; the cheapest depth that
-/// covers them is chosen so unused parsing work is skipped.
 #[derive(Debug)]
 enum Depth {
-    /// Only the headers the selected columns read are parsed; the rest of the message is skipped.
     Headers(MessageParser),
-    /// Columns need only raw bytes and offsets, so no message is parsed.
     Nothing,
-    /// The body is parsed too, because a body or attachment column is selected.
     Whole(MessageParser),
 }
 
 /// A reusable extraction plan: which columns, how deep to parse, and how many rows per batch.
 #[derive(Debug)]
 pub struct Pipeline {
-    /// Rows per batch; never zero.
     batch_size: usize,
-    /// Selected columns, in output order.
     columns: Box<[Column]>,
-    /// Parse depth required by `columns`.
     depth: Depth,
-    /// Called as each extraction job starts, so tests can observe and hold jobs.
     #[cfg(test)]
     probe: Option<Arc<dyn Probe>>,
-    /// Arrow schema derived from `columns`, shared by every batch.
     schema: SchemaRef,
-    /// The trust set deciding the `trusted` flags of the structured columns; without one they
-    /// are null.
     trust: Option<Arc<TrustSet>>,
 }
 
-/// A test hook told which runs each extraction job covers as the job starts.
 #[cfg(test)]
 trait Probe: Debug + Send + Sync {
-    /// Called on the pool thread before the job extracts `runs`; may block to hold the job.
     fn started(&self, runs: &[Range<usize>]);
 }
 
@@ -82,13 +68,9 @@ trait Probe: Debug + Send + Sync {
 /// selection order as soon as each is ready.
 #[derive(Debug)]
 pub struct BatchReader {
-    /// Mailbox being read.
     mailbox: Arc<Mailbox>,
-    /// Pipeline that decides columns, schema and batch size.
     pipeline: Arc<Pipeline>,
-    /// The selected positions not yet scheduled for extraction.
     plan: Plan,
-    /// Batches scheduled or extracted, in selection order, awaiting delivery.
     stream: Ordered<Result<RecordBatch, MboxTurboError>>,
 }
 
@@ -108,13 +90,6 @@ impl Pipeline {
         self.extract_runs(mailbox, &[clamped])
     }
 
-    /// Extracts the messages of each run in `runs`, in order, into one batch. Every run must lie
-    /// within the mailbox.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::Arrow`], naming the smallest range covering every run, if the columns
-    /// cannot be assembled into a batch.
     fn extract_runs(
         &self,
         mailbox: &Mailbox,
@@ -160,9 +135,6 @@ impl Pipeline {
         }
     }
 
-    /// Parses `raw` just deeply enough for the selected columns, after stripping the mbox separator
-    /// line. Returns `None` when no column needs parsing, or when the parser fails or panics on
-    /// this message.
     fn parse<'raw>(&self, raw: &'raw [u8]) -> Option<Mail<'raw>> {
         let message = strip_separator(raw);
         match &self.depth {
@@ -183,7 +155,6 @@ impl Pipeline {
         }
     }
 
-    /// Extracts `runs` on a pool thread; the only entry of an extraction job.
     fn run_job(
         &self,
         mailbox: &Mailbox,
@@ -225,15 +196,13 @@ impl Pipeline {
     /// Sets the trust set that decides the `trusted` flag of the `auth_results` and `arc_sets`
     /// columns and the `verdict_*` columns. Without one every flag and verdict is null.
     #[must_use]
-    pub fn with_trust(mut self, trust: TrustSet) -> Self {
+    pub fn trust(mut self, trust: TrustSet) -> Self {
         self.trust = Some(Arc::new(trust));
         self
     }
 }
 
 impl BatchReader {
-    /// Schedules batches until about two per rayon thread are in flight or the plan runs out,
-    /// asking the kernel to read the batch after each one in the background.
     fn fill(&mut self) {
         let in_flight = rayon::current_num_threads().saturating_mul(2);
         while self.stream.in_flight() < in_flight {
@@ -251,7 +220,6 @@ impl BatchReader {
         }
     }
 
-    /// The next batch, keeping the typed error so callers can read the positions it covers.
     pub(crate) fn next_batch(&mut self) -> Option<Result<RecordBatch, MboxTurboError>> {
         self.fill();
         let batch = self.stream.next();
@@ -281,15 +249,12 @@ impl RecordBatchReader for BatchReader {
     }
 }
 
-/// The smallest range covering every run in `runs`.
 fn covering(runs: &[Range<usize>]) -> Range<usize> {
     let start = runs.iter().map(|run| run.start).min().unwrap_or(0);
     let end = runs.iter().map(|run| run.end).max().unwrap_or(0);
     start..end
 }
 
-/// Picks the shallowest parse that serves `columns`: whole message if any needs the body, none if
-/// no column needs parsing, otherwise headers only, with just the needed ones decoded.
 fn depth_for(columns: &[Column]) -> Depth {
     if columns.iter().any(Column::needs_body) {
         return Depth::Whole(builtin_table_with_raw_received(MessageParser::new()));
@@ -306,8 +271,6 @@ fn depth_for(columns: &[Column]) -> Depth {
     }))
 }
 
-/// The header `column` reads and how to decode it, or `None` when the column needs no header
-/// decoded: it reads the raw bytes, offsets, the body, or a header kept as raw text.
 fn header_form(column: &Column) -> Option<(HeaderName<'static>, HeaderForm)> {
     column.header_form()
 }
@@ -333,10 +296,8 @@ mod tests {
     use crate::mailbox::{Mailbox, Selection};
     use crate::sink::{Destination, DestinationKind, Staged};
 
-    /// A bound only a broken implementation reaches: it turns a hang into a failure.
     const STUCK: Duration = Duration::from_secs(60);
 
-    /// Holds the extraction job whose first message is `held_start` until the test releases it.
     #[derive(Debug)]
     struct Hold {
         gate: Mutex<Receiver<()>>,
@@ -356,7 +317,6 @@ mod tests {
         }
     }
 
-    /// Counts the extraction jobs that have started.
     #[derive(Debug, Default)]
     struct Started(AtomicUsize);
 
@@ -366,12 +326,11 @@ mod tests {
         }
     }
 
-    /// Accepts any destination and writes nothing, so only the reader can fail an export.
     #[derive(Debug)]
     struct Discard;
 
     impl Exporter for Discard {
-        fn accepts(&self, _kind: DestinationKind) -> bool {
+        fn accepts_destination_kind(&self, _kind: DestinationKind) -> bool {
             true
         }
 
@@ -387,7 +346,7 @@ mod tests {
             Ok(0)
         }
 
-        fn write(
+        fn write_batch(
             &mut self,
             _batch: &RecordBatch,
             _staged: &mut Staged,
@@ -495,7 +454,7 @@ mod tests {
             Destination::Stream(Box::new(sink())),
         )
         .selection(Selection::Positions(vec![1, 2]))
-        .run(Box::new(Discard))
+        .commit(Box::new(Discard))
         .expect_err("a batch that cannot be assembled fails the export");
         assert!(
             matches!(&error, MboxTurboError::Arrow { positions, .. } if *positions == (1..3)),

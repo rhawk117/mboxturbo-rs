@@ -1,22 +1,12 @@
-//! Parses the `WHEN` of `--since` and `--until` into unix seconds.
-//!
-//! A `WHEN` is an RFC 3339 timestamp with an offset, such as `2024-01-01T09:30:00+02:00`, with
-//! optional fractional seconds, or a plain date `YYYY-MM-DD` read as midnight UTC. A fractional
-//! second rounds up to the next whole second, as the Python `select` bounds do.
-
 use std::fmt;
 
 use mboxturbo::{DateBounds, days_from_civil};
 
-/// Seconds in a day.
 const SECONDS_PER_DAY: i64 = 86_400;
 
-/// A `--since` or `--until` value that is neither a date nor an RFC 3339 timestamp.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct DateError {
-    /// The flag that carried the value, with its dashes.
     flag: &'static str,
-    /// The rejected text.
     value: String,
 }
 
@@ -35,11 +25,6 @@ impl fmt::Display for DateError {
     }
 }
 
-/// The bounds named by the `--since` and `--until` values.
-///
-/// # Errors
-///
-/// A [`DateError`] naming the flag and value of the first one that does not parse.
 pub(crate) fn bounds(since: Option<&str>, until: Option<&str>) -> Result<DateBounds, DateError> {
     Ok(DateBounds::new(
         since.map(|text| parse("--since", text)).transpose()?,
@@ -47,7 +32,6 @@ pub(crate) fn bounds(since: Option<&str>, until: Option<&str>) -> Result<DateBou
     ))
 }
 
-/// Unix seconds of `text`, the value of `flag`.
 fn parse(flag: &'static str, text: &str) -> Result<i64, DateError> {
     seconds(text).ok_or_else(|| DateError {
         flag,
@@ -55,7 +39,6 @@ fn parse(flag: &'static str, text: &str) -> Result<i64, DateError> {
     })
 }
 
-/// Unix seconds of a plain date or an RFC 3339 timestamp; `None` when `text` is neither.
 fn seconds(text: &str) -> Option<i64> {
     let Some((date, rest)) = text.split_once(['T', 't']) else {
         return days(text)?.checked_mul(SECONDS_PER_DAY);
@@ -67,8 +50,6 @@ fn seconds(text: &str) -> Option<i64> {
         .checked_sub(offset)
 }
 
-/// Splits `rest`, the part of a timestamp after the `T`, into its clock and its offset from UTC
-/// in seconds.
 fn split_zone(rest: &str) -> Option<(&str, i64)> {
     if let Some(clock) = rest.strip_suffix(['Z', 'z']) {
         return Some((clock, 0));
@@ -77,7 +58,6 @@ fn split_zone(rest: &str) -> Option<(&str, i64)> {
     Some((clock, offset(zone)?))
 }
 
-/// Seconds east of UTC of a `+HH:MM` or `-HH:MM` offset.
 fn offset(zone: &str) -> Option<i64> {
     let (sign, digits) = if let Some(digits) = zone.strip_prefix('+') {
         (1, digits)
@@ -91,7 +71,6 @@ fn offset(zone: &str) -> Option<i64> {
         .checked_mul(sign)
 }
 
-/// Seconds since midnight of `HH:MM:SS` with optional fractional seconds, rounded up.
 fn clock_seconds(clock: &str) -> Option<i64> {
     let (whole, fraction) = clock
         .split_once('.')
@@ -110,8 +89,6 @@ fn clock_seconds(clock: &str) -> Option<i64> {
         .checked_add(rounding(fraction)?)
 }
 
-/// One second when `fraction`, the digits after the decimal point, is not zero, otherwise none;
-/// `None` when it is not digits.
 fn rounding(fraction: Option<&str>) -> Option<i64> {
     let Some(digits) = fraction else {
         return Some(0);
@@ -122,7 +99,6 @@ fn rounding(fraction: Option<&str>) -> Option<i64> {
     Some(i64::from(digits.bytes().any(|byte| byte != b'0')))
 }
 
-/// Days since 1970-01-01 of a `YYYY-MM-DD` date; `None` when it is not a real calendar date.
 fn days(date: &str) -> Option<i64> {
     let mut parts = date.split('-');
     let year = digits(parts.next()?, 4)?;
@@ -134,7 +110,6 @@ fn days(date: &str) -> Option<i64> {
     days_from_civil(year, month, day)
 }
 
-/// How many days `month` of `year` has; `None` for a month outside 1 to 12.
 const fn month_length(year: i64, month: i64) -> Option<i64> {
     let leap = year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0);
     match month {
@@ -145,7 +120,6 @@ const fn month_length(year: i64, month: i64) -> Option<i64> {
     }
 }
 
-/// `text` as a number when it is exactly `width` ASCII digits.
 fn digits(text: &str, width: usize) -> Option<i64> {
     if text.len() != width {
         return None;
@@ -157,7 +131,6 @@ fn digits(text: &str, width: usize) -> Option<i64> {
     })
 }
 
-/// Two ASCII digits as a number no greater than `max`.
 fn bounded(text: &str, max: i64) -> Option<i64> {
     digits(text, 2).filter(|&number| number <= max)
 }

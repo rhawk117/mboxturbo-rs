@@ -39,6 +39,8 @@ id = "check-executables-have-shebangs"
 
 [[repos.hooks]]
 id = "check-shebang-scripts-are-executable"
+# A Rust file may open with an inner attribute such as `#![expect(...)]`, which is not a shebang.
+exclude = '\.rs$'
 
 [[repos.hooks]]
 id = "check-symlinks"

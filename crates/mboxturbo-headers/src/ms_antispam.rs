@@ -1,11 +1,3 @@
-//! Parser for the Microsoft antispam headers `X-Forefront-Antispam-Report` and
-//! `X-Microsoft-Antispam`.
-//!
-//! Both headers are `KEY:VALUE` entries separated by `;`, such as `SCL:1;CIP:192.0.2.10;SRV:;`.
-//! The values are not RFC 5322 structured text (an `SFS` value is a run of parenthesised rule
-//! numbers, not a comment), so the value is split on raw bytes instead of going through
-//! [`crate::shared::tokenize`].
-
 use std::borrow::Cow;
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -28,13 +20,9 @@ pub struct MsEntry<'src> {
 /// A parsed Microsoft antispam header value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MsAntispam<'src> {
-    /// The first `BCL` entry when its value is an integer from 0 to 255.
     bcl: Option<u8>,
-    /// The first `CIP` entry when its value is an IP address.
     client_ip: Option<IpAddr>,
-    /// Every entry in header order, repeated keys and unknown keys included.
     entries: Vec<MsEntry<'src>>,
-    /// The first `SCL` entry when its value is an integer from -128 to 127.
     scl: Option<i8>,
 }
 
@@ -132,7 +120,6 @@ impl MsAntispam<'_> {
         self.text("SFV")
     }
 
-    /// The value of the first entry named `key`, empty when the entry has no value.
     fn text(&self, key: &str) -> Option<&str> {
         self.get(key).map(|entry| entry.value.as_ref())
     }
@@ -167,7 +154,6 @@ pub fn parse_ms_antispam(value: &[u8]) -> Parsed<MsAntispam<'_>> {
     Parsed::new(parsed, issues)
 }
 
-/// Reads every entry of `value`; a segment that is not an entry costs one issue.
 fn read_entries<'src>(value: &'src [u8], issues: &mut Vec<Issue>) -> Vec<MsEntry<'src>> {
     let mut entries = Vec::new();
     for (offset, body) in segments(value) {
@@ -186,8 +172,6 @@ fn read_entries<'src>(value: &'src [u8], issues: &mut Vec<Issue>) -> Vec<MsEntry
     entries
 }
 
-/// The non-blank `;` segments of `value` with whitespace trimmed, each with the byte offset
-/// of its first byte.
 fn segments(value: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     let mut start = 0_usize;
     value
@@ -202,7 +186,6 @@ fn segments(value: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
         .filter(|(_, body)| !body.is_empty())
 }
 
-/// Splits `body` on its first `:`; none when there is no `:` or the key is empty.
 fn entry<'src>(body: &'src [u8], offset: usize, issues: &mut Vec<Issue>) -> Option<MsEntry<'src>> {
     let colon = body.iter().position(|byte| *byte == b':')?;
     let (name, rest) = body.split_at(colon);
@@ -218,7 +201,6 @@ fn entry<'src>(body: &'src [u8], offset: usize, issues: &mut Vec<Issue>) -> Opti
     })
 }
 
-/// Decodes `bytes` as UTF-8, reporting at `offset` when bytes had to be replaced.
 fn text<'src>(bytes: &'src [u8], offset: usize, issues: &mut Vec<Issue>) -> Cow<'src, str> {
     let decoded = String::from_utf8_lossy(bytes);
     if matches!(decoded, Cow::Owned(_)) {
@@ -227,7 +209,6 @@ fn text<'src>(bytes: &'src [u8], offset: usize, issues: &mut Vec<Issue>) -> Cow<
     decoded
 }
 
-/// The first entry named `key` read as `T`; a value that does not parse is reported at the key.
 fn typed<T>(entries: &[MsEntry<'_>], key: &str, issues: &mut Vec<Issue>) -> Option<T>
 where
     T: FromStr,

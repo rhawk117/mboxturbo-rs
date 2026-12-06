@@ -16,4 +16,6 @@ pub use self::ipc_sink::IpcExporter;
 pub use self::jsonl_sink::JsonlExporter;
 pub use self::mbox_sink::MboxExporter;
 pub use self::parquet::ParquetExporter;
-pub use self::staging::{Destination, DestinationKind, ExportSummary, Output, Overwrite, Staged};
+pub use self::staging::{
+    Destination, DestinationKind, DestinationSink, ExportSummary, Overwrite, Staged,
+};

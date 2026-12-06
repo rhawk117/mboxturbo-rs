@@ -1,5 +1,3 @@
-//! An mbox file mapped read-only together with its message index.
-
 mod builder;
 mod date_bounds;
 pub(crate) mod selection;
@@ -19,29 +17,19 @@ use crate::error::MboxTurboError;
 use crate::hint;
 use crate::index::{BlockSize, Cursor, Fingerprint, Index};
 use crate::mapping::map_read_only;
-use crate::message::Message;
+use crate::message::MboxMessage;
 
-/// The line that opens every message.
 const SEPARATOR: &[u8; 5] = b"From ";
 
-/// The line feed that ends a message followed by the separator of the next one: the six bytes
-/// around every message start but the first.
 const SEPARATOR_AFTER_LINE: &[u8; 6] = b"\nFrom ";
 
-/// An index cursor for a walk over rows, with the span of the row it handed out last.
-///
-/// Both ends of that span were checked against the mapped bytes, or answered by a rebuild, so
-/// the next row, forwards or backwards, checks only the boundary it does not share with it.
 #[derive(Debug)]
 struct Walk<'index> {
-    /// The span of the last row handed out, or `None` before the first.
     checked: Option<Range<usize>>,
-    /// The cursor answering each row's span from this mailbox's index.
     cursor: Cursor<'index>,
 }
 
 impl<'index> Walk<'index> {
-    /// A walk with no row handed out yet.
     const fn new(cursor: Cursor<'index>) -> Self {
         Self {
             checked: None,
@@ -52,20 +40,15 @@ impl<'index> Walk<'index> {
 
 /// An mbox file mapped read-only, with the byte offset of every message.
 ///
-/// The file must not be modified or truncated while the mailbox, or any [`Message`] taken
+/// The file must not be modified or truncated while the mailbox, or any [`MboxMessage`] taken
 /// from it, is alive. The same holds for an index file passed to [`Mailbox::open_cached`], which
 /// this crate only ever replaces by renaming a new file over it.
 #[derive(Debug)]
 pub struct Mailbox {
-    /// Whether stored spans are checked against `contents` before they are handed out.
     check: BoundaryCheck,
-    /// The read-only mapping, shared with every [`Message`] taken from this mailbox.
     contents: Arc<Mmap>,
-    /// Start offsets of the messages within `contents`.
     index: Index,
-    /// Whether opening loaded `index` or built it, as reported by [`Mailbox::index_origin`].
     origin: IndexOrigin,
-    /// Where `index` came from, as reported by [`Mailbox::index_source`].
     source: IndexSource,
 }
 
@@ -74,7 +57,7 @@ pub struct Mailbox {
 #[non_exhaustive]
 pub struct ParsedBatch {
     /// Every existing message in the requested range, in position order, failed parses included.
-    pub messages: Vec<Message>,
+    pub messages: Vec<MboxMessage>,
     /// Mailbox positions, ascending, whose full parse produced nothing. This includes a message
     /// whose parser panicked, which is contained and reported the same way as a message with no
     /// MIME part.
@@ -99,29 +82,21 @@ impl From<DateRange> for Selection {
     }
 }
 
-/// A mapped file with its fingerprint, before an index is attached.
 #[derive(Debug)]
 pub(crate) struct Mapped {
-    /// The read-only mapping of the whole file, shared with the index for a rebuild.
     contents: Arc<Mmap>,
-    /// Identity of the mapped bytes, which a cached index must match to be reused.
     fingerprint: Fingerprint,
 }
 
 impl Mapped {
-    /// Builds a fresh index over the mapping, with blocks of `block_size` messages.
     pub(crate) fn build(&self, block_size: BlockSize) -> Index {
-        Index::build_with(Arc::clone(&self.contents), self.fingerprint, block_size)
+        Index::build_in_blocks(Arc::clone(&self.contents), self.fingerprint, block_size)
     }
 
-    /// Loads the index saved at `index_path`, which must match this mapping's fingerprint.
     pub(crate) fn load(&self, index_path: &Path) -> Result<Index, MboxTurboError> {
         Index::load(index_path, Arc::clone(&self.contents), self.fingerprint)
     }
 
-    /// Loads the sidecar index of the mbox at `mbox` saved at `sidecar`, which must match this
-    /// mapping's fingerprint, and refuses it, mapping nothing, unless it is a regular file owned
-    /// by the mbox's owner. See [`Index::load_trusted`].
     pub(crate) fn load_sidecar(
         &self,
         sidecar: &Path,
@@ -130,9 +105,6 @@ impl Mapped {
         Index::load_trusted(sidecar, mbox, Arc::clone(&self.contents), self.fingerprint)
     }
 
-    /// Opens and maps `path`, fingerprinting what was mapped.
-    ///
-    /// Fails with [`MboxTurboError::Io`] when the file cannot be opened or mapped.
     pub(crate) fn open(path: &Path) -> Result<Self, MboxTurboError> {
         let file = File::open(path).map_err(|source| MboxTurboError::io(path, source))?;
         #[expect(
@@ -154,7 +126,6 @@ impl Mapped {
         })
     }
 
-    /// Attaches an index that was already validated against this mapping's fingerprint.
     pub(crate) fn with_index(
         self,
         index: Index,
@@ -172,44 +143,30 @@ impl Mapped {
 }
 
 impl Mailbox {
-    /// `span` as a span whose ends were checked: itself when it lies inside the mapping, which
-    /// [`Mailbox::on_boundaries`] reads, else `None`, since a span past the end passes that
-    /// check unread.
     #[inline]
     fn as_checked(&self, span: &Range<usize>) -> Option<Range<usize>> {
         (span.end <= self.contents.len()).then(|| span.clone())
     }
 
-    /// The bytes of `span`, or an empty span and slice when the index has no span inside the
-    /// file contents.
     fn bounded(&self, span: Option<Range<usize>>) -> (Range<usize>, &[u8]) {
         span.and_then(|inside| Some((inside.clone(), self.contents.get(inside)?)))
             .unwrap_or((0..0, &[]))
     }
 
-    /// The checked span of the message at `position`, with no boundary known to be checked yet.
     fn checked_span(&self, position: usize) -> Option<Range<usize>> {
         self.confirmed(position, self.index.span(position), None)
     }
 
-    /// This mailbox with its stored spans checked, or not, as `check` says.
     pub(crate) const fn checking(mut self, check: BoundaryCheck) -> Self {
         self.check = check;
         self
     }
 
-    /// Narrows `positions` to the messages that exist. A range that starts past the end becomes
-    /// empty and sits at the end, never inverted.
     pub(crate) fn clamped(&self, positions: Range<usize>) -> Range<usize> {
         let end = positions.end.min(self.len());
         positions.start.min(end)..end
     }
 
-    /// `span`, the index's answer for `position`, when it still sits on message boundaries of
-    /// the mapped bytes; an end of `checked` counts as one without being read again. Otherwise
-    /// the file was rewritten under an index that its fingerprint still accepted, so the index
-    /// is rebuilt (once, however many callers fail) and answers again from the rescan. A span
-    /// that failed the check is never returned.
     #[inline]
     fn confirmed(
         &self,
@@ -246,8 +203,6 @@ impl Mailbox {
         self.dates_among(0..self.len(), bounds)
     }
 
-    /// [`Mailbox::date_range`] over `candidates`, which must all be below the mailbox length:
-    /// the candidates inside the bounds, in the order given, and how many of them are undated.
     pub(crate) fn dates_among(
         &self,
         candidates: impl IntoIterator<Item = usize>,
@@ -305,8 +260,6 @@ impl Mailbox {
         self.index.is_empty()
     }
 
-    /// Whether `offset` is where a message starts: the first byte or the one after a line feed,
-    /// with a `From ` separator there.
     #[inline]
     fn is_start(&self, offset: usize) -> bool {
         offset.checked_sub(1).map_or_else(
@@ -320,7 +273,6 @@ impl Mailbox {
     }
 
     /// Raw bytes of every message, in file order.
-    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> + DoubleEndedIterator {
         let mut walk = Walk::new(self.index.cursor());
         (0..self.len()).map(move |position| self.walk_row(&mut walk, position).1)
@@ -335,15 +287,11 @@ impl Mailbox {
 
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
-    pub fn message(&self, position: usize) -> Option<Message> {
+    pub fn message(&self, position: usize) -> Option<MboxMessage> {
         let span = self.checked_span(position)?;
-        Some(Message::new(Arc::clone(&self.contents), span))
+        Some(MboxMessage::new(Arc::clone(&self.contents), span))
     }
 
-    /// Whether `span` starts at a message start and ends at one or at the end of the mapping.
-    /// An offset that is an end of `checked`, a span whose ends were both checked already, is
-    /// taken as a boundary without reading it. A span outside the mapping passes, because
-    /// [`Mailbox::bounded`] already turns it into an empty message.
     #[inline]
     fn on_boundaries(&self, span: &Range<usize>, checked: Option<&Range<usize>>) -> bool {
         let length = self.contents.len();
@@ -409,12 +357,12 @@ impl Mailbox {
     /// produced nothing.
     #[must_use]
     pub fn parse_batch(&self, positions: Range<usize>) -> ParsedBatch {
-        let parsed: Vec<(usize, bool, Message)> = self
+        let parsed: Vec<(usize, bool, MboxMessage)> = self
             .clamped(positions)
             .into_par_iter()
             .map(|position| {
                 let (span, _raw) = self.row(position);
-                let message = Message::new(Arc::clone(&self.contents), span);
+                let message = MboxMessage::new(Arc::clone(&self.contents), span);
                 (position, message.parse(), message)
             })
             .collect();
@@ -444,28 +392,10 @@ impl Mailbox {
         self.contents.get(self.checked_span(position)?)
     }
 
-    /// The span and raw bytes of the message at `position`, which must be below `len()`.
-    ///
-    /// The index answers every position below its count with a span inside the mapping, except
-    /// one that a forged index file claimed and the rescan it triggered then disowned: a header
-    /// with a valid checksum and this mailbox's fingerprint can claim more messages than the
-    /// mailbox holds. Such a position yields an empty span at 0 and an empty slice, so iterators
-    /// sized from the claimed count still end without a panic.
     fn row(&self, position: usize) -> (Range<usize>, &[u8]) {
         self.bounded(self.checked_span(position))
     }
 
-    /// The span and raw bytes of every message in `positions`, clamped to the messages that
-    /// exist, as `(position, span, raw)`.
-    ///
-    /// Yields one item for every clamped position and never skips one. The index answers every
-    /// position below its count with a span inside the mapping, apart from a position a forged
-    /// index claimed and its rescan disowned, which yields an empty span and slice. A built index
-    /// takes its starts from the scanner, which emits them ascending and each below the
-    /// mapping's length. A cached index is accepted only when its fingerprint, which includes
-    /// the length, matches the mapping's; each of its blocks is checked on first use, and a
-    /// block that fails its checksum or places a message outside the mapping makes
-    /// the index answer from a rescan instead.
     pub(crate) fn rows(
         &self,
         positions: Range<usize>,
@@ -477,8 +407,6 @@ impl Mailbox {
         })
     }
 
-    /// [`Mailbox::row`] with the span answered by `walk`'s cursor, which must walk this
-    /// mailbox's index, checking only the boundary the row does not share with `walk`'s last.
     #[inline]
     fn walk_row(&self, walk: &mut Walk<'_>, position: usize) -> (Range<usize>, &[u8]) {
         let span = self.confirmed(position, walk.cursor.span(position), walk.checked.as_ref());
@@ -605,7 +533,6 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         assert_eq!(mailbox.len(), 3, "the rebuilt index reports the true count");
     }
 
-    /// A mailbox of 120 messages, long enough that the fingerprint samples miss its middle.
     fn long_mbox() -> String {
         let mut contents = String::new();
         for number in 0_u32..120 {
@@ -619,8 +546,6 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         contents
     }
 
-    /// Rewrites `mbox` in place so message 60 no longer starts where it did, keeping its length,
-    /// modification time and first and last 4 KiB, so a saved index of it still loads.
     fn move_message_sixty(mbox: &Path, original: String) {
         let modified = fs::metadata(mbox)
             .and_then(|metadata| metadata.modified())
@@ -641,8 +566,6 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             .expect("the modification time is restored");
     }
 
-    /// Review finding MV-1: a span stored before a concurrent rebuild, and so failing the check
-    /// once the rebuild ran, is answered from the rebuilt index instead of being handed out.
     #[test]
     fn a_stale_span_checked_after_a_rebuild_comes_back_as_the_rebuilt_span() {
         let dir = TempDir::new().expect("a temporary directory is created");

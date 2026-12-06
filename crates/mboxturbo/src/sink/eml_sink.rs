@@ -1,5 +1,3 @@
-//! The EML directory sink of the export driver.
-
 use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write as _};
@@ -21,24 +19,16 @@ use crate::columns::Column;
 use crate::error::MboxTurboError;
 use crate::export::Exporter;
 use crate::sink::encode::{column_index, optional_index};
-use crate::sink::staging::{DestinationKind, MANIFEST, Output, Staged};
+use crate::sink::staging::{DestinationKind, DestinationSink, MANIFEST, Staged};
 use crate::width::{narrow, widen};
 
-/// What error messages call this sink.
 const SINK: &str = "EML";
-/// The byte that ends a line.
 const NEWLINE: u8 = b'\n';
-/// The byte that quotes a `From ` line in mboxrd.
 const QUOTE: u8 = b'>';
-/// What a `From ` line starts with once its quoting is removed.
 const FROM: &[u8] = b"From ";
-/// What every `>+From ` line holds, so a body without it has no line to unquote.
 const QUOTED_FROM: &[u8] = b">From ";
-/// Microseconds in a second.
 const MICROS_PER_SECOND: i64 = 1_000_000;
-/// The most threads that write files at once.
 const MAX_WORKERS: usize = 8;
-/// The fewest files a worker is given, so a small batch is not spread over threads.
 const MIN_FILES_PER_WORKER: usize = 64;
 
 /// Writes each selected message to its own `.eml` file in a directory, plus a `manifest.jsonl`.
@@ -54,14 +44,11 @@ const MIN_FILES_PER_WORKER: usize = 64;
 /// destinations are accepted.
 #[derive(Debug)]
 pub struct EmlExporter {
-    /// The manifest, open between `begin` and `finish`.
     manifest: Option<BufWriter<File>>,
-    /// Digits in a file name's position.
     width: usize,
 }
 
 impl EmlExporter {
-    /// The file name of the message at `position`.
     fn file_name(&self, position: u64) -> String {
         format!("{position:0width$}.eml", width = self.width)
     }
@@ -76,7 +63,6 @@ impl EmlExporter {
         }
     }
 
-    /// Appends one manifest line.
     fn write_entry(&mut self, entry: &Value, label: Option<&Path>) -> Result<(), MboxTurboError> {
         let Some(manifest) = self.manifest.as_mut() else {
             return Err(MboxTurboError::write_failure(
@@ -93,15 +79,15 @@ impl EmlExporter {
 }
 
 impl Exporter for EmlExporter {
-    fn accepts(&self, kind: DestinationKind) -> bool {
+    fn accepts_destination_kind(&self, kind: DestinationKind) -> bool {
         kind == DestinationKind::Directory
     }
 
     fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
         column_index(schema, &Column::Raw, SINK).map(drop)?;
         column_index(schema, &Column::Position, SINK).map(drop)?;
-        let Output::Directory(directory) = staged.output() else {
-            // `accepts` refuses every other destination
+        let DestinationSink::Directory(directory) = staged.sink() else {
+            // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
         let path = directory.join(MANIFEST);
@@ -118,11 +104,15 @@ impl Exporter for EmlExporter {
         Ok(0)
     }
 
-    fn write(&mut self, batch: &RecordBatch, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+    fn write_batch(
+        &mut self,
+        batch: &RecordBatch,
+        staged: &mut Staged,
+    ) -> Result<u64, MboxTurboError> {
         let columns = Columns::new(batch)?;
         let label = staged.target().map(Path::to_path_buf);
-        let Output::Directory(directory) = staged.output() else {
-            // `accepts` refuses every other destination
+        let DestinationSink::Directory(directory) = staged.sink() else {
+            // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
         let mut files = Vec::with_capacity(batch.num_rows());
@@ -147,35 +137,23 @@ impl Exporter for EmlExporter {
     }
 }
 
-/// A message's position and its stored bytes, `From ` separator line and quoting included.
 type Message<'batch> = (u64, &'batch [u8]);
 
-/// One message's file, ready to write.
 struct EmlFile<'batch> {
-    /// The file name, as the manifest lists it.
     name: String,
-    /// Where the file goes.
     path: PathBuf,
-    /// The message's position.
     position: u64,
-    /// The stored message bytes, `From ` separator line and quoting included.
     raw: &'batch [u8],
 }
 
-/// The columns of a batch that the sink reads.
 struct Columns<'batch> {
-    /// `date`, when extracted.
     dates: Option<&'batch TimestampMicrosecondArray>,
-    /// `message_id`, when extracted.
     ids: Option<&'batch StringArray>,
-    /// `position`.
     positions: &'batch UInt64Array,
-    /// `raw`.
     raws: &'batch LargeBinaryArray,
 }
 
 impl<'batch> Columns<'batch> {
-    /// The manifest object of the message at `row`.
     fn entry(&self, row: usize, position: u64, file: &str) -> Value {
         let message_id = self
             .ids
@@ -193,7 +171,6 @@ impl<'batch> Columns<'batch> {
         })
     }
 
-    /// The position and the stored bytes of the message at `row`.
     fn message(&self, row: usize) -> Result<Message<'batch>, MboxTurboError> {
         if self.raws.is_null(row) || self.positions.is_null(row) {
             return Err(self.null_error(row));
@@ -201,7 +178,6 @@ impl<'batch> Columns<'batch> {
         Ok((self.positions.value(row), self.raws.value(row)))
     }
 
-    /// The columns of `batch`, or an Arrow schema error naming a missing `raw` or `position`.
     fn new(batch: &'batch RecordBatch) -> Result<Self, MboxTurboError> {
         let schema = batch.schema();
         Ok(Self {
@@ -221,8 +197,6 @@ impl<'batch> Columns<'batch> {
         })
     }
 
-    /// The error for a null `raw` or `position` value at `row`, naming the message's mailbox
-    /// position, or the batch row when the position itself is null.
     fn null_error(&self, row: usize) -> MboxTurboError {
         let start = if self.positions.is_null(row) {
             row
@@ -238,9 +212,6 @@ impl<'batch> Columns<'batch> {
     }
 }
 
-/// `raw` without its `From ` separator line, with one `>` removed from each `>+From ` line.
-///
-/// Borrows the body when no line is quoted, which is most messages, and copies it otherwise.
 fn unquote(raw: &[u8]) -> Cow<'_, [u8]> {
     // A message with no newline, or whose first line ends the bytes, has no body, so empty is
     // the right body; `end` indexes a byte of `raw`, so `get` is never out of range.
@@ -261,7 +232,6 @@ fn unquote(raw: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(out)
 }
 
-/// Whether `line` matches `>+From `.
 fn is_quoted_from(line: &[u8]) -> bool {
     let quotes = line.iter().take_while(|byte| **byte == QUOTE).count();
     quotes > 0
@@ -270,18 +240,12 @@ fn is_quoted_from(line: &[u8]) -> bool {
             .is_some_and(|rest| rest.starts_with(FROM))
 }
 
-/// Writes the unquoted bytes of `file` to its path and returns how many there were.
 fn write_file(file: &EmlFile<'_>) -> Result<u64, MboxTurboError> {
     let eml = unquote(file.raw);
     fs::write(&file.path, &eml).map_err(|source| MboxTurboError::io(&file.path, source))?;
     Ok(widen(eml.len()))
 }
 
-/// Writes each file of `files` from up to [`MAX_WORKERS`] scoped threads, each taking a
-/// contiguous chunk, and returns the bytes written, or the first error by position order.
-///
-/// Every thread is joined before this returns, so no write is in flight afterwards; a chunk after
-/// the failing one may still have written its files.
 fn write_files(files: &[EmlFile<'_>]) -> Result<u64, MboxTurboError> {
     let available = thread::available_parallelism().map_or(1, usize::from);
     let workers = available
@@ -320,7 +284,6 @@ mod tests {
     use super::Columns;
     use crate::error::MboxTurboError;
 
-    /// A batch of two messages at mailbox positions 5 and 7, the second with `second_raw`.
     fn batch(second_raw: Option<&[u8]>, second_position: Option<u64>) -> RecordBatch {
         let schema = Arc::new(Schema::new(vec![
             Field::new("position", DataType::UInt64, true),

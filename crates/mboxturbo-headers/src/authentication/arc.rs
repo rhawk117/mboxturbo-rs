@@ -1,9 +1,3 @@
-//! Grouping of the ARC headers of one message into sets (RFC 8617).
-//!
-//! Each hop adds an `ARC-Seal`, an `ARC-Message-Signature` and an `ARC-Authentication-Results`
-//! header that share an `i=` instance number. The first two are DKIM tag lists; the third is
-//! `i=N;` followed by an `Authentication-Results` body.
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -12,7 +6,6 @@ use crate::shared::{
     ArcPart, ArcProblem, Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, TrustSet, bound,
 };
 
-/// Highest instance number RFC 8617 allows.
 const MAX_INSTANCE: u8 = 50;
 
 /// The value of one ARC header, tagged with the header it came from.
@@ -42,7 +35,6 @@ pub enum ChainValidation<'src> {
 }
 
 impl<'src> ChainValidation<'src> {
-    /// Reads a `cv=` value, matching `none`, `pass` and `fail` without regard to case.
     const fn from_text(text: &'src str) -> Self {
         if text.eq_ignore_ascii_case("none") {
             Self::None
@@ -70,13 +62,9 @@ impl<'src> ChainValidation<'src> {
 /// The ARC headers that share one instance number; any of the three may be absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArcSet<'src> {
-    /// The `ARC-Authentication-Results` of this instance.
     authentication_results: Option<AuthenticationResults<'src>>,
-    /// The instance number, 1 to 50.
     instance: u8,
-    /// The `ARC-Message-Signature` tags of this instance.
     message_signature: Option<TagList<'src>>,
-    /// The `ARC-Seal` tags of this instance.
     seal: Option<TagList<'src>>,
 }
 
@@ -97,7 +85,6 @@ impl<'src> ArcSet<'src> {
         Some(ChainValidation::from_text(tag.value()))
     }
 
-    /// An empty set for `instance`.
     const fn empty(instance: u8) -> Self {
         Self {
             authentication_results: None,
@@ -126,22 +113,16 @@ impl<'src> ArcSet<'src> {
     }
 }
 
-/// One header read into the slot it belongs to.
 enum Part<'src> {
-    /// An `ARC-Authentication-Results` body.
     Results(AuthenticationResults<'src>),
-    /// An `ARC-Seal` tag list.
     Seal(TagList<'src>),
-    /// An `ARC-Message-Signature` tag list.
     Signature(TagList<'src>),
 }
 
-/// Builds an [`IssueKind::ArcInstance`] issue.
 const fn arc_issue(instance: u8, problem: ArcProblem, offset: usize) -> Issue {
     Issue::new(IssueKind::ArcInstance { instance, problem }, offset)
 }
 
-/// Accepts `number` as an instance when it is 1 to 50, otherwise reports it at `offset`.
 fn check_instance(number: u32, offset: usize, issues: &mut Vec<Issue>) -> Option<u8> {
     let clamped = u8::try_from(number).map_or(u8::MAX, u8::from);
     if (1..=MAX_INSTANCE).contains(&clamped) {
@@ -151,7 +132,6 @@ fn check_instance(number: u32, offset: usize, issues: &mut Vec<Issue>) -> Option
     None
 }
 
-/// Reads the `i=` tag of a seal or message signature.
 fn read_tag_instance(list: &TagList<'_>, len: usize, issues: &mut Vec<Issue>) -> Option<u8> {
     let Some(tag) = list.get("i") else {
         issues.push(arc_issue(0, ArcProblem::MissingInstance, len));
@@ -164,7 +144,6 @@ fn read_tag_instance(list: &TagList<'_>, len: usize, issues: &mut Vec<Issue>) ->
     check_instance(number, tag.offset(), issues)
 }
 
-/// Reads a seal or message signature into its tag list and instance.
 fn read_tags<'src>(value: &'src [u8], issues: &mut Vec<Issue>) -> Option<(u8, TagList<'src>)> {
     let (list, found) = parse_tag_list(value).into_parts();
     issues.extend(found);
@@ -172,7 +151,6 @@ fn read_tags<'src>(value: &'src [u8], issues: &mut Vec<Issue>) -> Option<(u8, Ta
     Some((instance, list))
 }
 
-/// Offset of the first byte at or after `at` that is not ASCII whitespace.
 fn skip_space(value: &[u8], at: usize) -> usize {
     // An offset past the end has no bytes to skip, so the empty rest is the right answer.
     let rest = value.get(at..).unwrap_or(&[]);
@@ -183,12 +161,10 @@ fn skip_space(value: &[u8], at: usize) -> usize {
     )
 }
 
-/// The offset after `want` when it is the byte at `at`.
 fn byte_at(value: &[u8], at: usize, want: u8) -> Option<usize> {
     (value.get(at) == Some(&want)).then_some(at.saturating_add(1))
 }
 
-/// Reads the decimal number starting at `at` and returns it with the offset after it.
 fn read_number(value: &[u8], at: usize) -> Option<(u32, usize)> {
     let digits: Vec<u8> = value
         .get(at..)?
@@ -206,8 +182,6 @@ fn read_number(value: &[u8], at: usize) -> Option<(u32, usize)> {
     Some((number, at.saturating_add(digits.len())))
 }
 
-/// Splits `i=N;` from an `ARC-Authentication-Results` value, giving the number, where it
-/// starts and the offset of the text after the `;`.
 fn split_instance(value: &[u8]) -> Option<(u32, usize, usize)> {
     let tag = skip_space(value, 0);
     let equals = skip_space(value, byte_at(value, tag, b'i')?);
@@ -217,7 +191,6 @@ fn split_instance(value: &[u8]) -> Option<(u32, usize, usize)> {
     Some((number, start, body))
 }
 
-/// Reads an `ARC-Authentication-Results` value into its body and instance.
 fn read_results<'src>(
     value: &'src [u8],
     trust: Option<&TrustSet>,
@@ -240,7 +213,6 @@ fn read_results<'src>(
     Some((instance, results))
 }
 
-/// Reads one header into its instance and slot.
 fn read_header<'src>(
     header: ArcHeader<'src>,
     trust: Option<&TrustSet>,
@@ -258,7 +230,6 @@ fn read_header<'src>(
     }
 }
 
-/// Stores `value` in `slot`, or pushes `duplicate` and keeps the first.
 fn fill<T>(slot: &mut Option<T>, value: T, duplicate: Issue, issues: &mut Vec<Issue>) {
     if slot.is_some() {
         issues.push(duplicate);
@@ -267,7 +238,6 @@ fn fill<T>(slot: &mut Option<T>, value: T, duplicate: Issue, issues: &mut Vec<Is
     }
 }
 
-/// Puts `part` into the set for `instance`, creating the set when it is new.
 fn place<'src>(
     sets: &mut BTreeMap<u8, ArcSet<'src>>,
     instance: u8,
@@ -295,7 +265,6 @@ fn place<'src>(
     }
 }
 
-/// Reports each header kind `set` lacks.
 fn report_missing(set: &ArcSet<'_>, issues: &mut Vec<Issue>) {
     let parts = [
         (set.seal.is_none(), ArcPart::Seal),
@@ -313,8 +282,6 @@ fn report_missing(set: &ArcSet<'_>, issues: &mut Vec<Issue>) {
     }
 }
 
-/// Reports every instance from 1 to the highest present that has no set, and every set that
-/// is incomplete.
 fn audit(sets: &BTreeMap<u8, ArcSet<'_>>, issues: &mut Vec<Issue>) {
     let highest = sets.last_key_value().map_or(0, |(instance, _)| *instance);
     for instance in 1..=highest {
