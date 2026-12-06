@@ -644,6 +644,7 @@ mod tests {
         Python::initialize();
         let started = Instant::now();
         let (sender, receiver) = mpsc::channel();
+        // A send fails only once the receiver has timed out, and the test has already failed then.
         let _runner = thread::spawn(move || drop(sender.send(resumed_panic_of_worker())));
         let outcome = receiver
             .recv_timeout(Duration::from_secs(10))
