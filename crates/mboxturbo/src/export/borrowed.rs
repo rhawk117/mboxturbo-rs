@@ -76,6 +76,7 @@ impl<'run> Export<'run> {
             });
         }
         let schema = self.pipeline.schema();
+        let cancel = self.cancel.clone();
         let mut run = Run {
             bytes: 0,
             cancel: self.cancel,
@@ -87,7 +88,13 @@ impl<'run> Export<'run> {
         };
         run.exporter.begin(&schema, &mut run.staged)?;
         run.check_cancelled()?;
-        extract_batches_in_order(self.pipeline, self.mailbox, plan, |batch| run.write(&batch))?;
+        extract_batches_in_order(
+            self.pipeline,
+            self.mailbox,
+            plan,
+            cancel.as_ref(),
+            |batch| run.write(&batch),
+        )?;
         run.finish(started)
     }
 
