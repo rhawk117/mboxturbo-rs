@@ -309,30 +309,31 @@ mod export {
     }
 
     #[test]
-    fn a_stream_sink_ends_equal_to_the_selection_in_order() {
+    fn a_stream_sink_ends_equal_to_the_distinct_selection_in_mailbox_order() {
         let fixture = Fixture::new();
         let buffer = SharedBuffer(Arc::default());
         let positions = vec![5, 0, 3, 3, 6];
+        let distinct = [0, 3, 5, 6];
         let summary = fixture
             .export(Destination::Stream(Box::new(buffer.clone())))
-            .selection(Selection::Positions(positions.clone()))
+            .selection(Selection::Positions(positions))
             .commit(Box::new(StreamSink))
             .expect("the export succeeds");
 
         let raw = fixture.raw_messages();
-        let expected: Vec<u8> = positions
+        let expected: Vec<u8> = distinct
             .iter()
             .flat_map(|position| raw[*position].clone())
             .collect();
         assert_eq!(
             *buffer.0.lock().expect("buffer lock is not poisoned"),
             expected,
-            "the stream holds the selected raw bytes in selection order"
+            "the stream holds the selected raw bytes once each in mailbox order"
         );
         assert_eq!(
             summary.messages,
-            count(positions.len()),
-            "the selection's size is counted"
+            count(distinct.len()),
+            "the selection's size counts distinct positions"
         );
         assert_eq!(summary.path, None, "a stream has no path");
     }

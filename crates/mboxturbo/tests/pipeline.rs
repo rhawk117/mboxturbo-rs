@@ -539,7 +539,7 @@ body\n";
     }
 
     #[test]
-    fn selections_yield_exactly_their_positions_in_order_at_any_batch_size_and_thread_count() {
+    fn selections_yield_ranges_in_order_and_positions_once_in_mailbox_order_at_any_shape() {
         let fixture = numbered(20);
         let ranges = Selection::Ranges(vec![15..18, 2..5, 3..4, 7..7, 0..2]);
         let listed = Selection::Positions(vec![9, 9, 4, 3, 2, 19, 0, 1, 2]);
@@ -556,8 +556,8 @@ body\n";
             );
             assert_eq!(
                 selected(&fixture, &listed, batch_size, threads),
-                [9, 9, 4, 3, 2, 19, 0, 1, 2],
-                "listed positions keep order and repeats at batch {batch_size}, {threads} threads"
+                [0, 1, 2, 3, 4, 9, 19],
+                "distinct ascending positions at batch {batch_size}, {threads} threads"
             );
         }
     }
@@ -580,8 +580,8 @@ body\n";
         );
         assert_eq!(
             total(Selection::Positions(vec![7, 7, 1])),
-            3,
-            "repeats count"
+            2,
+            "repeats count once"
         );
         assert_eq!(
             pipeline.reader(&fixture.mailbox).total(),
@@ -638,15 +638,19 @@ body\n";
             .collect()
     }
 
-    /// The positions each selection yields, flattened, for a mailbox of `count` messages.
+    /// The positions each selection yields, flattened (listed positions once each, ascending), for
+    /// a mailbox of `count` messages.
     fn selections(count: usize) -> Vec<(Selection, Vec<usize>)> {
         let positions = vec![count.saturating_sub(1), 3, 3, 0, 7, 8, 9, 2, 1];
+        let mut distinct = positions.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
         // The last range is reversed on purpose: it selects nothing.
         let ranges = vec![5..12, 0..0, 20..count, 2..4, Range { start: 12, end: 5 }];
         let flat_ranges = ranges.iter().cloned().flatten().collect();
         vec![
             (Selection::All, (0..count).collect()),
-            (Selection::Positions(positions.clone()), positions),
+            (Selection::Positions(positions), distinct),
             (Selection::Ranges(ranges), flat_ranges),
         ]
     }

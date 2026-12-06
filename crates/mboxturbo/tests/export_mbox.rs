@@ -1,5 +1,5 @@
 //! The mbox sink writes the selected messages' stored bytes, so the exported file opens as a
-//! mailbox of the same messages in selection order.
+//! mailbox of the same messages in mailbox order.
 
 #[cfg(test)]
 mod export_mbox {
@@ -59,19 +59,19 @@ mod export_mbox {
     }
 
     #[test]
-    fn an_exported_selection_reopens_as_the_same_messages_in_selection_order() {
+    fn an_exported_selection_reopens_as_the_same_messages_in_mailbox_order() {
         let fixture = Fixture::new();
         drop(
             fixture
                 .export(vec![Column::Raw], Destination::File(fixture.target()))
-                .selection(Selection::Positions(vec![2, 0, 1]))
+                .selection(Selection::Positions(vec![2, 0, 1, 2]))
                 .commit(Box::new(MboxExporter::new()))
                 .expect("the export succeeds"),
         );
 
         let exported = Mailbox::open(fixture.target()).expect("the exported file opens");
         assert_eq!(exported.len(), 3, "one message per selected position");
-        for (position, source) in [2, 0, 1].into_iter().enumerate() {
+        for (position, source) in [0, 1, 2].into_iter().enumerate() {
             assert_eq!(
                 exported.raw(position).expect("the message exists"),
                 fixture.raw(source).as_slice(),
@@ -81,17 +81,17 @@ mod export_mbox {
     }
 
     #[test]
-    fn a_message_without_a_final_newline_gets_one_so_the_next_from_line_starts_a_line() {
+    fn a_message_without_a_final_newline_gets_one_appended_when_exported() {
         let fixture = Fixture::new();
         let summary = fixture
             .export(vec![Column::Raw], Destination::File(fixture.target()))
-            .selection(Selection::Positions(vec![3, 0]))
+            .selection(Selection::Positions(vec![3, 0, 3]))
             .commit(Box::new(MboxExporter::new()))
             .expect("the export succeeds");
 
-        let mut expected = fixture.raw(3);
+        let mut expected = fixture.raw(0);
+        expected.extend(fixture.raw(3));
         expected.push(b'\n');
-        expected.extend(fixture.raw(0));
         assert_eq!(
             fs::read(fixture.target()).expect("the target is readable"),
             expected,

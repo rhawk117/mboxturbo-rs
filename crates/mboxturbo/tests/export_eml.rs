@@ -188,12 +188,12 @@ mod export_eml {
     }
 
     #[test]
-    fn the_manifest_maps_positions_to_files_in_selection_order_with_nulls_for_missing_fields() {
+    fn the_manifest_maps_positions_to_files_in_mailbox_order_with_nulls_for_missing_fields() {
         let fixture = Fixture::new();
         drop(
             fixture
                 .export(all_columns(), Destination::Directory(fixture.target()))
-                .selection(Selection::Positions(vec![9, 5, 1]))
+                .selection(Selection::Positions(vec![9, 5, 1, 5]))
                 .commit(Box::new(EmlExporter::new(MESSAGES)))
                 .expect("the export succeeds"),
         );
@@ -201,13 +201,13 @@ mod export_eml {
         assert_eq!(
             fixture.manifest(),
             [
-                json!({"position": 9_u64, "file": "09.eml", "message_id": "m9@example.com",
-                    "date": "2024-01-01T08:00:09Z"}),
-                json!({"position": 5_u64, "file": "05.eml", "message_id": null, "date": null}),
                 json!({"position": 1_u64, "file": "01.eml", "message_id": "m1@example.com",
                     "date": "2024-01-01T08:00:01Z"}),
+                json!({"position": 5_u64, "file": "05.eml", "message_id": null, "date": null}),
+                json!({"position": 9_u64, "file": "09.eml", "message_id": "m9@example.com",
+                    "date": "2024-01-01T08:00:09Z"}),
             ],
-            "one object per message in selection order, null where the message has none"
+            "one object per message in mailbox order, null where the message has none"
         );
     }
 

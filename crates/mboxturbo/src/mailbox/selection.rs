@@ -13,7 +13,12 @@ use crate::error::MboxTurboError;
 pub enum Selection {
     /// Every message, in mailbox order.
     All,
-    /// Exactly these positions, in this order; repeats and descending order are kept.
+    /// Exactly these positions, each once, in ascending mailbox order.
+    ///
+    /// The positions may be given in any order and may repeat; repeats collapse, so the
+    /// selection size counts distinct positions. A position past the end of the mailbox is
+    /// reported as [`PositionOutOfRange`](crate::MboxTurboError::PositionOutOfRange), naming the
+    /// first such position in the order given, before any message is read.
     Positions(Vec<usize>),
     /// The positions of each range in turn; empty ranges contribute nothing and ranges may
     /// repeat or descend relative to one another.
@@ -33,7 +38,7 @@ impl Selection {
         let runs = match self {
             Self::All => return Ok(Plan::whole(len)),
             Self::Ranges(ranges) => checked_ranges(ranges, len)?,
-            Self::Positions(positions) => checked_positions(&positions, len)?,
+            Self::Positions(positions) => checked_positions(positions, len)?,
         };
         Ok(Plan::new(runs))
     }
@@ -103,12 +108,19 @@ fn checked_ranges(
     )
 }
 
-fn checked_positions(positions: &[usize], len: usize) -> Result<Vec<Range<usize>>, MboxTurboError> {
+fn checked_positions(
+    mut positions: Vec<usize>,
+    len: usize,
+) -> Result<Vec<Range<usize>>, MboxTurboError> {
     if let Some(&position) = positions.iter().find(|&&position| position >= len) {
         return Err(MboxTurboError::PositionOutOfRange { position, len });
     }
+    if !positions.is_sorted_by(|left, right| left < right) {
+        positions.sort_unstable();
+        positions.dedup();
+    }
     let mut runs: Vec<Range<usize>> = Vec::new();
-    for &position in positions {
+    for position in positions {
         let next = position.saturating_add(1);
         match runs.last_mut() {
             Some(last) if last.end == position => last.end = next,
@@ -132,6 +144,19 @@ mod tests {
         assert_eq!(plan.take(3), [5..7, 2..3], "a batch may span two runs");
         assert_eq!(plan.take(9), [3..4, 7..9], "the rest, shorter than asked");
         assert!(plan.take(1).is_empty(), "nothing is left");
+    }
+
+    #[test]
+    fn positions_out_of_order_and_repeated_fold_into_distinct_ascending_runs() {
+        let mut plan = Selection::Positions(vec![9, 9, 4, 3, 2, 0, 1, 2])
+            .plan(10)
+            .expect("positions are within the mailbox");
+        assert_eq!(plan.total(), 6, "0-4 and 9 are six distinct positions");
+        assert_eq!(
+            plan.take(9),
+            [0..5, 9..10],
+            "runs ascend with repeats collapsed"
+        );
     }
 
     #[test]
