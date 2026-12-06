@@ -432,6 +432,10 @@ def index_mbox_file(path: StrPath, dest: StrPath | None = None, /) -> Path:
     The mailbox is indexed afresh, in parallel, and the index is written atomically. The
     interpreter is released while it works; nothing stays open afterwards.
 
+    Neither the mbox nor the index file may be written or truncated while the call
+    runs. Python cannot enforce this: a violation is undefined behaviour, typically a
+    crash of the process, not an exception.
+
     Parameters
     ----------
     path : str or os.PathLike

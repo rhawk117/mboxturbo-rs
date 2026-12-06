@@ -473,7 +473,9 @@ fn open_builder(
 /// Indexes the mbox at ``path`` afresh and writes the index to ``dest`` (``<path>.mbxidx`` when
 /// ``None``) atomically; both arguments are positional-only; returns the index path. ``OSError``
 /// when the mbox cannot be read or the index cannot be written. The interpreter is released while
-/// it works.
+/// it works. Neither the mbox nor the index file may be written or truncated by anyone while the
+/// call runs; Python cannot enforce this, and a violation is undefined behaviour (a crash), not
+/// an exception.
 #[pyfunction]
 #[pyo3(signature = (path, dest = None, /))]
 pub(crate) fn index_mbox_file(
