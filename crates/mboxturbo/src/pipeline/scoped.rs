@@ -58,7 +58,7 @@ impl Window<'_, '_> {
     }
 
     fn fill(&mut self) {
-        let in_flight = rayon::current_num_threads().saturating_mul(2);
+        let in_flight = in_flight_window();
         let batch_size = self.pipeline.batch_size;
         while self.pending.len() < in_flight {
             let runs = self.plan.take(batch_size);
@@ -144,6 +144,10 @@ where
         };
         window.drive(&mut deliver)
     })
+}
+
+fn in_flight_window() -> usize {
+    rayon::current_num_threads().saturating_mul(2)
 }
 
 fn wait_for(receiver: &Receiver<JobOutcome>) -> Result<JobOutcome, RecvError> {
@@ -309,10 +313,11 @@ mod tests {
         pipeline.probe = Some(shared);
         let (_file, mailbox) = numbered_mailbox(40);
         let pool = pool(1);
-        let result = pool.install(|| {
-            extract_batches_in_order(&pipeline, &mailbox, Plan::whole(40), None, deliver)
+        let (result, in_flight) = pool.install(|| {
+            let result =
+                extract_batches_in_order(&pipeline, &mailbox, Plan::whole(40), None, deliver);
+            (result, in_flight_window())
         });
-        let in_flight = pool.current_num_threads().saturating_mul(2);
         (result, probe.0.load(Ordering::SeqCst), in_flight)
     }
 
