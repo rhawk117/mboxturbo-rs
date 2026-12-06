@@ -1,13 +1,13 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Instant;
 use std::{fs, io};
 
 use clap::{Args, ValueEnum};
 use mboxturbo::{
-    CancelToken, Column, Compression, CsvExporter, DateBounds, Destination, DestinationKind,
-    EmlExporter, Export, ExportSummary, Exporter, Filter, FormulaEscaping, IndexOrigin,
+    BorrowedExport, CancelToken, Column, Compression, CsvExporter, DateBounds, Destination,
+    DestinationKind, EmlExporter, ExportSummary, Exporter, Filter, FormulaEscaping, IndexOrigin,
     IpcExporter, JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowed, Narrowing,
     Overwrite, ParquetExporter, Pipeline, Predicate, Progress,
 };
@@ -148,14 +148,14 @@ struct Watch {
     interrupts: Interrupts,
 }
 
-struct Observer {
+struct Observer<'run> {
     bar: Option<Bar<StderrWriter>>,
     cancel: CancelToken,
-    failure: Arc<OnceLock<io::Error>>,
+    failure: &'run OnceLock<io::Error>,
     throttle: Option<Throttle>,
 }
 
-impl Observer {
+impl<'run> Observer<'run> {
     fn draw(&mut self, counts: Counts, now: Instant) {
         if let Some(bar) = &mut self.bar
             && bar.update(counts, now).is_err()
@@ -181,7 +181,7 @@ impl Observer {
 
     fn new(
         reported: &Reported<'_>,
-        failure: Arc<OnceLock<io::Error>>,
+        failure: &'run OnceLock<io::Error>,
         cancel: CancelToken,
     ) -> Self {
         let now = Instant::now();
@@ -213,12 +213,12 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
     let columns = columns(args.format, args.columns.as_deref())?;
     let destination = destination(args.format, &args.output)?;
     let restrictions = restrictions(args)?;
-    let mailbox = Arc::new(open(&args.mailbox, args.index.as_deref())?);
+    let mailbox = open(&args.mailbox, args.index.as_deref())?;
     let selected = kept(args, restrictions, &mailbox, &watch)?;
-    let pipeline = Arc::new(Pipeline::new(columns, BATCH_SIZE));
-    let exporter = args.format.exporter(mailbox.len());
+    let pipeline = Pipeline::new(columns, BATCH_SIZE);
+    let mut exporter = args.format.exporter(mailbox.len());
     let origin = mailbox.index_origin();
-    let export = Export::new(pipeline, mailbox, destination)
+    let export = BorrowedExport::new(&pipeline, &mailbox, destination)
         .cancel_token(watch.cancel.clone())
         .selection(selected.selection)
         .overwrite(args.overwrite_policy());
@@ -232,7 +232,7 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
         watch: &watch,
     };
     progress::note_origin(feedback, origin)?;
-    run_export(export, exporter, &reported)
+    run_export(export, &mut *exporter, &reported)
 }
 
 fn restrictions(args: &ExportArgs) -> Result<Restrictions, Failure> {
@@ -253,19 +253,15 @@ fn refuse_events_on_stdout(args: &ExportArgs, report: Report) -> Result<(), Fail
 }
 
 fn run_export(
-    export: Export,
-    exporter: Box<dyn Exporter>,
+    export: BorrowedExport<'_>,
+    exporter: &mut dyn Exporter,
     reported: &Reported<'_>,
 ) -> Result<(), Failure> {
     if reported.report == Report::Events {
         write_start(reported)?;
     }
-    let failure = Arc::new(OnceLock::new());
-    let mut observer = Observer::new(
-        reported,
-        Arc::clone(&failure),
-        reported.watch.cancel.clone(),
-    );
+    let failure = OnceLock::new();
+    let mut observer = Observer::new(reported, &failure, reported.watch.cancel.clone());
     let result = export
         .on_progress(move |progress| observer.observe(progress))
         .commit(exporter);
@@ -274,14 +270,15 @@ fn run_export(
             .clear()
             .map_err(stderr_failure)?;
     }
-    if let Some(source) = failure.get() {
-        return Err(stdout_failure(io::Error::new(
-            source.kind(),
-            source.to_string(),
-        )));
+    if let Some(write_failure) = progress_failure(failure) {
+        return Err(write_failure);
     }
     let summary = result.map_err(|error| core_failure(error, &reported.watch.interrupts))?;
     finish(reported, &summary)
+}
+
+fn progress_failure(slot: OnceLock<io::Error>) -> Option<Failure> {
+    slot.into_inner().map(stdout_failure)
 }
 
 fn write_start(reported: &Reported<'_>) -> Result<(), WriteError> {
@@ -530,6 +527,24 @@ mod tests {
         assert!(
             matches!(&*error, MboxTurboError::Cancelled { target: None, .. }),
             "the error names no target for -o -, got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_progress_write_failure_keeps_its_raw_os_error() {
+        let slot = OnceLock::new();
+        slot.set(io::Error::from_raw_os_error(28_i32))
+            .expect("the slot starts empty");
+        let failure = progress_failure(slot).expect("a recorded failure is returned");
+        let Failure::Core { error, .. } = failure else {
+            panic!("a progress write failure is a library failure, got {failure:?}");
+        };
+        assert!(
+            matches!(
+                &*error,
+                MboxTurboError::Io { source, .. } if source.raw_os_error() == Some(28_i32)
+            ),
+            "the original io::Error survives, got: {error:?}"
         );
     }
 }
