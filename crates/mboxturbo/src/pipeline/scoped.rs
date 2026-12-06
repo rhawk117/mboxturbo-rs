@@ -165,14 +165,16 @@ fn wait_for(receiver: &Receiver<JobOutcome>) -> Result<JobOutcome, RecvError> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
+    use std::io::{self, Write as _};
     use std::panic::panic_any;
+    use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     use arrow_array::cast::AsArray as _;
     use arrow_array::types::UInt64Type;
+    use arrow_schema::{Field, Schema};
     use tempfile::NamedTempFile;
 
     use super::*;
@@ -197,6 +199,15 @@ mod tests {
             if self.token.is_cancelled() {
                 let _previous = self.after_cancel.fetch_add(1, Ordering::SeqCst);
             }
+        }
+    }
+
+    #[derive(Debug)]
+    struct CountStarted(AtomicUsize);
+
+    impl Probe for CountStarted {
+        fn started(&self, _runs: &[Range<usize>]) {
+            let _previous = self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -286,6 +297,56 @@ mod tests {
         assert!(
             probe.after_cancel.load(Ordering::SeqCst) <= pool.current_num_threads(),
             "at most one running batch per pool thread starts after the cancel"
+        );
+    }
+
+    fn counted_jobs_until_the_stop(
+        mut pipeline: Pipeline,
+        deliver: impl FnMut(RecordBatch) -> Result<(), MboxTurboError> + Send,
+    ) -> (Result<(), MboxTurboError>, usize, usize) {
+        let probe = Arc::new(CountStarted(AtomicUsize::new(0)));
+        let shared: Arc<dyn Probe> = Arc::<CountStarted>::clone(&probe);
+        pipeline.probe = Some(shared);
+        let (_file, mailbox) = numbered_mailbox(40);
+        let pool = pool(1);
+        let result = pool.install(|| {
+            extract_batches_in_order(&pipeline, &mailbox, Plan::whole(40), None, deliver)
+        });
+        let in_flight = pool.current_num_threads().saturating_mul(2);
+        (result, probe.0.load(Ordering::SeqCst), in_flight)
+    }
+
+    #[test]
+    fn queued_jobs_skip_their_work_once_the_exporter_fails() {
+        let pipeline = Pipeline::new(vec![Column::Position], 1);
+        let (result, worked, in_flight) = counted_jobs_until_the_stop(pipeline, |_batch| {
+            Err(MboxTurboError::io(
+                Path::new("sink"),
+                io::Error::other("the sink refuses the first batch"),
+            ))
+        });
+        assert!(
+            matches!(result, Err(MboxTurboError::Io { .. })),
+            "the exporter's error reaches the caller"
+        );
+        assert!(
+            worked <= in_flight,
+            "{worked} jobs worked; a failed exporter stops all but the {in_flight} in flight"
+        );
+    }
+
+    #[test]
+    fn queued_jobs_skip_their_work_once_a_batch_fails_to_extract() {
+        let mut pipeline = Pipeline::new(vec![Column::Position], 1);
+        pipeline.schema = Arc::new(Schema::new(Vec::<Field>::new()));
+        let (result, worked, in_flight) = counted_jobs_until_the_stop(pipeline, |_batch| Ok(()));
+        assert!(
+            matches!(result, Err(MboxTurboError::Arrow { .. })),
+            "the batch's error reaches the caller"
+        );
+        assert!(
+            worked <= in_flight,
+            "{worked} jobs worked; a failed batch stops all but the {in_flight} in flight"
         );
     }
 
