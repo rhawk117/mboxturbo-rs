@@ -502,6 +502,25 @@ Subject: m{index}\n{flag}\nbody\n\n"
         );
     }
 
+    #[test]
+    fn the_first_out_of_range_position_is_named_before_any_sorting() {
+        let fixture = Fixture::with(VERDICTS);
+        let error = Narrowing::new()
+            .positions(vec![8, 0, 4])
+            .select(&fixture.mailbox, None)
+            .expect_err("positions 8 and 4 are past a mailbox of 3");
+        assert!(
+            matches!(
+                error,
+                MboxTurboError::PositionOutOfRange {
+                    position: 8,
+                    len: 3
+                }
+            ),
+            "position 8 is first in the order given, so it is named and not the smaller 4"
+        );
+    }
+
     fn leaf_forms() -> Vec<(&'static str, Predicate)> {
         vec![
             (r#"{"op":"exists","header":"list-id"}"#, exists("list-id")),
