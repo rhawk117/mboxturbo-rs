@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use mboxturbo::{
-    BorrowedExport, Column, Compression, Destination, DestinationKind, ExportSummary, Exporter,
-    Filter, MboxTurboError, Narrowing, OwnedRecordBatchReader, ParquetExporter as ParquetSink,
-    Pipeline, Progress,
+    Column, Compression, Destination, DestinationKind, Export, ExportSummary, Exporter, Filter,
+    MboxTurboError, Narrowing, OwnedRecordBatchReader, ParquetExporter as ParquetSink, Pipeline,
+    Progress,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -187,12 +187,8 @@ impl MailboxColumnSelection {
         })
     }
 
-    fn prepare(
-        &self,
-        destination: Destination,
-        options: &MailboxExporterOptions,
-    ) -> BorrowedExport<'_> {
-        BorrowedExport::new(&self.pipeline, &self.mailbox, destination)
+    fn prepare(&self, destination: Destination, options: &MailboxExporterOptions) -> Export<'_> {
+        Export::new(&self.pipeline, &self.mailbox, destination)
             .overwrite(options.overwrite_policy())
             .selection(self.core_rows())
     }
@@ -467,7 +463,7 @@ fn intersect_sorted(left: &[usize], right: &[usize]) -> Vec<usize> {
 
 pub(crate) fn run_export(
     py: Python<'_>,
-    export: BorrowedExport<'_>,
+    export: Export<'_>,
     sink: &mut dyn Exporter,
     progress: Option<Py<PyAny>>,
     cancel: Option<&CancelToken>,
@@ -498,7 +494,7 @@ pub(crate) fn run_export(
 
 fn run_on_worker(
     py: Python<'_>,
-    export: BorrowedExport<'_>,
+    export: Export<'_>,
     sink: &mut dyn Exporter,
     token: &mboxturbo::CancelToken,
 ) -> (Stopped, Option<PyErr>) {

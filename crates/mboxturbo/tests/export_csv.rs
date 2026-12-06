@@ -13,8 +13,8 @@ mod export_csv {
 
     use arrow_schema::{DataType, Field, Schema};
     use mboxturbo::{
-        BorrowedExport, CancelToken, Column, CsvExporter, Destination, Exporter as _,
-        FormulaEscaping, Mailbox, MboxTurboError, Overwrite, Pipeline,
+        CancelToken, Column, CsvExporter, Destination, Export, Exporter as _, FormulaEscaping,
+        Mailbox, MboxTurboError, Overwrite, Pipeline,
     };
     use tempfile::TempDir;
 
@@ -55,8 +55,8 @@ mod export_csv {
             &'run self,
             pipeline: &'run Pipeline,
             destination: Destination,
-        ) -> BorrowedExport<'run> {
-            BorrowedExport::new(pipeline, &self.mailbox, destination)
+        ) -> Export<'run> {
+            Export::new(pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {

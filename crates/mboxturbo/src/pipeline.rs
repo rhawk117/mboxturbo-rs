@@ -206,7 +206,7 @@ mod tests {
     use crate::columns::Column;
     use crate::error::MboxTurboError;
     use crate::export::Exporter;
-    use crate::export::borrowed::Export as BorrowedExport;
+    use crate::export::borrowed::Export;
     use crate::mailbox::{Mailbox, Selection};
     use crate::sink::{Destination, DestinationKind, Staged};
 
@@ -362,7 +362,7 @@ mod tests {
         let (_file, mailbox) = numbered_mailbox(3);
         let mut pipeline = Pipeline::new(vec![Column::Position], 2);
         pipeline.schema = Arc::new(Schema::new(Vec::<Field>::new()));
-        let error = BorrowedExport::new(&pipeline, &mailbox, Destination::Stream(Box::new(sink())))
+        let error = Export::new(&pipeline, &mailbox, Destination::Stream(Box::new(sink())))
             .selection(Selection::Positions(vec![1, 2]))
             .commit(&mut Discard)
             .expect_err("a batch that cannot be assembled fails the export");

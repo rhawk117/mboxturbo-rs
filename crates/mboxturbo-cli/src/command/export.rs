@@ -6,8 +6,8 @@ use std::{fs, io};
 
 use clap::{Args, ValueEnum};
 use mboxturbo::{
-    BorrowedExport, CancelToken, Column, Compression, CsvExporter, DateBounds, Destination,
-    DestinationKind, EmlExporter, ExportSummary, Exporter, Filter, FormulaEscaping, IndexOrigin,
+    CancelToken, Column, Compression, CsvExporter, DateBounds, Destination, DestinationKind,
+    EmlExporter, Export, ExportSummary, Exporter, Filter, FormulaEscaping, IndexOrigin,
     IpcExporter, JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowed, Narrowing,
     Overwrite, ParquetExporter, Pipeline, Predicate, Progress,
 };
@@ -218,7 +218,7 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
     let pipeline = Pipeline::new(columns, BATCH_SIZE);
     let mut exporter = args.format.exporter(mailbox.len());
     let origin = mailbox.index_origin();
-    let export = BorrowedExport::new(&pipeline, &mailbox, destination)
+    let export = Export::new(&pipeline, &mailbox, destination)
         .cancel_token(watch.cancel.clone())
         .selection(selected.selection)
         .overwrite(args.overwrite_policy());
@@ -253,7 +253,7 @@ fn refuse_events_on_stdout(args: &ExportArgs, report: Report) -> Result<(), Fail
 }
 
 fn run_export(
-    export: BorrowedExport<'_>,
+    export: Export<'_>,
     exporter: &mut dyn Exporter,
     reported: &Reported<'_>,
 ) -> Result<(), Failure> {

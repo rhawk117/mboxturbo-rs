@@ -17,7 +17,7 @@ mod export_jsonl {
     use base64::engine::general_purpose::STANDARD;
     use mail_parser::DateTime;
     use mboxturbo::{
-        BorrowedExport, CancelToken, Column, Destination, Exporter as _, JsonlExporter, Mailbox,
+        CancelToken, Column, Destination, Export, Exporter as _, JsonlExporter, Mailbox,
         MboxTurboError, Overwrite, OwnedRecordBatchReader, Pipeline, Selection,
     };
     use serde_json::{Map, Value};
@@ -58,8 +58,8 @@ mod export_jsonl {
             &'run self,
             pipeline: &'run Pipeline,
             destination: Destination,
-        ) -> BorrowedExport<'run> {
-            BorrowedExport::new(pipeline, &self.mailbox, destination)
+        ) -> Export<'run> {
+            Export::new(pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {

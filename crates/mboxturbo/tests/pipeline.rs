@@ -15,8 +15,8 @@ mod pipeline {
     use arrow_array::{Array as _, RecordBatch, StructArray};
     use mail_parser::MessageParser;
     use mboxturbo::{
-        BorrowedExport, Column, Compression, Destination, Mailbox, MboxTurboError,
-        OwnedRecordBatchReader, ParquetExporter, Pipeline, Selection, TrustSet,
+        Column, Compression, Destination, Export, Mailbox, MboxTurboError, OwnedRecordBatchReader,
+        ParquetExporter, Pipeline, Selection, TrustSet,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use proptest::prelude::*;
@@ -223,7 +223,7 @@ body\n";
 
         /// Exports every message through the driver into `parquet_path` and returns the row count.
         fn export_parquet(&self, pipeline: &Arc<Pipeline>) -> u64 {
-            BorrowedExport::new(
+            Export::new(
                 pipeline,
                 &self.mailbox,
                 Destination::File(self.parquet_path()),

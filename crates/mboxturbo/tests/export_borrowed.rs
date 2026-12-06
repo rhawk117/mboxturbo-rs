@@ -1,16 +1,16 @@
-//! The borrowed export writes what the owned export writes, from `&Pipeline` and `&Mailbox`.
+//! The export borrows `&Pipeline` and `&Mailbox` and runs a progress hook that borrows locals.
 
 #[cfg(test)]
 mod export_borrowed {
     use std::fmt::Write as _;
     use std::fs;
     use std::io::{self, Write};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use mboxturbo::{
-        BorrowedExport, CancelToken, Column, Destination, Export, ExportSummary, JsonlExporter,
-        Mailbox, MboxTurboError, Pipeline, Progress, Selection,
+        CancelToken, Column, Destination, Export, JsonlExporter, Mailbox, MboxTurboError, Pipeline,
+        Progress,
     };
 
     const MESSAGES: usize = 9;
@@ -54,68 +54,12 @@ mod export_borrowed {
         Pipeline::new(vec![Column::Position, Column::Subject], BATCH_SIZE)
     }
 
-    fn selection() -> Selection {
-        Selection::Positions(vec![8, 1, 2, 3, 7, 0])
-    }
-
-    fn owned_export(path: &Path) -> (Vec<u8>, ExportSummary) {
-        let output = Arc::new(Mutex::new(Vec::new()));
-        let summary = Export::new(
-            Arc::new(pipeline()),
-            Arc::new(Mailbox::open(path).expect("fixture mbox reopens")),
-            Destination::Stream(Box::new(SharedBuffer(Arc::clone(&output)))),
-        )
-        .selection(selection())
-        .commit(Box::new(JsonlExporter::new()))
-        .expect("the owned export succeeds");
-        let written = output
-            .lock()
-            .expect("no export panics holding the buffer")
-            .clone();
-        (written, summary)
-    }
-
-    fn borrowed_export(mailbox: &Mailbox) -> (Vec<u8>, ExportSummary) {
-        let output = Arc::new(Mutex::new(Vec::new()));
-        let pipeline = pipeline();
-        let summary = BorrowedExport::new(
-            &pipeline,
-            mailbox,
-            Destination::Stream(Box::new(SharedBuffer(Arc::clone(&output)))),
-        )
-        .selection(selection())
-        .commit(&mut JsonlExporter::new())
-        .expect("the borrowed export succeeds");
-        let written = output
-            .lock()
-            .expect("no export panics holding the buffer")
-            .clone();
-        (written, summary)
-    }
-
-    #[test]
-    fn the_borrowed_export_writes_the_same_rows_in_the_same_order_as_the_owned_export() {
-        let (_input, mailbox, path) = mailbox();
-        let (owned, owned_summary) = owned_export(&path);
-        let (borrowed, borrowed_summary) = borrowed_export(&mailbox);
-        assert!(!borrowed.is_empty(), "the export wrote rows");
-        assert_eq!(borrowed, owned, "same rows in the same order");
-        assert_eq!(
-            borrowed_summary.messages, owned_summary.messages,
-            "same message count"
-        );
-        assert_eq!(
-            borrowed_summary.bytes, owned_summary.bytes,
-            "same byte count"
-        );
-    }
-
     #[test]
     fn a_progress_hook_may_borrow_a_local_and_sees_every_batch() {
         let (_input, mailbox, _path) = mailbox();
         let pipeline = pipeline();
         let mut seen: Vec<Progress> = Vec::new();
-        let summary = BorrowedExport::new(
+        let summary = Export::new(
             &pipeline,
             &mailbox,
             Destination::Stream(Box::new(SharedBuffer(Arc::default()))),
@@ -142,7 +86,7 @@ mod export_borrowed {
         let pipeline = pipeline();
         let token = CancelToken::new();
         token.cancel();
-        let error = BorrowedExport::new(
+        let error = Export::new(
             &pipeline,
             &mailbox,
             Destination::Stream(Box::new(SharedBuffer(Arc::default()))),

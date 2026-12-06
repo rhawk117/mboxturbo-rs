@@ -50,8 +50,7 @@ impl<'run> Export<'run> {
         self
     }
 
-    /// Runs the export through `exporter`, writing the same rows in the same order as the
-    /// owned [`crate::Export`].
+    /// Runs the export through `exporter`.
     ///
     /// The selection is validated and the destination kind checked before anything is staged.
     /// On cancellation or any error the staged output is removed and nothing is left at the

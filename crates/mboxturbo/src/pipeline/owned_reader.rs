@@ -14,7 +14,7 @@ use crate::mailbox::selection::{Plan, Selection};
 ///
 /// The reader owns its mailbox and pipeline, so it can outlive the caller that built it. That
 /// is what the Arrow C stream needs, because the consumer drives it from outside Rust. A caller
-/// that only exports should use the borrowed [`Export`](crate::BorrowedExport) instead.
+/// that only exports should use the borrowed [`Export`](crate::Export) instead.
 #[derive(Debug)]
 pub struct OwnedRecordBatchReader {
     mailbox: Arc<Mailbox>,
@@ -42,8 +42,8 @@ impl OwnedRecordBatchReader {
     }
 
     /// Streams batches over the messages `selection` names, in the order it gives them,
-    /// extracting several batches in parallel at a time. [`Selection::All`] covers the whole
-    /// mailbox.
+    /// extracting several batches in parallel at a time. [`Selection::All`] covers the
+    /// whole mailbox.
     ///
     /// # Errors
     ///

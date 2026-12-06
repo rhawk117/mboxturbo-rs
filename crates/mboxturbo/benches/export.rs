@@ -29,8 +29,8 @@ mod api {
     use std::sync::Arc;
 
     use mboxturbo::{
-        BorrowedExport, Column, Compression, Destination, Mailbox, Overwrite,
-        OwnedRecordBatchReader, ParquetExporter, Pipeline, Selection,
+        Column, Compression, Destination, Export, Mailbox, Overwrite, OwnedRecordBatchReader,
+        ParquetExporter, Pipeline, Selection,
     };
 
     use super::Outcome;
@@ -64,7 +64,7 @@ mod api {
         compression: Compression,
     ) -> Outcome<u64> {
         let destination = Destination::File(path.to_path_buf());
-        let summary = BorrowedExport::new(pipeline, mailbox, destination)
+        let summary = Export::new(pipeline, mailbox, destination)
             .overwrite(Overwrite::Replace)
             .commit(&mut ParquetExporter::new(compression))?;
         Ok(summary.messages)
@@ -151,8 +151,8 @@ fn report(name: &str, expected: u64, pass: impl FnMut() -> Outcome<u64>) -> Outc
 fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<()> {
     // ab:new begin (scripts/bench-ab.sh drops this block from REF, which lacks these sinks)
     use mboxturbo::{
-        BorrowedExport, CsvExporter, Destination, EmlExporter, Exporter, FormulaEscaping,
-        IpcExporter, JsonlExporter, MboxExporter, Overwrite,
+        CsvExporter, Destination, EmlExporter, Export, Exporter, FormulaEscaping, IpcExporter,
+        JsonlExporter, MboxExporter, Overwrite,
     };
 
     fn export_pass(
@@ -161,7 +161,7 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         destination: Destination,
         exporter: &mut dyn Exporter,
     ) -> Outcome<u64> {
-        let summary = BorrowedExport::new(pipeline, mailbox, destination)
+        let summary = Export::new(pipeline, mailbox, destination)
             .overwrite(Overwrite::Replace)
             .commit(exporter)?;
         Ok(summary.messages)

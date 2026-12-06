@@ -16,9 +16,9 @@ mod export {
     use arrow_array::cast::AsArray as _;
     use arrow_schema::SchemaRef;
     use mboxturbo::{
-        BorrowedExport, CancelToken, Column, Compression, Destination, DestinationKind,
-        DestinationSink, Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite,
-        OwnedRecordBatchReader, ParquetExporter, Pipeline, Progress, Selection, Staged,
+        CancelToken, Column, Compression, Destination, DestinationKind, DestinationSink, Export,
+        Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite, OwnedRecordBatchReader,
+        ParquetExporter, Pipeline, Progress, Selection, Staged,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::file::metadata::RowGroupMetaData;
@@ -195,8 +195,8 @@ mod export {
     }
 
     impl Fixture {
-        fn export(&self, destination: Destination) -> BorrowedExport<'_> {
-            BorrowedExport::new(&self.pipeline, &self.mailbox, destination)
+        fn export(&self, destination: Destination) -> Export<'_> {
+            Export::new(&self.pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {

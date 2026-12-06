@@ -14,7 +14,7 @@ mod export_ipc {
     use arrow_ipc::reader::StreamReader;
     use arrow_schema::SchemaRef;
     use mboxturbo::{
-        BorrowedExport, CancelToken, Column, Destination, IpcExporter, Mailbox, MboxTurboError,
+        CancelToken, Column, Destination, Export, IpcExporter, Mailbox, MboxTurboError,
         OwnedRecordBatchReader, Pipeline, Selection,
     };
     use tempfile::TempDir;
@@ -54,8 +54,8 @@ mod export_ipc {
             &'run self,
             pipeline: &'run Pipeline,
             destination: Destination,
-        ) -> BorrowedExport<'run> {
-            BorrowedExport::new(pipeline, &self.mailbox, destination)
+        ) -> Export<'run> {
+            Export::new(pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {

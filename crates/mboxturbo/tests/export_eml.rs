@@ -8,8 +8,8 @@ mod export_eml {
     use std::sync::Arc;
 
     use mboxturbo::{
-        BorrowedExport, CancelToken, Column, Destination, EmlExporter, Mailbox, MboxTurboError,
-        Pipeline, Selection,
+        CancelToken, Column, Destination, EmlExporter, Export, Mailbox, MboxTurboError, Pipeline,
+        Selection,
     };
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -65,8 +65,8 @@ mod export_eml {
             &'run self,
             pipeline: &'run Pipeline,
             destination: Destination,
-        ) -> BorrowedExport<'run> {
-            BorrowedExport::new(pipeline, &self.mailbox, destination)
+        ) -> Export<'run> {
+            Export::new(pipeline, &self.mailbox, destination)
         }
 
         fn manifest(&self) -> Vec<Value> {
@@ -278,7 +278,7 @@ mod export_eml {
         for batch_size in [4, count] {
             let fixture = Fixture::with_messages(count);
             drop(
-                BorrowedExport::new(
+                Export::new(
                     &Pipeline::new(all_columns(), batch_size),
                     &fixture.mailbox,
                     Destination::Directory(fixture.target()),

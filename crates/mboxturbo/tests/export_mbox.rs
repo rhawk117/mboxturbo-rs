@@ -8,8 +8,8 @@ mod export_mbox {
     use std::sync::Arc;
 
     use mboxturbo::{
-        BorrowedExport, CancelToken, Column, Destination, Mailbox, MboxExporter, MboxTurboError,
-        Pipeline, Selection,
+        CancelToken, Column, Destination, Export, Mailbox, MboxExporter, MboxTurboError, Pipeline,
+        Selection,
     };
     use tempfile::TempDir;
 
@@ -31,8 +31,8 @@ mod export_mbox {
             &'run self,
             pipeline: &'run Pipeline,
             destination: Destination,
-        ) -> BorrowedExport<'run> {
-            BorrowedExport::new(pipeline, &self.mailbox, destination)
+        ) -> Export<'run> {
+            Export::new(pipeline, &self.mailbox, destination)
         }
 
         fn new() -> Self {
