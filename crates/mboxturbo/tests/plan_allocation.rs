@@ -4,23 +4,24 @@
 #[cfg(test)]
 mod plan_allocation {
     use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
     use std::fmt::Write as _;
     use std::fs;
     use std::path::Path;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use mboxturbo::{Column, Mailbox, MboxTurboError, OwnedRecordBatchReader, Pipeline, Selection};
     use tempfile::TempDir;
 
     const MESSAGES: usize = 2_000_000;
     const BATCH_SIZE: usize = 1_000;
-    const BOUND_BATCHES: usize = 4;
-    const BASELINE_BATCHES: usize = 100;
+    const WINDOW_SLACK_BATCHES: usize = 8;
     const RANGE_BYTES: usize = 16;
 
-    static CURRENT: AtomicUsize = AtomicUsize::new(0);
-    static PEAK: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static CURRENT: Cell<usize> = const { Cell::new(0) };
+        static PEAK: Cell<usize> = const { Cell::new(0) };
+    }
 
     #[global_allocator]
     static ALLOCATOR: Counting = Counting;
@@ -54,7 +55,7 @@ mod plan_allocation {
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            let _previous = CURRENT.fetch_sub(layout.size(), Ordering::Relaxed);
+            shrink(layout.size());
             // SAFETY: `ptr` and `layout` match the caller's allocation.
             unsafe { System.dealloc(ptr, layout) }
         }
@@ -64,7 +65,7 @@ mod plan_allocation {
             // allocator, and `new_size` is the caller's own.
             let moved = unsafe { System.realloc(ptr, layout, new_size) };
             if !moved.is_null() {
-                let _previous = CURRENT.fetch_sub(layout.size(), Ordering::Relaxed);
+                shrink(layout.size());
                 grow(new_size);
             }
             moved
@@ -72,10 +73,16 @@ mod plan_allocation {
     }
 
     fn grow(bytes: usize) {
-        let now = CURRENT
-            .fetch_add(bytes, Ordering::Relaxed)
-            .saturating_add(bytes);
-        let _previous = PEAK.fetch_max(now, Ordering::Relaxed);
+        let _unreachable_in_teardown = CURRENT.try_with(|current| {
+            let now = current.get().saturating_add(bytes);
+            current.set(now);
+            PEAK.with(|peak| peak.set(peak.get().max(now)));
+        });
+    }
+
+    fn shrink(bytes: usize) {
+        let _unreachable_in_teardown =
+            CURRENT.try_with(|current| current.set(current.get().saturating_sub(bytes)));
     }
 
     fn minimal_mailbox(directory: &TempDir) -> Arc<Mailbox> {
@@ -91,8 +98,8 @@ mod plan_allocation {
     fn peak_of_first_batch(mailbox: &Arc<Mailbox>, positions: Vec<usize>) -> (usize, usize) {
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position], BATCH_SIZE));
         let selected = positions.len();
-        let baseline = CURRENT.load(Ordering::Relaxed);
-        PEAK.store(baseline, Ordering::Relaxed);
+        let baseline = CURRENT.get();
+        PEAK.set(baseline);
         let mut reader = OwnedRecordBatchReader::new(
             Arc::clone(&pipeline),
             Arc::clone(mailbox),
@@ -103,7 +110,7 @@ mod plan_allocation {
             .next()
             .expect("the selection has a first batch")
             .expect("the first batch extracts");
-        let peak = PEAK.load(Ordering::Relaxed).saturating_sub(baseline);
+        let peak = PEAK.get().saturating_sub(baseline);
         assert_eq!(reader.total(), selected, "every other message is selected");
         (peak, first.num_rows())
     }
@@ -114,28 +121,22 @@ mod plan_allocation {
         let mailbox = minimal_mailbox(&directory);
         let positions: Vec<usize> = (0..MESSAGES).step_by(2).collect();
         let selected = positions.len();
+        // Only the calling thread is counted: plan construction and range taking run here and are
+        // deterministic, while batch extraction runs on pool threads whose timing is not. The
+        // reader takes `current_num_threads() * 2` batches of ranges ahead (`fill` in
+        // owned_reader.rs), so the bound follows that window; the slack covers the reader's fixed
+        // overhead (about 60 KB, under 4 batches).
         let window = rayon::current_num_threads().saturating_mul(2);
-        assert!(
-            BASELINE_BATCHES > window,
-            "the {BASELINE_BATCHES}-batch baseline must exceed the {window}-batch window"
-        );
-        let baseline_positions: Vec<usize> = (0..BATCH_SIZE.saturating_mul(BASELINE_BATCHES))
-            .step_by(2)
-            .collect();
-        let (baseline, _rows) = peak_of_first_batch(&mailbox, baseline_positions);
-        let (peak, rows) = peak_of_first_batch(&mailbox, positions);
-        // The baseline fills the in-flight window, so the difference isolates allocation that
-        // grows with the selection.
-        let growth = peak.saturating_sub(baseline);
-        let bound = BOUND_BATCHES
+        let bound_batches = window.saturating_add(WINDOW_SLACK_BATCHES);
+        let bound = bound_batches
             .saturating_mul(BATCH_SIZE)
             .saturating_mul(RANGE_BYTES);
+        let (peak, rows) = peak_of_first_batch(&mailbox, positions);
         assert_eq!(rows, BATCH_SIZE, "a batch holds batch_size rows");
         assert!(
-            growth <= bound,
-            "peak {peak} bytes exceeds the {BASELINE_BATCHES}-batch baseline {baseline} by \
-             {growth} bytes, over {bound} bytes ({BOUND_BATCHES} batches of ranges): it must \
-             follow the batch size, not the {selected} positions"
+            peak <= bound,
+            "peak {peak} bytes on the calling thread exceeds {bound} bytes ({bound_batches} \
+             batches of ranges): it must follow the in-flight window, not the {selected} positions"
         );
     }
 
