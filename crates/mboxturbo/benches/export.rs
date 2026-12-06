@@ -29,8 +29,8 @@ mod api {
     use std::sync::Arc;
 
     use mboxturbo::{
-        BorrowedExport, Column, Compression, Destination, Mailbox, Overwrite, ParquetExporter,
-        Pipeline,
+        BorrowedExport, Column, Compression, Destination, Mailbox, Overwrite,
+        OwnedRecordBatchReader, ParquetExporter, Pipeline, Selection,
     };
 
     use super::Outcome;
@@ -38,7 +38,9 @@ mod api {
     /// Passes every batch of the default columns through the reader and returns the rows seen.
     pub(crate) fn select_pass(pipeline: &Arc<Pipeline>, mailbox: &Arc<Mailbox>) -> Outcome<u64> {
         let mut rows = 0_usize;
-        for batch in pipeline.reader(mailbox) {
+        let reader =
+            OwnedRecordBatchReader::new(Arc::clone(pipeline), Arc::clone(mailbox), Selection::All)?;
+        for batch in reader {
             rows = rows.saturating_add(black_box(batch?).num_rows());
         }
         Ok(u64::try_from(rows)?)

@@ -15,7 +15,7 @@ mod mailbox {
     use mboxturbo::IndexSource;
     use mboxturbo::{
         BoundaryCheck, Column, Corruption, DateBounds, IndexOrigin, IndexPolicy, Mailbox,
-        MailboxBuilder, MboxMessage, MboxTurboError, Pipeline, Selection,
+        MailboxBuilder, MboxMessage, MboxTurboError, OwnedRecordBatchReader, Pipeline, Selection,
     };
     use rayon::prelude::*;
     use tempfile::TempDir;
@@ -403,12 +403,15 @@ body\n\n";
         let range = mailbox.date_range(DateBounds::new(Some(MIDNIGHT - 1), Some(MIDNIGHT + 1)));
         assert_eq!(range.positions, vec![0, 1], "the range under test");
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position, Column::Subject], 10));
-        let batch = pipeline
-            .select(&mailbox, Selection::from(range))
-            .expect("the positions are inside the mailbox")
-            .next()
-            .expect("one batch covers the selection")
-            .expect("the batch is assembled");
+        let batch = OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&mailbox),
+            Selection::from(range),
+        )
+        .expect("the positions are inside the mailbox")
+        .next()
+        .expect("one batch covers the selection")
+        .expect("the batch is assembled");
         let positions = batch
             .column(0)
             .as_primitive::<UInt64Type>()

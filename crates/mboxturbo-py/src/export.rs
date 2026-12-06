@@ -23,7 +23,8 @@ use std::time::Duration;
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use mboxturbo::{
     BorrowedExport, Column, Compression, Destination, DestinationKind, ExportSummary, Exporter,
-    Filter, MboxTurboError, Narrowing, ParquetExporter as ParquetSink, Pipeline, Progress,
+    Filter, MboxTurboError, Narrowing, OwnedRecordBatchReader, ParquetExporter as ParquetSink,
+    Pipeline, Progress,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -227,10 +228,12 @@ impl MailboxColumnSelection {
         requested_schema: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyCapsule>> {
         drop(requested_schema);
-        let reader = self
-            .pipeline
-            .select(&self.mailbox, self.core_rows())
-            .map_err(|error| into_py_err(py, error))?;
+        let reader = OwnedRecordBatchReader::new(
+            Arc::clone(&self.pipeline),
+            Arc::clone(&self.mailbox),
+            self.core_rows(),
+        )
+        .map_err(|error| into_py_err(py, error))?;
         let stream = FFI_ArrowArrayStream::new(Box::new(reader));
         PyCapsule::new_with_value(py, stream, c"arrow_array_stream")
     }

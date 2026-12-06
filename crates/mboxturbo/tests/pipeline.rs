@@ -15,8 +15,8 @@ mod pipeline {
     use arrow_array::{Array as _, RecordBatch, StructArray};
     use mail_parser::MessageParser;
     use mboxturbo::{
-        BorrowedExport, Column, Compression, Destination, Mailbox, MboxTurboError, ParquetExporter,
-        Pipeline, Selection, TrustSet,
+        BorrowedExport, Column, Compression, Destination, Mailbox, MboxTurboError,
+        OwnedRecordBatchReader, ParquetExporter, Pipeline, Selection, TrustSet,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use proptest::prelude::*;
@@ -211,10 +211,14 @@ body\n";
     impl Fixture {
         fn batches(&self, columns: &[Column], batch_size: usize) -> Vec<RecordBatch> {
             let pipeline = Arc::new(Pipeline::new(columns.to_vec(), batch_size));
-            pipeline
-                .reader(&self.mailbox)
-                .collect::<Result<_, _>>()
-                .expect("every batch is assembled")
+            OwnedRecordBatchReader::new(
+                Arc::clone(&pipeline),
+                Arc::clone(&self.mailbox),
+                Selection::All,
+            )
+            .expect("the whole mailbox is a valid selection")
+            .collect::<Result<_, _>>()
+            .expect("every batch is assembled")
         }
 
         /// Exports every message through the driver into `parquet_path` and returns the row count.
@@ -420,12 +424,15 @@ body\n";
             vec![Column::Date, Column::DateOffsetMinutes],
             DATE_MIX.len(),
         ));
-        let batch = pipeline
-            .select(&fixture.mailbox, Selection::All)
-            .expect("the whole mailbox is selectable")
-            .next()
-            .expect("one batch covers the fixture")
-            .expect("the batch is assembled");
+        let batch = OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is selectable")
+        .next()
+        .expect("one batch covers the fixture")
+        .expect("the batch is assembled");
         (fixture, batch)
     }
 
@@ -522,19 +529,22 @@ body\n";
             .expect("thread pool is built");
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position], batch_size));
         pool.install(|| {
-            pipeline
-                .select(&fixture.mailbox, selection.clone())
-                .expect("selection is within the mailbox")
-                .map(|batch| batch.expect("every batch is assembled"))
-                .flat_map(|batch| {
-                    batch
-                        .column(0)
-                        .as_primitive::<UInt64Type>()
-                        .values()
-                        .to_vec()
-                })
-                .map(|position| usize::try_from(position).expect("position fits in usize"))
-                .collect()
+            OwnedRecordBatchReader::new(
+                Arc::clone(&pipeline),
+                Arc::clone(&fixture.mailbox),
+                selection.clone(),
+            )
+            .expect("selection is within the mailbox")
+            .map(|batch| batch.expect("every batch is assembled"))
+            .flat_map(|batch| {
+                batch
+                    .column(0)
+                    .as_primitive::<UInt64Type>()
+                    .values()
+                    .to_vec()
+            })
+            .map(|position| usize::try_from(position).expect("position fits in usize"))
+            .collect()
         })
     }
 
@@ -562,16 +572,24 @@ body\n";
         }
     }
 
+    fn reader_over(
+        pipeline: &Arc<Pipeline>,
+        fixture: &Fixture,
+        selection: Selection,
+    ) -> OwnedRecordBatchReader {
+        OwnedRecordBatchReader::new(
+            Arc::clone(pipeline),
+            Arc::clone(&fixture.mailbox),
+            selection,
+        )
+        .expect("the selection is within the mailbox")
+    }
+
     #[test]
     fn a_reader_reports_the_selection_size_before_reading() {
         let fixture = numbered(10);
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position], 3));
-        let total = |selection| {
-            pipeline
-                .select(&fixture.mailbox, selection)
-                .expect("selection is within the mailbox")
-                .total()
-        };
+        let total = |selection| reader_over(&pipeline, &fixture, selection).total();
         assert_eq!(total(Selection::All), 10, "All covers the mailbox");
         assert_eq!(
             total(Selection::Ranges(vec![0..4, 2..3, 5..5])),
@@ -584,7 +602,7 @@ body\n";
             "repeats count once"
         );
         assert_eq!(
-            pipeline.reader(&fixture.mailbox).total(),
+            reader_over(&pipeline, &fixture, Selection::All).total(),
             10,
             "reader() selects all"
         );
@@ -595,9 +613,12 @@ body\n";
         let fixture = numbered(5);
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position], 2));
         let rejected = |selection| {
-            pipeline
-                .select(&fixture.mailbox, selection)
-                .expect_err("the selection reaches past the mailbox")
+            OwnedRecordBatchReader::new(
+                Arc::clone(&pipeline),
+                Arc::clone(&fixture.mailbox),
+                selection,
+            )
+            .expect_err("the selection reaches past the mailbox")
         };
         assert!(
             matches!(
@@ -663,9 +684,7 @@ body\n";
         selection: Selection,
     ) -> Vec<Vec<(u64, String)>> {
         pool.install(|| {
-            pipeline
-                .select(&fixture.mailbox, selection)
-                .expect("the selection is within the mailbox")
+            reader_over(pipeline, fixture, selection)
                 .map(|batch| rows(&batch.expect("every batch is assembled")))
                 .collect()
         })
@@ -740,7 +759,12 @@ body\n";
             .build()
             .expect("test thread pool builds");
         let first = pool.install(|| {
-            let mut reader = pipeline.reader(&fixture.mailbox);
+            let mut reader = OwnedRecordBatchReader::new(
+                Arc::clone(&pipeline),
+                Arc::clone(&fixture.mailbox),
+                Selection::All,
+            )
+            .expect("the whole mailbox is a valid selection");
             reader
                 .next()
                 .expect("a batch exists")
@@ -761,11 +785,15 @@ body\n";
             Some(set) => base.trust(set),
             None => base,
         });
-        pipeline
-            .reader(&fixture.mailbox)
-            .next()
-            .expect("four messages fit one batch of eight")
-            .expect("the structured batch is assembled")
+        OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is a valid selection")
+        .next()
+        .expect("four messages fit one batch of eight")
+        .expect("the structured batch is assembled")
     }
 
     fn trust_mx() -> TrustSet {
@@ -884,11 +912,15 @@ body\n";
             Some(set) => base.trust(set),
             None => base,
         });
-        pipeline
-            .reader(&fixture.mailbox)
-            .next()
-            .expect("three messages fit one batch of eight")
-            .expect("the verdict batch is assembled")
+        OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is a valid selection")
+        .next()
+        .expect("three messages fit one batch of eight")
+        .expect("the verdict batch is assembled")
     }
 
     /// The dmarc, spf, dkim and compauth verdicts of message `row`.
@@ -992,11 +1024,15 @@ body\n";
             Column::VerdictDmarc,
         ];
         let pipeline = Arc::new(Pipeline::new(columns, 8).trust(trust));
-        pipeline
-            .reader(&fixture.mailbox)
-            .next()
-            .expect("two messages fit one batch of eight")
-            .expect("the HELO spoof batch is assembled")
+        OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is a valid selection")
+        .next()
+        .expect("two messages fit one batch of eight")
+        .expect("the HELO spoof batch is assembled")
     }
 
     #[test]
@@ -1322,11 +1358,15 @@ body\n",
             Some(set) => base.trust(set),
             None => base,
         });
-        pipeline
-            .reader(&fixture.mailbox)
-            .next()
-            .expect("thirteen messages fit one batch of sixteen")
-            .expect("the received_hops batch is assembled")
+        OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is a valid selection")
+        .next()
+        .expect("thirteen messages fit one batch of sixteen")
+        .expect("the received_hops batch is assembled")
     }
 
     /// The hops of message `row` in the `received_hops` struct column 0.

@@ -10,7 +10,7 @@ use arrow_schema::SchemaRef;
 
 use crate::error::MboxTurboError;
 use crate::mailbox::{Mailbox, Selection};
-use crate::pipeline::{BatchReader, Pipeline};
+use crate::pipeline::{OwnedRecordBatchReader, Pipeline};
 use crate::sink::{Destination, DestinationKind, ExportSummary, Overwrite, Staged};
 use crate::width::widen;
 
@@ -145,7 +145,7 @@ impl Export {
     /// cancelled, and whatever staging, extraction or the exporter fails with.
     pub fn commit(self, exporter: Box<dyn Exporter>) -> Result<ExportSummary, MboxTurboError> {
         let started = Instant::now();
-        let reader = self.pipeline.select(&self.mailbox, self.selection)?;
+        let reader = open_reader(&self.pipeline, &self.mailbox, self.selection)?;
         let kind = self.destination.kind();
         if !exporter.accepts_destination_kind(kind) {
             return Err(MboxTurboError::UnsupportedDestination {
@@ -221,7 +221,7 @@ struct Run {
     done: u64,
     exporter: Box<dyn Exporter>,
     progress: Option<ProgressHook>,
-    reader: BatchReader,
+    reader: OwnedRecordBatchReader,
     staged: Staged,
 }
 
@@ -260,4 +260,12 @@ impl Run {
         }
         Ok(())
     }
+}
+
+fn open_reader(
+    pipeline: &Arc<Pipeline>,
+    mailbox: &Arc<Mailbox>,
+    selection: Selection,
+) -> Result<OwnedRecordBatchReader, MboxTurboError> {
+    OwnedRecordBatchReader::new(Arc::clone(pipeline), Arc::clone(mailbox), selection)
 }

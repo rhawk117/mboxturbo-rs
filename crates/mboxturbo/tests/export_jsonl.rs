@@ -18,7 +18,7 @@ mod export_jsonl {
     use mail_parser::DateTime;
     use mboxturbo::{
         BorrowedExport, CancelToken, Column, Destination, Exporter as _, JsonlExporter, Mailbox,
-        MboxTurboError, Overwrite, Pipeline, Selection,
+        MboxTurboError, Overwrite, OwnedRecordBatchReader, Pipeline, Selection,
     };
     use serde_json::{Map, Value};
     use tempfile::TempDir;
@@ -104,11 +104,14 @@ mod export_jsonl {
     }
 
     fn selected(fixture: &Fixture, columns: &[Column], positions: Vec<usize>) -> Vec<RecordBatch> {
-        Arc::new(Pipeline::new(columns.to_vec(), BATCH_SIZE))
-            .select(&fixture.mailbox, Selection::Positions(positions))
-            .expect("the selection is in range")
-            .map(|batch| batch.expect("the batch extracts"))
-            .collect()
+        OwnedRecordBatchReader::new(
+            Arc::new(Pipeline::new(columns.to_vec(), BATCH_SIZE)),
+            Arc::clone(&fixture.mailbox),
+            Selection::Positions(positions),
+        )
+        .expect("the selection is in range")
+        .map(|batch| batch.expect("the batch extracts"))
+        .collect()
     }
 
     fn strings(array: &ArrayRef) -> Vec<Value> {

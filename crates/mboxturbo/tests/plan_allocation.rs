@@ -9,7 +9,7 @@ mod plan_allocation {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use mboxturbo::{Column, Mailbox, Pipeline, Selection};
+    use mboxturbo::{Column, Mailbox, OwnedRecordBatchReader, Pipeline, Selection};
     use tempfile::TempDir;
 
     const MESSAGES: usize = 2_000_000;
@@ -91,9 +91,12 @@ mod plan_allocation {
         let selected = positions.len();
         let baseline = CURRENT.load(Ordering::Relaxed);
         PEAK.store(baseline, Ordering::Relaxed);
-        let mut reader = pipeline
-            .select(mailbox, Selection::Positions(positions))
-            .expect("every position is inside the mailbox");
+        let mut reader = OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(mailbox),
+            Selection::Positions(positions),
+        )
+        .expect("every position is inside the mailbox");
         let first = reader
             .next()
             .expect("the selection has a first batch")

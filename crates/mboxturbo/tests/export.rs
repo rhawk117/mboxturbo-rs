@@ -18,7 +18,7 @@ mod export {
     use mboxturbo::{
         BorrowedExport, CancelToken, Column, Compression, Destination, DestinationKind,
         DestinationSink, Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite,
-        ParquetExporter, Pipeline, Progress, Selection, Staged,
+        OwnedRecordBatchReader, ParquetExporter, Pipeline, Progress, Selection, Staged,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::file::metadata::RowGroupMetaData;
@@ -513,18 +513,21 @@ mod export {
         (schema, batches)
     }
 
-    /// A fixture whose pipeline extracts the default columns, and the batches `Pipeline::select`
-    /// yields for the same columns over the whole mailbox, in one batch so they compare with a
-    /// file read back whole.
+    /// A fixture whose pipeline extracts the default columns, and the batches
+    /// `OwnedRecordBatchReader::new` yields for the same columns over the whole mailbox, in one
+    /// batch so they compare with a file read back whole.
     fn default_columns_fixture() -> (Fixture, Vec<RecordBatch>) {
         let mut fixture = Fixture::new();
         fixture.pipeline = Arc::new(Pipeline::new(Column::defaults(), BATCH_SIZE));
         let whole = Arc::new(Pipeline::new(Column::defaults(), MESSAGES));
-        let expected = whole
-            .select(&fixture.mailbox, Selection::All)
-            .expect("the whole mailbox is selectable")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("every batch is assembled");
+        let expected = OwnedRecordBatchReader::new(
+            Arc::clone(&whole),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is selectable")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("every batch is assembled");
         assert_eq!(
             expected.len(),
             1,

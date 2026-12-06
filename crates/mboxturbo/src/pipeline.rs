@@ -5,6 +5,7 @@
 //! [`ParquetExporter`](crate::ParquetExporter) for files.
 
 mod builders;
+mod owned_reader;
 pub(crate) mod scoped;
 mod stream;
 
@@ -12,17 +13,16 @@ use std::fmt::Debug;
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, RecordBatch, RecordBatchReader};
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{ArrowError, Schema, SchemaRef};
 use builders::column_builder;
 use mail_parser::{HeaderForm, HeaderName, MessageParser};
 use mboxturbo_headers::TrustSet;
-use stream::Ordered;
+pub use owned_reader::OwnedRecordBatchReader;
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
 use crate::mailbox::Mailbox;
-use crate::mailbox::selection::{Plan, Selection};
 use crate::message::fields::{
     Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator,
 };
@@ -63,16 +63,6 @@ pub struct Pipeline {
 #[cfg(test)]
 trait Probe: Debug + Send + Sync {
     fn started(&self, runs: &[Range<usize>]);
-}
-
-/// Batches over a selection of a mailbox, extracted on all rayon threads and handed over in
-/// selection order as soon as each is ready.
-#[derive(Debug)]
-pub struct BatchReader {
-    mailbox: Arc<Mailbox>,
-    pipeline: Arc<Pipeline>,
-    plan: Plan,
-    stream: Ordered<Result<RecordBatch, MboxTurboError>>,
 }
 
 impl Pipeline {
@@ -145,17 +135,6 @@ impl Pipeline {
         }
     }
 
-    /// Streams batches over the whole mailbox, extracting several batches in parallel at a time.
-    #[must_use]
-    pub fn reader(self: &Arc<Self>, mailbox: &Arc<Mailbox>) -> BatchReader {
-        BatchReader {
-            pipeline: Arc::clone(self),
-            mailbox: Arc::clone(mailbox),
-            plan: Plan::whole(mailbox.len()),
-            stream: Ordered::new(),
-        }
-    }
-
     fn run_job(
         &self,
         mailbox: &Mailbox,
@@ -174,79 +153,12 @@ impl Pipeline {
         Arc::clone(&self.schema)
     }
 
-    /// Streams batches over the messages `selection` names, in the order it gives them,
-    /// extracting several batches in parallel at a time.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::PositionOutOfRange`] naming the first position at or past the end of
-    /// `mailbox`; no message is read in that case.
-    pub fn select(
-        self: &Arc<Self>,
-        mailbox: &Arc<Mailbox>,
-        selection: Selection,
-    ) -> Result<BatchReader, MboxTurboError> {
-        Ok(BatchReader {
-            pipeline: Arc::clone(self),
-            mailbox: Arc::clone(mailbox),
-            plan: selection.plan(mailbox.len())?,
-            stream: Ordered::new(),
-        })
-    }
-
     /// Sets the trust set that decides the `trusted` flag of the `auth_results` and `arc_sets`
     /// columns and the `verdict_*` columns. Without one every flag and verdict is null.
     #[must_use]
     pub fn trust(mut self, trust: TrustSet) -> Self {
         self.trust = Some(trust);
         self
-    }
-}
-
-impl BatchReader {
-    fn fill(&mut self) {
-        let in_flight = rayon::current_num_threads().saturating_mul(2);
-        while self.stream.in_flight() < in_flight {
-            let runs = self.plan.take(self.pipeline.batch_size);
-            if runs.is_empty() {
-                break;
-            }
-            for ahead in self.plan.peek(self.pipeline.batch_size) {
-                self.mailbox.prefetch(ahead);
-            }
-            let pipeline = Arc::clone(&self.pipeline);
-            let mailbox = Arc::clone(&self.mailbox);
-            self.stream
-                .submit(move || pipeline.run_job(&mailbox, &runs));
-        }
-    }
-
-    pub(crate) fn next_batch(&mut self) -> Option<Result<RecordBatch, MboxTurboError>> {
-        self.fill();
-        let batch = self.stream.next();
-        self.fill();
-        batch
-    }
-
-    /// The number of messages the selection yields in total, whatever has been read so far.
-    #[must_use]
-    pub const fn total(&self) -> usize {
-        self.plan.total()
-    }
-}
-
-impl Iterator for BatchReader {
-    type Item = Result<RecordBatch, ArrowError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.next_batch()
-            .map(|batch| batch.map_err(|error| ArrowError::ExternalError(Box::new(error))))
-    }
-}
-
-impl RecordBatchReader for BatchReader {
-    fn schema(&self) -> SchemaRef {
-        self.pipeline.schema()
     }
 }
 
@@ -290,7 +202,7 @@ mod tests {
     use mail_parser::{HeaderForm, HeaderName};
     use tempfile::NamedTempFile;
 
-    use super::{Depth, Pipeline, Probe, depth_for, header_form};
+    use super::{Depth, OwnedRecordBatchReader, Pipeline, Probe, depth_for, header_form};
     use crate::columns::Column;
     use crate::error::MboxTurboError;
     use crate::export::Exporter;
@@ -460,6 +372,11 @@ mod tests {
         );
     }
 
+    fn whole_reader(pipeline: &Arc<Pipeline>, mailbox: &Arc<Mailbox>) -> OwnedRecordBatchReader {
+        OwnedRecordBatchReader::new(Arc::clone(pipeline), Arc::clone(mailbox), Selection::All)
+            .expect("the whole mailbox is a valid selection")
+    }
+
     fn numbered_mailbox(count: usize) -> (NamedTempFile, Arc<Mailbox>) {
         let mut file = NamedTempFile::new().expect("temp file is created");
         for index in 0..count {
@@ -482,7 +399,9 @@ mod tests {
             gate: Mutex::new(gate),
             held_start: 1,
         }));
-        let mut reader = Arc::new(pipeline).reader(&mailbox);
+        let mut reader =
+            OwnedRecordBatchReader::new(Arc::new(pipeline), Arc::clone(&mailbox), Selection::All)
+                .expect("the whole mailbox is a valid selection");
         let first = reader
             .next()
             .expect("a first batch exists")
@@ -514,7 +433,7 @@ mod tests {
             .build()
             .expect("test thread pool builds");
         let at_drop = pool.install(|| {
-            let mut reader = pipeline.reader(&mailbox);
+            let mut reader = whole_reader(&pipeline, &mailbox);
             let _first = reader
                 .next()
                 .expect("a first batch exists")

@@ -3,10 +3,11 @@ use std::ops::Range;
 
 use crate::error::MboxTurboError;
 
-/// The message positions a [`BatchReader`](crate::BatchReader) yields, in the order given.
+/// The message positions a [`OwnedRecordBatchReader`](crate::OwnedRecordBatchReader) yields, in the
+/// order given.
 ///
 /// Positions are zero-based message indexes. A selection is validated against the mailbox
-/// length up front by [`Pipeline::select`](crate::Pipeline::select).
+/// length up front by [`OwnedRecordBatchReader::new`](crate::OwnedRecordBatchReader::new).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Selection {
@@ -89,6 +90,7 @@ impl Plan {
         self.total
     }
 
+    #[cfg(test)]
     pub(crate) fn whole(len: usize) -> Self {
         Self::new(SelectedMessages::All(len))
     }

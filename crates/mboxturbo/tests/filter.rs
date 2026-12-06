@@ -8,8 +8,9 @@ mod filter {
 
     use arrow_array::cast::AsArray as _;
     use mboxturbo::{
-        CancelToken, Column, DateBounds, Filter, Mailbox, MboxTurboError, Narrowing, Pipeline,
-        Predicate, PredicateFault, Selection, TrustSet, VerdictMethod,
+        CancelToken, Column, DateBounds, Filter, Mailbox, MboxTurboError, Narrowing,
+        OwnedRecordBatchReader, Pipeline, Predicate, PredicateFault, Selection, TrustSet,
+        VerdictMethod,
     };
     use proptest::prelude::*;
     use tempfile::TempDir;
@@ -359,19 +360,22 @@ body\n";
         let fixture = Fixture::with(MESSAGES);
         let found = positions(&fixture, &exists("x-spam-flag"));
         let pipeline = Arc::new(Pipeline::new(vec![Column::Subject], 2));
-        let subjects: Vec<String> = pipeline
-            .select(&fixture.mailbox, Selection::Positions(found))
-            .expect("every filtered position is in range")
-            .flat_map(|result| {
-                let assembled = result.expect("the batch is assembled");
-                assembled
-                    .column(0)
-                    .as_string::<i32>()
-                    .iter()
-                    .map(|subject| subject.expect("every message has a subject").to_owned())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let subjects: Vec<String> = OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::Positions(found),
+        )
+        .expect("every filtered position is in range")
+        .flat_map(|result| {
+            let assembled = result.expect("the batch is assembled");
+            assembled
+                .column(0)
+                .as_string::<i32>()
+                .iter()
+                .map(|subject| subject.expect("every message has a subject").to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
         assert_eq!(
             subjects,
             ["Invoice 2024 due", "Re: lunch", "shouting"],

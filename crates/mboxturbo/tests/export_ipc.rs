@@ -15,7 +15,7 @@ mod export_ipc {
     use arrow_schema::SchemaRef;
     use mboxturbo::{
         BorrowedExport, CancelToken, Column, Destination, IpcExporter, Mailbox, MboxTurboError,
-        Pipeline, Selection,
+        OwnedRecordBatchReader, Pipeline, Selection,
     };
     use tempfile::TempDir;
 
@@ -100,11 +100,14 @@ mod export_ipc {
     }
 
     fn selected(fixture: &Fixture, columns: &[Column], positions: Vec<usize>) -> Vec<RecordBatch> {
-        Arc::new(Pipeline::new(columns.to_vec(), BATCH_SIZE))
-            .select(&fixture.mailbox, Selection::Positions(positions))
-            .expect("the selection is in range")
-            .map(|batch| batch.expect("the batch extracts"))
-            .collect()
+        OwnedRecordBatchReader::new(
+            Arc::new(Pipeline::new(columns.to_vec(), BATCH_SIZE)),
+            Arc::clone(&fixture.mailbox),
+            Selection::Positions(positions),
+        )
+        .expect("the selection is in range")
+        .map(|batch| batch.expect("the batch extracts"))
+        .collect()
     }
 
     fn read_stream(bytes: Vec<u8>) -> (SchemaRef, Vec<RecordBatch>) {
