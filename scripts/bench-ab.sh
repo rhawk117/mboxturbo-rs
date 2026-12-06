@@ -2,6 +2,8 @@
 # Interleaved A/B of a bench: a git-archive copy of REF against the working tree.
 # Usage: scripts/bench-ab.sh [REF] [ROUNDS] [BENCH]   (defaults: main, 3, export)
 # BENCH is export or index; index runs REF's own benches/index.rs and prints the index rows.
+# The ab:api block of benches/export.rs: HEAD uses the working tree's; REF uses its own when its
+# bench has the markers, else scripts/ab/export_main.rs when it lacks src/export.rs, else HEAD's.
 # MBOXTURBO_BENCH_MESSAGES and MBOXTURBO_BENCH_SEED size the shared fixture.
 
 set -euo pipefail
@@ -101,7 +103,22 @@ cp "${ROOT}/${BENCH_COMMON}/mod.rs" "${WORK}/ref/${BENCH_COMMON}/mod.rs"
 if [[ ${BENCH} == index ]]; then
   :
 elif git -C "${ROOT}" cat-file -e "${REF}:crates/mboxturbo/src/export.rs" 2>/dev/null; then
-  strip_new <"${ROOT}/${BENCH_SRC}" >"${WORK}/ref/${BENCH_SRC}"
+  if git -C "${ROOT}" show "${REF}:${BENCH_SRC}" 2>/dev/null >"${WORK}/ref-bench.rs" &&
+    grep -q '^// ab:api begin' "${WORK}/ref-bench.rs" && grep -q '^// ab:api end' "${WORK}/ref-bench.rs"; then
+    # REF's bench has its own API block: swap it in for HEAD's, which may call a newer API.
+    awk '
+      /^\/\/ ab:api begin/ { inblock = 1; next }
+      /^\/\/ ab:api end/ { inblock = 0; next }
+      inblock { print }
+    ' "${WORK}/ref-bench.rs" >"${WORK}/ref-api.rs"
+    awk -v ref_side="${WORK}/ref-api.rs" '
+      /^\/\/ ab:api begin/ { print; while ((getline line < ref_side) > 0) print line; skip = 1; next }
+      /^\/\/ ab:api end/ { skip = 0 }
+      !skip { print }
+    ' "${ROOT}/${BENCH_SRC}" | strip_new >"${WORK}/ref/${BENCH_SRC}"
+  else
+    strip_new <"${ROOT}/${BENCH_SRC}" >"${WORK}/ref/${BENCH_SRC}"
+  fi
 else
   # REF lacks the export driver the bench's API block calls: give REF's copy the block in
   # scripts/ab/export_main.rs, which calls write_parquet instead.
