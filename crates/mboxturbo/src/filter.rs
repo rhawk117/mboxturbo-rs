@@ -8,7 +8,6 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mboxturbo_headers::{AuthMethod, TrustSet};
-use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
 
 pub use self::predicates::{Predicate, VerdictMethod};
@@ -17,6 +16,7 @@ use crate::export::CancelToken;
 pub use crate::mailbox::{DateBounds, Selection};
 use crate::mailbox::{DateRange, Mailbox};
 use crate::message::fields::{raw_headers, unfold};
+use crate::pipeline::scoped::{Schedule, run_ordered};
 use crate::structured::verdict::{AUTHENTICATION_RESULTS, RECEIVED, verdict_is};
 #[cfg(feature = "test-probes")]
 use crate::width::widen;
@@ -158,20 +158,19 @@ impl Filter {
         candidates: Selection,
         cancel: Option<&CancelToken>,
     ) -> Result<Vec<usize>, MboxTurboError> {
-        let mut plan = candidates.plan(mailbox.len())?;
-        let mut chunks = Vec::new();
-        loop {
-            let chunk = plan.take(SCAN_CHUNK);
-            if chunk.is_empty() {
-                break;
-            }
-            chunks.push(chunk);
-        }
-        let found: Result<Vec<Vec<usize>>, MboxTurboError> = chunks
-            .par_iter()
-            .map(|ranges| self.scan(mailbox, ranges, cancel))
-            .collect();
-        Ok(found?.into_iter().flatten().collect())
+        let plan = candidates.plan(mailbox.len())?;
+        let schedule = Schedule::new(cancel, SCAN_CHUNK, mailbox);
+        let mut matched = Vec::new();
+        run_ordered(
+            plan,
+            schedule,
+            &|ranges| self.scan(mailbox, ranges, cancel),
+            &mut |found: Vec<usize>| {
+                matched.extend(found);
+                Ok(0)
+            },
+        )?;
+        Ok(matched)
     }
 
     /// A filter for `predicate`, with no trust set.

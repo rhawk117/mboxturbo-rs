@@ -16,7 +16,7 @@ use crate::mailbox::selection::Plan;
 use crate::mailbox::{Mailbox, Selection};
 use crate::width::widen;
 
-type JobOutcome = Result<Result<RecordBatch, MboxTurboError>, Box<dyn Any + Send>>;
+type JobOutcome<Out> = Result<Result<Out, MboxTurboError>, Box<dyn Any + Send>>;
 
 struct StopOnDrop<'flag>(&'flag AtomicBool);
 
@@ -31,6 +31,28 @@ struct Settings<'run> {
     cancel: Option<&'run CancelToken>,
     mailbox: &'run Mailbox,
     pipeline: &'run Pipeline,
+}
+
+/// What stays fixed across a scheduled run: how the plan is cut and what a stop looks at.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Schedule<'run> {
+    cancel: Option<&'run CancelToken>,
+    chunk: usize,
+    mailbox: &'run Mailbox,
+}
+
+impl<'run> Schedule<'run> {
+    pub(crate) const fn new(
+        cancel: Option<&'run CancelToken>,
+        chunk: usize,
+        mailbox: &'run Mailbox,
+    ) -> Self {
+        Self {
+            cancel,
+            chunk,
+            mailbox,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -75,23 +97,26 @@ impl<'run> Extraction<'run> {
     where
         Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
     {
+        let Settings {
+            cancel,
+            mailbox,
+            pipeline,
+        } = self.settings;
         let plan = match self.chosen {
             Chosen::Plan(plan) => plan,
-            Chosen::Selection(selection) => selection.plan(self.settings.mailbox.len())?,
+            Chosen::Selection(selection) => selection.plan(mailbox.len())?,
         };
-        let stop = AtomicBool::new(false);
-        rayon::in_place_scope(|scope| {
-            let _stopper = StopOnDrop(&stop);
-            let mut window = Window {
-                pending: VecDeque::new(),
-                plan,
-                scope,
-                settings: self.settings,
-                stop: &stop,
-                written: 0,
-            };
-            window.drive(&mut deliver)
-        })
+        let schedule = Schedule::new(cancel, pipeline.batch_size, mailbox);
+        run_ordered(
+            plan,
+            schedule,
+            &|runs| pipeline.run_job(mailbox, runs),
+            &mut |batch: RecordBatch| {
+                let rows = widen(batch.num_rows());
+                deliver(batch)?;
+                Ok(rows)
+            },
+        )
     }
 
     /// An extraction of every message of `mailbox` through `pipeline`.
@@ -120,18 +145,23 @@ impl<'run> Extraction<'run> {
     }
 }
 
-struct Window<'frame, 'scope> {
-    pending: VecDeque<Receiver<JobOutcome>>,
+struct Window<'frame, 'scope, Out, Job> {
+    job: &'scope Job,
+    pending: VecDeque<Receiver<JobOutcome<Out>>>,
     plan: Plan,
+    schedule: Schedule<'scope>,
     scope: &'frame Scope<'scope>,
-    settings: Settings<'scope>,
     stop: &'scope AtomicBool,
     written: u64,
 }
 
-impl Window<'_, '_> {
+impl<'scope, Out, Job> Window<'_, 'scope, Out, Job>
+where
+    Out: Send + 'scope,
+    Job: Fn(&[Range<usize>]) -> Result<Out, MboxTurboError> + Sync,
+{
     fn cancelled(&self) -> Option<MboxTurboError> {
-        let token = self.settings.cancel?;
+        let token = self.schedule.cancel?;
         token.is_cancelled().then(|| MboxTurboError::Cancelled {
             target: None,
             written: self.written,
@@ -140,26 +170,25 @@ impl Window<'_, '_> {
 
     fn deliver_one<Deliver>(
         &mut self,
-        outcome: JobOutcome,
+        outcome: JobOutcome<Out>,
         deliver: &mut Deliver,
     ) -> Result<(), MboxTurboError>
     where
-        Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
+        Deliver: FnMut(Out) -> Result<u64, MboxTurboError>,
     {
         let assembled = outcome.unwrap_or_else(|payload| resume_unwind(payload));
-        let batch = assembled?;
+        let output = assembled?;
         if let Some(error) = self.cancelled() {
             return Err(error);
         }
-        let rows = widen(batch.num_rows());
-        deliver(batch)?;
+        let rows = deliver(output)?;
         self.written = self.written.saturating_add(rows);
         Ok(())
     }
 
     fn drive<Deliver>(&mut self, deliver: &mut Deliver) -> Result<(), MboxTurboError>
     where
-        Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
+        Deliver: FnMut(Out) -> Result<u64, MboxTurboError>,
     {
         loop {
             self.fill();
@@ -173,14 +202,14 @@ impl Window<'_, '_> {
 
     fn fill(&mut self) {
         let in_flight = in_flight_window();
-        let batch_size = self.settings.pipeline.batch_size;
+        let chunk = self.schedule.chunk;
         while self.pending.len() < in_flight {
-            let runs = self.plan.take(batch_size);
+            let runs = self.plan.take(chunk);
             if runs.is_empty() {
                 break;
             }
-            for ahead in self.plan.peek(batch_size) {
-                self.settings.mailbox.prefetch(ahead);
+            for ahead in self.plan.peek(chunk) {
+                self.schedule.mailbox.prefetch(ahead);
             }
             self.submit(runs);
         }
@@ -192,10 +221,10 @@ impl Window<'_, '_> {
     )]
     fn lost_job(&self) -> MboxTurboError {
         self.cancelled()
-            .unwrap_or_else(|| panic!("a scoped extraction job ended without sending a result"))
+            .unwrap_or_else(|| panic!("a scheduled job ended without sending a result"))
     }
 
-    fn next(&mut self) -> Result<Option<JobOutcome>, MboxTurboError> {
+    fn next(&mut self) -> Result<Option<JobOutcome<Out>>, MboxTurboError> {
         let Some(receiver) = self.pending.pop_front() else {
             return Ok(None);
         };
@@ -207,11 +236,8 @@ impl Window<'_, '_> {
 
     fn submit(&mut self, runs: Vec<Range<usize>>) {
         let (sender, receiver) = sync_channel(1);
-        let Settings {
-            cancel,
-            mailbox,
-            pipeline,
-        } = self.settings;
+        let cancel = self.schedule.cancel;
+        let job = self.job;
         let stop = self.stop;
         self.scope.spawn(move |_| {
             if stop.load(Ordering::Relaxed) || cancel.is_some_and(CancelToken::is_cancelled) {
@@ -222,7 +248,7 @@ impl Window<'_, '_> {
                 reason = "the scope would re-raise a panic only after every queued job ran; the \
                           payload travels to the driver, which re-raises it at once"
             )]
-            let outcome = catch_unwind(AssertUnwindSafe(|| pipeline.run_job(mailbox, &runs)));
+            let outcome = catch_unwind(AssertUnwindSafe(|| job(&runs)));
             match sender.send(outcome) {
                 Ok(()) => {},
                 // The channel holds one result, so the send never blocks; it fails only when
@@ -238,7 +264,38 @@ fn in_flight_window() -> usize {
     rayon::current_num_threads().saturating_mul(2)
 }
 
-fn wait_for(receiver: &Receiver<JobOutcome>) -> Result<JobOutcome, RecvError> {
+/// Runs `job` over `plan` cut into `schedule.chunk`-sized pieces on the rayon pool, with at most
+/// twice the pool's thread count of pieces planned or running, and hands each result to `deliver`
+/// on the calling thread in plan order. `deliver` returns how many rows it consumed, which a
+/// [`MboxTurboError::Cancelled`] reports as `written`.
+pub(crate) fn run_ordered<Out, Job, Deliver>(
+    plan: Plan,
+    schedule: Schedule<'_>,
+    job: &Job,
+    deliver: &mut Deliver,
+) -> Result<(), MboxTurboError>
+where
+    Out: Send,
+    Job: Fn(&[Range<usize>]) -> Result<Out, MboxTurboError> + Sync,
+    Deliver: FnMut(Out) -> Result<u64, MboxTurboError>,
+{
+    let stop = AtomicBool::new(false);
+    rayon::in_place_scope(|scope| {
+        let _stopper = StopOnDrop(&stop);
+        let mut window = Window {
+            job,
+            pending: VecDeque::new(),
+            plan,
+            schedule,
+            scope,
+            stop: &stop,
+            written: 0,
+        };
+        window.drive(deliver)
+    })
+}
+
+fn wait_for<Out>(receiver: &Receiver<JobOutcome<Out>>) -> Result<JobOutcome<Out>, RecvError> {
     if rayon::current_thread_index().is_none() {
         return receiver.recv();
     }
