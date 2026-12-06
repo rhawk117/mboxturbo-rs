@@ -381,12 +381,12 @@ impl ParquetExporter {
     }
 }
 
-struct WorkerDone {
+struct WorkerDone<'flag> {
     caller: thread::Thread,
-    flag: Arc<AtomicBool>,
+    flag: &'flag AtomicBool,
 }
 
-impl Drop for WorkerDone {
+impl Drop for WorkerDone<'_> {
     fn drop(&mut self) {
         self.flag.store(true, Ordering::Release);
         self.caller.unpark();
@@ -509,9 +509,9 @@ fn wait_for_worker<T>(
 where
     T: Send,
 {
-    let done = Arc::new(AtomicBool::new(false));
+    let done = AtomicBool::new(false);
     let guard = WorkerDone {
-        flag: Arc::clone(&done),
+        flag: &done,
         caller: thread::current(),
     };
     thread::scope(|scope| {
