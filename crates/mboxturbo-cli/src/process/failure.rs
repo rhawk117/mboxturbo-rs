@@ -7,6 +7,7 @@ use mboxturbo::MboxTurboError;
 use crate::input::dates::DateError;
 use crate::input::select::SelectError;
 use crate::process::exit::{self, Stage};
+use crate::report::stdio::{Stream, WriteError};
 
 #[derive(Debug)]
 pub(crate) enum Failure {
@@ -58,6 +59,15 @@ impl fmt::Display for Failure {
 impl From<DateError> for Failure {
     fn from(error: DateError) -> Self {
         Self::Usage(error.to_string())
+    }
+}
+
+impl From<WriteError> for Failure {
+    fn from(error: WriteError) -> Self {
+        match error.stream {
+            Stream::Stderr => stderr_failure(error.source),
+            Stream::Stdout => stdout_failure(error.source),
+        }
     }
 }
 

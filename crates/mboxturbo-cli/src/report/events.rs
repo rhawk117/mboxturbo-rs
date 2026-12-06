@@ -1,9 +1,10 @@
-use std::io::{self, Write as _};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use mboxturbo::{IndexOrigin, Progress, rfc3339};
 use serde_json::{Value, json};
+
+use crate::report::stdio::{self, WriteError};
 
 const VERSION: u8 = 1;
 
@@ -91,11 +92,11 @@ impl Throttle {
     }
 }
 
-pub(crate) fn error(code: u8, message: &str) -> io::Result<()> {
+pub(crate) fn error(code: u8, message: &str) -> Result<(), WriteError> {
     emit(&json!({ "v": VERSION, "event": "error", "code": code, "message": message }))
 }
 
-pub(crate) fn file(file: &File<'_>) -> io::Result<()> {
+pub(crate) fn file(file: &File<'_>) -> Result<(), WriteError> {
     emit(&json!({
         "v": VERSION,
         "event": "file",
@@ -106,11 +107,11 @@ pub(crate) fn file(file: &File<'_>) -> io::Result<()> {
     }))
 }
 
-pub(crate) fn index(origin: IndexOrigin) -> io::Result<()> {
+pub(crate) fn index(origin: IndexOrigin) -> Result<(), WriteError> {
     emit(&json!({ "v": VERSION, "event": "index", "origin": origin.name() }))
 }
 
-pub(crate) fn info(info: &Info) -> io::Result<()> {
+pub(crate) fn info(info: &Info) -> Result<(), WriteError> {
     emit(&json!({
         "v": VERSION,
         "event": "info",
@@ -121,7 +122,7 @@ pub(crate) fn info(info: &Info) -> io::Result<()> {
     }))
 }
 
-pub(crate) fn progress(counts: Counts) -> io::Result<()> {
+pub(crate) fn progress(counts: Counts) -> Result<(), WriteError> {
     emit(&json!({
         "v": VERSION,
         "event": "progress",
@@ -131,7 +132,7 @@ pub(crate) fn progress(counts: Counts) -> io::Result<()> {
     }))
 }
 
-pub(crate) fn start(start: &Start<'_>) -> io::Result<()> {
+pub(crate) fn start(start: &Start<'_>) -> Result<(), WriteError> {
     emit(&json!({
         "v": VERSION,
         "event": "start",
@@ -143,7 +144,7 @@ pub(crate) fn start(start: &Start<'_>) -> io::Result<()> {
     }))
 }
 
-pub(crate) fn summary(summary: &Summary<'_>) -> io::Result<()> {
+pub(crate) fn summary(summary: &Summary<'_>) -> Result<(), WriteError> {
     let mut event = json!({
         "v": VERSION,
         "event": "summary",
@@ -165,8 +166,8 @@ fn millis(duration: Duration) -> u64 {
         .saturating_add(u64::from(duration.subsec_millis()))
 }
 
-fn emit(event: &Value) -> io::Result<()> {
-    writeln!(io::stdout().lock(), "{event}")
+fn emit(event: &Value) -> Result<(), WriteError> {
+    stdio::write_unbuffered(format!("{event}\n").as_bytes())
 }
 
 #[cfg(test)]

@@ -30,7 +30,6 @@ mod process;
 mod report;
 
 use std::env;
-use std::io::{self, Write as _};
 use std::process::ExitCode;
 
 use clap::{ColorChoice, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
@@ -42,6 +41,7 @@ use crate::process::exit;
 use crate::process::failure::Failure;
 use crate::report::events::{self, Report};
 use crate::report::progress::{Environment, Feedback};
+use crate::report::stdio::{self, Stream};
 
 /// Exports large mbox files to analysis-friendly formats.
 #[derive(Debug, Parser)]
@@ -100,7 +100,7 @@ fn main() -> ExitCode {
         Command::Info(args) => command::info::run(args, report, feedback),
         Command::Show(args) => command::show::run(args, report, feedback),
     };
-    match outcome {
+    match outcome.and_then(|()| stdio::drain().map_err(Failure::from)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => describe(&failure, report),
     }
@@ -130,7 +130,7 @@ fn usage_error(error: &clap::Error) -> ExitCode {
 
 fn describe(failure: &Failure, report: Report) -> ExitCode {
     let line = format!("mboxturbo: {failure}");
-    let code = if writeln!(io::stderr(), "{line}").is_err() {
+    let code = if stdio::write_err_unbuffered(format!("{line}\n").as_bytes()).is_err() {
         exit::OTHER
     } else {
         failure.code()
@@ -138,5 +138,9 @@ fn describe(failure: &Failure, report: Report) -> ExitCode {
     if report == Report::Events && events::error(code, &line).is_err() {
         return ExitCode::from(exit::IO);
     }
-    ExitCode::from(code)
+    match stdio::drain() {
+        Ok(()) => ExitCode::from(code),
+        Err(error) if error.stream == Stream::Stderr => ExitCode::from(exit::OTHER),
+        Err(_) => ExitCode::from(exit::IO),
+    }
 }

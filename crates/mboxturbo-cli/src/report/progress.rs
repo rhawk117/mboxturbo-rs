@@ -1,12 +1,13 @@
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io::{self, IsTerminal as _};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use mboxturbo::{ExportSummary, IndexOrigin};
 
 use crate::report::events::{Counts, Throttle};
+use crate::report::stdio::{self, WriteError};
 
 const REDRAW_INTERVAL: Duration = Duration::from_millis(250);
 const CLEAR_LINE: &str = "\r\x1b[2K";
@@ -143,9 +144,9 @@ pub(crate) fn summary_line(
     )
 }
 
-pub(crate) fn note_origin(feedback: Feedback, origin: IndexOrigin) -> io::Result<()> {
+pub(crate) fn note_origin(feedback: Feedback, origin: IndexOrigin) -> Result<(), WriteError> {
     if feedback.speaks() && origin == IndexOrigin::Rebuilt {
-        writeln!(io::stderr(), "mboxturbo: index rebuilt")?;
+        stdio::write_err_unbuffered(b"mboxturbo: index rebuilt\n")?;
     }
     Ok(())
 }
@@ -155,15 +156,11 @@ pub(crate) fn print_summary(
     summary: &ExportSummary,
     path: &Path,
     excluded_undated: Option<usize>,
-) -> io::Result<()> {
+) -> Result<(), WriteError> {
     if !feedback.speaks() {
         return Ok(());
     }
-    writeln!(
-        io::stderr(),
-        "{}",
-        summary_line(summary, path, excluded_undated)
-    )
+    stdio::write_err(format!("{}\n", summary_line(summary, path, excluded_undated)).as_bytes())
 }
 
 #[cfg(test)]

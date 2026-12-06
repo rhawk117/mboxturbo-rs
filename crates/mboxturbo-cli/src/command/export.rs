@@ -18,6 +18,7 @@ use crate::process::failure::{Failure, signal_failure, stderr_failure, stdout_fa
 use crate::process::signals::Interrupts;
 use crate::report::events::{self, Counts, File, Report, Start, Summary, Throttle};
 use crate::report::progress::{self, Bar, Feedback};
+use crate::report::stdio::{StderrWriter, StdoutWriter, WriteError};
 
 const BATCH_SIZE: usize = 4096;
 const STDOUT: &str = "-";
@@ -148,7 +149,7 @@ struct Watch {
 }
 
 struct Observer {
-    bar: Option<Bar<io::Stderr>>,
+    bar: Option<Bar<StderrWriter>>,
     cancel: CancelToken,
     failure: Arc<OnceLock<io::Error>>,
     throttle: Option<Throttle>,
@@ -170,8 +171,9 @@ impl Observer {
         if !throttle.admit(now) {
             return;
         }
+        // An event only ever goes to standard output, so the stream need not be kept.
         if let Err(error) = events::progress(counts)
-            && self.failure.set(error).is_ok()
+            && self.failure.set(error.source).is_ok()
         {
             self.cancel.cancel();
         }
@@ -187,7 +189,7 @@ impl Observer {
             bar: reported
                 .feedback
                 .draws()
-                .then(|| Bar::new(io::stderr(), now)),
+                .then(|| Bar::new(StderrWriter, now)),
             cancel,
             failure,
             throttle: (reported.report == Report::Events)
@@ -229,7 +231,7 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
         undated: selected.excluded_undated,
         watch: &watch,
     };
-    progress::note_origin(feedback, origin).map_err(stderr_failure)?;
+    progress::note_origin(feedback, origin)?;
     run_export(export, exporter, &reported)
 }
 
@@ -256,7 +258,7 @@ fn run_export(
     reported: &Reported<'_>,
 ) -> Result<(), Failure> {
     if reported.report == Report::Events {
-        write_start(reported).map_err(stdout_failure)?;
+        write_start(reported)?;
     }
     let failure = Arc::new(OnceLock::new());
     let mut observer = Observer::new(
@@ -268,7 +270,7 @@ fn run_export(
         .on_progress(move |progress| observer.observe(progress))
         .commit(exporter);
     if reported.feedback.draws() {
-        Bar::new(io::stderr(), Instant::now())
+        Bar::new(StderrWriter, Instant::now())
             .clear()
             .map_err(stderr_failure)?;
     }
@@ -282,7 +284,7 @@ fn run_export(
     finish(reported, &summary)
 }
 
-fn write_start(reported: &Reported<'_>) -> io::Result<()> {
+fn write_start(reported: &Reported<'_>) -> Result<(), WriteError> {
     events::start(&Start {
         command: "export",
         format: reported.args.format.name(),
@@ -311,13 +313,17 @@ fn finish(reported: &Reported<'_>, summary: &ExportSummary) -> Result<(), Failur
     // run to standard output names it `-`.
     let path = summary.path.as_deref().unwrap_or(&reported.args.output);
     if reported.report == Report::Events {
-        finish_events(reported, summary, path).map_err(stdout_failure)?;
+        finish_events(reported, summary, path)?;
     }
     progress::print_summary(reported.feedback, summary, path, reported.undated)
-        .map_err(stderr_failure)
+        .map_err(Failure::from)
 }
 
-fn finish_events(reported: &Reported<'_>, summary: &ExportSummary, path: &Path) -> io::Result<()> {
+fn finish_events(
+    reported: &Reported<'_>,
+    summary: &ExportSummary,
+    path: &Path,
+) -> Result<(), WriteError> {
     events::progress(Counts {
         bytes: summary.bytes,
         messages: summary.messages,
@@ -380,7 +386,7 @@ fn destination(format: Format, output: &Path) -> Result<Destination, Failure> {
         });
     }
     if streams(format) {
-        return Ok(Destination::Stream(Box::new(io::stdout())));
+        return Ok(Destination::Stream(Box::new(StdoutWriter)));
     }
     Err(Failure::Usage(format!(
         "{} output cannot be written to standard output, so `-o -` is not allowed",

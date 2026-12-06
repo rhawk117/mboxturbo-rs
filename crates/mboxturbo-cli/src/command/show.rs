@@ -1,14 +1,15 @@
 use std::borrow::Cow;
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io::{self, IsTerminal as _};
 use std::path::PathBuf;
 
 use clap::Args;
 use mboxturbo::MboxTurboError;
 
 use crate::input::open::open;
-use crate::process::failure::{self, Failure};
+use crate::process::failure::Failure;
 use crate::report::events::Report;
 use crate::report::progress::{self, Feedback};
+use crate::report::stdio;
 
 /// The arguments of `mboxturbo show`.
 #[derive(Debug, Args)]
@@ -100,7 +101,7 @@ pub(crate) fn run(args: &ShowArgs, report: Report, feedback: Feedback) -> Result
         ));
     }
     let mailbox = open(&args.mailbox, args.index.as_deref())?;
-    progress::note_origin(feedback, mailbox.index_origin()).map_err(failure::stderr_failure)?;
+    progress::note_origin(feedback, mailbox.index_origin())?;
     let Some(raw) = mailbox.raw(args.position) else {
         return Err(Failure::other(Box::new(
             MboxTurboError::PositionOutOfRange {
@@ -109,18 +110,14 @@ pub(crate) fn run(args: &ShowArgs, report: Report, feedback: Feedback) -> Result
             },
         )));
     };
-    let mut stdout = io::stdout().lock();
     let raw_flag = if args.raw { Raw::Asked } else { Raw::Unasked };
-    let stdout_kind = if stdout.is_terminal() {
+    let stdout_kind = if io::stdout().is_terminal() {
         Stdout::Terminal
     } else {
         Stdout::Redirected
     };
     let target = target(raw_flag, stdout_kind);
-    stdout
-        .write_all(&render(raw, target))
-        .map_err(failure::stdout_failure)?;
-    stdout.flush().map_err(failure::stdout_failure)
+    stdio::write(&render(raw, target)).map_err(Failure::from)
 }
 
 #[cfg(test)]
