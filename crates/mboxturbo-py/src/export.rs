@@ -615,6 +615,7 @@ fn parse_compression(name: &str) -> PyResult<Compression> {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
     use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
     use std::time::Instant;
 
@@ -624,20 +625,29 @@ mod tests {
         panic_any("worker blew up")
     }
 
-    #[test]
-    fn a_panicking_worker_resumes_its_panic_on_the_caller_without_hanging() {
-        Python::initialize();
-        let started = Instant::now();
+    fn resumed_panic_of_worker() -> Result<(), Box<dyn Any + Send>> {
         let token = mboxturbo::CancelToken::new();
         #[expect(
             clippy::disallowed_methods,
-            reason = "the test asserts the worker panic reaches the caller instead of hanging it"
+            reason = "the test contains the resumed worker panic to inspect its payload"
         )]
         let outcome = Python::attach(|py| {
             catch_unwind(AssertUnwindSafe(|| {
                 wait_for_worker(py, &token, panicking_worker)
             }))
         });
+        outcome.map(|_| ())
+    }
+
+    #[test]
+    fn a_panicking_worker_resumes_its_panic_on_the_caller_without_hanging() {
+        Python::initialize();
+        let started = Instant::now();
+        let (sender, receiver) = mpsc::channel();
+        let _runner = thread::spawn(move || drop(sender.send(resumed_panic_of_worker())));
+        let outcome = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the caller stops waiting for the panicking worker within the timeout");
         let payload = outcome.expect_err("the worker panic is resumed on the caller");
         assert_eq!(
             payload.downcast_ref::<&str>(),
