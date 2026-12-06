@@ -52,7 +52,6 @@ pub use sink::{
 mod test_open {
     use std::fs::File;
     use std::path::Path;
-    use std::sync::Arc;
 
     use crate::error::MboxTurboError;
     use crate::mailbox::{Mailbox, MailboxBuilder};
@@ -95,8 +94,8 @@ mod test_open {
         unsafe_code,
         reason = "each test owns its temporary file and never writes it while the map lives"
     )]
-    pub(crate) fn map(file: &File) -> Arc<MappedFile> {
+    pub(crate) fn map(file: &File) -> MappedFile {
         // SAFETY: the test's temporary file is not written or truncated while the map lives.
-        Arc::new(unsafe { MappedFile::open(file) }.expect("the fixture maps"))
+        unsafe { MappedFile::open(file) }.expect("the fixture maps")
     }
 }

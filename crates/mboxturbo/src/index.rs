@@ -654,7 +654,6 @@ mod tests {
     use std::fs::{self, File};
     use std::ops::{Deref, Range};
     use std::path::PathBuf;
-    use std::sync::Arc;
     use std::thread;
 
     use proptest::collection::vec;
@@ -674,7 +673,7 @@ mod tests {
 
     #[derive(Debug)]
     struct Index {
-        file: Arc<MappedFile>,
+        file: MappedFile,
         index: MessageIndex,
     }
 
@@ -722,13 +721,13 @@ mod tests {
         contents: Vec<u8>,
         dir: TempDir,
         fingerprint: Fingerprint,
-        mailbox: Arc<MappedFile>,
+        mailbox: MappedFile,
     }
 
     impl Fixture {
         fn built(&self) -> Index {
             Index {
-                file: Arc::clone(&self.mailbox),
+                file: self.remapped(),
                 index: MessageIndex::build(&self.mailbox, self.fingerprint),
             }
         }
@@ -768,7 +767,7 @@ mod tests {
 
         fn loaded(&self) -> Index {
             Index {
-                file: Arc::clone(&self.mailbox),
+                file: self.remapped(),
                 index: MessageIndex::load(&self.index_path(), self.fingerprint)
                     .expect("the saved index loads"),
             }
@@ -787,6 +786,12 @@ mod tests {
                 dir,
                 mailbox,
             }
+        }
+
+        fn remapped(&self) -> MappedFile {
+            let file =
+                File::open(self.dir.path().join("mbox")).expect("the fixture mailbox reopens");
+            test_open::map(&file)
         }
 
         fn saved(&self) -> Vec<u8> {
@@ -808,7 +813,6 @@ mod tests {
         expected: Vec<Range<usize>>,
         fingerprint: Fingerprint,
         good: Vec<u8>,
-        mailbox: Arc<MappedFile>,
         shift: u8,
     }
 
@@ -831,7 +835,7 @@ mod tests {
             let path = self.dir.path().join("mbox.idx");
             fs::write(&path, bytes).expect("the index file is written");
             Index {
-                file: Arc::clone(&self.mailbox),
+                file: self.remapped(),
                 index: MessageIndex::load(&path, self.fingerprint).expect("the index loads"),
             }
         }
@@ -861,9 +865,13 @@ mod tests {
                 expected,
                 fingerprint,
                 good,
-                mailbox,
                 shift,
             }
+        }
+
+        fn remapped(&self) -> MappedFile {
+            let file = File::open(self.dir.path().join("mbox")).expect("the mailbox reopens");
+            test_open::map(&file)
         }
     }
 
