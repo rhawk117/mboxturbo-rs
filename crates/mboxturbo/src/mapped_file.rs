@@ -44,12 +44,12 @@ impl MappedFile {
 
     #[expect(
         unsafe_code,
-        reason = "a read-only map is sound while the file is neither written nor truncated, which \
-                  is the documented contract of Mailbox and of every MboxMessage borrowed from it"
+        reason = "a read-only map is sound only while the file is neither written nor truncated, \
+                  which the caller promises"
     )]
-    pub(crate) fn open(file: &File) -> io::Result<Self> {
-        // SAFETY: a read-only map is sound while the file is neither written nor truncated, which
-        // is the documented contract of `Mailbox` and of every `MboxMessage` borrowed from it.
+    pub(crate) unsafe fn open(file: &File) -> io::Result<Self> {
+        // SAFETY: the caller promises the file is neither written nor truncated while the map
+        // and every slice borrowed from it live.
         let mmap = unsafe { Mmap::map(file) }?;
         Ok(Self { mmap })
     }
@@ -106,11 +106,16 @@ mod tests {
 
     use super::MappedFile;
 
+    #[expect(
+        unsafe_code,
+        reason = "the test owns its temporary file and never writes it while the map lives"
+    )]
     fn mapped(bytes: &[u8]) -> MappedFile {
         let mut file = NamedTempFile::new().expect("the temp file is created");
         file.write_all(bytes)
             .expect("the fixture bytes are written");
-        MappedFile::open(file.as_file()).expect("the fixture maps")
+        // SAFETY: the temporary file is not written or truncated while the map lives.
+        unsafe { MappedFile::open(file.as_file()) }.expect("the fixture maps")
     }
 
     #[test]

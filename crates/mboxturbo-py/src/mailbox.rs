@@ -254,12 +254,7 @@ impl Mailbox {
     #[pyo3(signature = (path, *, index = None))]
     fn new(py: Python<'_>, path: PathBuf, index: Option<PathBuf>) -> PyResult<Self> {
         let given = &path;
-        let opened = py.detach(move || {
-            index.as_deref().map_or_else(
-                || mboxturbo::Mailbox::open(given).map_err(Box::new),
-                |cache| mboxturbo::Mailbox::open_cached(given, cache).map_err(Box::new),
-            )
-        });
+        let opened = py.detach(move || open_mapped(given, index.as_deref()));
         let mailbox = opened.map_err(|error| into_py_err(py, *error))?;
         Ok(Self {
             path,
@@ -438,6 +433,37 @@ fn clamp(at: isize, len: usize) -> usize {
     len.saturating_sub(at.unsigned_abs())
 }
 
+#[expect(
+    unsafe_code,
+    reason = "the Python caller accepts the documented no-write contract for the mapped file"
+)]
+fn open_mapped(
+    path: &Path,
+    index: Option<&Path>,
+) -> Result<mboxturbo::Mailbox, Box<mboxturbo::MboxTurboError>> {
+    index.map_or_else(
+        // SAFETY: `Mailbox` documents that the mbox must not be written or truncated while the
+        // mailbox is open; the Python caller accepts that contract, which Python cannot
+        // enforce, so it stays the caller's responsibility.
+        || unsafe { mboxturbo::Mailbox::open(path) }.map_err(Box::new),
+        // SAFETY: as above, and the same holds for the index file.
+        |cache| unsafe { mboxturbo::Mailbox::open_cached(path, cache) }.map_err(Box::new),
+    )
+}
+
+#[expect(
+    unsafe_code,
+    reason = "the Python caller accepts the documented no-write contract for the mapped file"
+)]
+fn open_builder(
+    builder: &MailboxBuilder,
+    path: &Path,
+) -> Result<mboxturbo::Mailbox, Box<mboxturbo::MboxTurboError>> {
+    // SAFETY: the mailbox lives only inside `index_mbox_file`, which reads the mbox once, and the
+    // Python caller accepts that the file must not be written or truncated meanwhile.
+    unsafe { builder.open(path) }.map_err(Box::new)
+}
+
 /// Indexes the mbox at ``path`` afresh and writes the index to ``dest`` (``<path>.mbxidx`` when
 /// ``None``) atomically; both arguments are positional-only; returns the index path. ``OSError``
 /// when the mbox cannot be read or the index cannot be written. The interpreter is released while
@@ -451,10 +477,8 @@ pub(crate) fn index_mbox_file(
 ) -> PyResult<PathBuf> {
     let target = dest.unwrap_or_else(|| sidecar(&path));
     py.detach(move || {
-        let mailbox = MailboxBuilder::new()
-            .index(IndexPolicy::Memory)
-            .open(&path)
-            .map_err(Box::new)?;
+        let builder = MailboxBuilder::new().index(IndexPolicy::Memory);
+        let mailbox = open_builder(&builder, &path)?;
         mailbox.index().save(&target).map_err(Box::new)?;
         Ok(target)
     })

@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod export_mbox {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use mboxturbo::{
@@ -40,7 +40,7 @@ mod export_mbox {
             let path = input.path().join("inbox.mbox");
             fs::write(&path, MAILBOX).expect("fixture mbox is written");
             Self {
-                mailbox: Arc::new(Mailbox::open(&path).expect("fixture mbox opens")),
+                mailbox: Arc::new(open_mailbox(&path).expect("fixture mbox opens")),
                 _input: input,
                 output: tempfile::tempdir().expect("output directory creates"),
             }
@@ -72,7 +72,7 @@ mod export_mbox {
                 .expect("the export succeeds"),
         );
 
-        let exported = Mailbox::open(fixture.target()).expect("the exported file opens");
+        let exported = open_mailbox(fixture.target()).expect("the exported file opens");
         assert_eq!(exported.len(), 3, "one message per selected position");
         for (position, source) in [0, 1, 2].into_iter().enumerate() {
             assert_eq!(
@@ -224,5 +224,18 @@ mod export_mbox {
                 .is_none(),
             "nothing is left at or beside the target"
         );
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

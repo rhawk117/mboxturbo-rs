@@ -5,7 +5,7 @@ mod export_borrowed {
     use std::fmt::Write as _;
     use std::fs;
     use std::io::{self, Write};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
     use mboxturbo::{
@@ -46,7 +46,7 @@ mod export_borrowed {
         }
         let path = input.path().join("inbox.mbox");
         fs::write(&path, contents).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(&path).expect("fixture mbox opens");
+        let mailbox = open_mailbox(&path).expect("fixture mbox opens");
         (input, mailbox, path)
     }
 
@@ -98,5 +98,18 @@ mod export_borrowed {
             matches!(error, MboxTurboError::Cancelled { written: 0, .. }),
             "nothing was written before the stop: {error:?}"
         );
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

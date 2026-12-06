@@ -209,6 +209,7 @@ mod tests {
     use crate::export::borrowed::Export;
     use crate::mailbox::{Mailbox, Selection};
     use crate::sink::{Destination, DestinationKind, Staged};
+    use crate::test_open;
 
     const STUCK: Duration = Duration::from_secs(60);
 
@@ -343,7 +344,7 @@ mod tests {
         let mut file = NamedTempFile::new().expect("temp file is created");
         file.write_all(b"From a@x Mon Jan  1 00:00:00 2024\nSubject: one\n\nfirst\n")
             .expect("fixture mbox is written");
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         let mut pipeline = Pipeline::new(vec![Column::Position], 1);
         pipeline.schema = Arc::new(Schema::new(Vec::<Field>::new()));
         let error = pipeline
@@ -386,7 +387,7 @@ mod tests {
             )
             .expect("fixture mbox is written");
         }
-        let mailbox = Arc::new(Mailbox::open(file.path()).expect("fixture mbox opens"));
+        let mailbox = Arc::new(test_open::open(file.path()).expect("fixture mbox opens"));
         (file, mailbox)
     }
 

@@ -47,3 +47,56 @@ pub use sink::{
     CsvExporter, Destination, DestinationKind, DestinationSink, EmlExporter, ExportSummary,
     FormulaEscaping, IpcExporter, JsonlExporter, MboxExporter, Overwrite, ParquetExporter, Staged,
 };
+
+#[cfg(test)]
+mod test_open {
+    use std::fs::File;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use crate::error::MboxTurboError;
+    use crate::mailbox::{Mailbox, MailboxBuilder};
+    use crate::mapped_file::MappedFile;
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary files and never writes them while the mailbox lives"
+    )]
+    pub(crate) fn open_cached(
+        path: impl AsRef<Path>,
+        index_path: impl AsRef<Path>,
+    ) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary files are not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open_cached(path, index_path) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    pub(crate) fn open_with(
+        builder: &MailboxBuilder,
+        path: impl AsRef<Path>,
+    ) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { builder.open(path) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary file and never writes it while the map lives"
+    )]
+    pub(crate) fn map(file: &File) -> Arc<MappedFile> {
+        // SAFETY: the test's temporary file is not written or truncated while the map lives.
+        Arc::new(unsafe { MappedFile::open(file) }.expect("the fixture maps"))
+    }
+}

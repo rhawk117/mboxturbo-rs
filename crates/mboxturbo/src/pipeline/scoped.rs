@@ -178,6 +178,7 @@ mod tests {
     use super::*;
     use crate::columns::Column;
     use crate::pipeline::Probe;
+    use crate::test_open;
 
     #[derive(Debug)]
     struct CancelOnFirst {
@@ -219,7 +220,7 @@ mod tests {
             )
             .expect("fixture mbox is written");
         }
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         (file, mailbox)
     }
 

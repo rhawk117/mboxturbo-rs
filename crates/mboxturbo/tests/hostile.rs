@@ -4,8 +4,9 @@
 mod hostile {
     use std::fs;
     use std::hint::black_box;
+    use std::path::Path;
 
-    use mboxturbo::{Mailbox, MboxMessage};
+    use mboxturbo::{Mailbox, MboxMessage, MboxTurboError};
     use proptest::collection;
     use proptest::prelude::*;
     use tempfile::TempDir;
@@ -15,7 +16,7 @@ mod hostile {
             tempfile::tempdir().expect("a temporary directory can be created for the fixture mbox");
         let path = directory.path().join("hostile.mbox");
         fs::write(&path, contents).expect("the hostile bytes are written to the fixture mbox");
-        let mailbox = Mailbox::open(&path)
+        let mailbox = open_mailbox(&path)
             .expect("the hostile mbox opens, since malformed messages are not an open error");
         (directory, mailbox)
     }
@@ -176,5 +177,18 @@ mod hostile {
                 "unparsed lists exactly the positions whose parse is false"
             );
         }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

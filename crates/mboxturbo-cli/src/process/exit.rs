@@ -69,8 +69,13 @@ mod tests {
 
     #[test]
     fn opening_a_missing_mailbox_exits_66() {
-        let error = Mailbox::open("/nonexistent/mboxturbo-cli-test.mbox")
-            .expect_err("the path does not exist");
+        #[expect(
+            unsafe_code,
+            reason = "the path does not exist, so no file is ever mapped"
+        )]
+        // SAFETY: the path does not exist, so nothing is mapped.
+        let opened = unsafe { Mailbox::open("/nonexistent/mboxturbo-cli-test.mbox") };
+        let error = opened.expect_err("the path does not exist");
         assert_eq!(
             opening_code(&error),
             66,

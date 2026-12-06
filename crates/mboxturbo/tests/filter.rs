@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod filter {
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
 
     use arrow_array::cast::AsArray as _;
@@ -99,7 +100,7 @@ body\n";
             let directory = tempfile::tempdir().expect("temporary directory is created");
             let path = directory.path().join("inbox.mbox");
             fs::write(&path, contents).expect("fixture mbox is written");
-            let mailbox = Arc::new(Mailbox::open(&path).expect("fixture mbox opens"));
+            let mailbox = Arc::new(open_mailbox(&path).expect("fixture mbox opens"));
             Self {
                 _directory: directory,
                 mailbox,
@@ -721,5 +722,18 @@ Subject: m{index}\n{flag}\nbody\n\n"
                 "positions {found:?} lie inside the seven-message mailbox"
             );
         }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

@@ -119,11 +119,40 @@ fn first_byte(raw: &[u8], position: usize) -> Outcome<u8> {
     })
 }
 
+#[expect(
+    unsafe_code,
+    reason = "the benchmark owns its fixture files and never writes them while a mailbox lives"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "the helper forwards the open error unchanged"
+)]
+fn open_cached(path: &PathBuf, index_path: &PathBuf) -> Result<Mailbox, mboxturbo::MboxTurboError> {
+    // SAFETY: the fixture files are not written or truncated while the mailbox lives.
+    unsafe { Mailbox::open_cached(path, index_path) }
+}
+
+#[expect(
+    unsafe_code,
+    reason = "the benchmark owns its fixture file and never writes it while the mailbox lives"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "the helper forwards the open error unchanged"
+)]
+fn open_with(
+    builder: &MailboxBuilder,
+    path: &PathBuf,
+) -> Result<Mailbox, mboxturbo::MboxTurboError> {
+    // SAFETY: the fixture file is not written or truncated while the mailbox lives.
+    unsafe { builder.open(path) }
+}
+
 /// Times `OPEN_RUNS` cached opens, sorted ascending.
 fn cached_opens(path: &PathBuf, index_path: &PathBuf) -> Outcome<Vec<Duration>> {
     let mut runs = Vec::with_capacity(OPEN_RUNS);
     for _ in 0..OPEN_RUNS {
-        let (mailbox, elapsed) = timed(|| Ok(Mailbox::open_cached(path, index_path)?))?;
+        let (mailbox, elapsed) = timed(|| Ok(open_cached(path, index_path)?))?;
         drop(black_box(mailbox));
         runs.push(elapsed);
     }
@@ -202,9 +231,8 @@ fn measure(spec: &common::Spec) -> Outcome<Report> {
     let path = common::ensure_fixture(&common::bench_directory()?, spec)?;
     let index_path = path.with_extension("index");
     let (mailbox, build) = timed(|| {
-        Ok(MailboxBuilder::new()
-            .index(IndexPolicy::Memory)
-            .open(&path)?)
+        let builder = MailboxBuilder::new().index(IndexPolicy::Memory);
+        Ok(open_with(&builder, &path)?)
     })?;
     let ((), save) = timed(|| Ok(mailbox.index().save(&index_path)?))?;
     Ok(Report {

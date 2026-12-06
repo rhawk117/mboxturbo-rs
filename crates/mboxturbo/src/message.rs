@@ -246,8 +246,8 @@ mod tests {
     use std::fs;
 
     use super::Parsed;
-    use crate::Mailbox;
     use crate::message::fields::unfold;
+    use crate::{Mailbox, test_open};
 
     const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
 From: A <a@example.com>\nSubject: lazy\nMessage-ID: <m@example.com>\n\
@@ -258,7 +258,7 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
         let directory = tempfile::tempdir().expect("temp directory is created");
         let path = directory.path().join("lazy.mbox");
         fs::write(&path, MESSAGE).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(&path).expect("fixture mbox opens");
+        let mailbox = test_open::open(&path).expect("fixture mbox opens");
         (directory, mailbox)
     }
 

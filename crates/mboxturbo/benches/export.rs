@@ -303,6 +303,19 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
 
 /// Times the select, the Parquet exports, the copy and the sink exports over the fixture and
 /// prints their rows.
+#[expect(
+    unsafe_code,
+    reason = "the benchmark owns its fixture file and never writes it while the mailbox lives"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "the helper forwards the open error unchanged"
+)]
+fn open_mailbox(path: &Path) -> Result<Mailbox, mboxturbo::MboxTurboError> {
+    // SAFETY: the fixture file is not written or truncated while the mailbox lives.
+    unsafe { Mailbox::open(path) }
+}
+
 fn main() -> Outcome<()> {
     let spec = common::Spec {
         messages: common::env_number("MBOXTURBO_BENCH_MESSAGES", DEFAULT_MESSAGES)?,
@@ -310,7 +323,7 @@ fn main() -> Outcome<()> {
     };
     let directory = common::bench_directory()?;
     let path = common::ensure_fixture(&directory, &spec)?;
-    let mailbox = Arc::new(Mailbox::open(&path)?);
+    let mailbox = Arc::new(open_mailbox(&path)?);
     let pipeline = Arc::new(Pipeline::new(Column::defaults(), BATCH_SIZE));
     let scratch = tempfile::tempdir_in(&directory)?;
     let target = scratch.path().join("export.parquet");

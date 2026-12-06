@@ -5,10 +5,10 @@ mod common;
 
 #[cfg(test)]
 mod fixture {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::{fs, ptr};
 
-    use mboxturbo::Mailbox;
+    use mboxturbo::{Mailbox, MboxTurboError};
     use rayon::iter::ParallelIterator as _;
     use tempfile::TempDir;
 
@@ -24,7 +24,7 @@ mod fixture {
     #[test]
     fn iteration_yields_each_message_of_the_fixture_in_both_directions_and_in_parallel() {
         let (_directory, path, _) = generated(&Spec::default());
-        let mailbox = Mailbox::open(path).expect("the fixture opens");
+        let mailbox = open_mailbox(path).expect("the fixture opens");
         let forward: Vec<&[u8]> = mailbox.iter().collect();
         assert_eq!(forward.len(), mailbox.len(), "one item per message");
         for (position, item) in forward.iter().enumerate() {
@@ -72,7 +72,7 @@ mod fixture {
             fs::metadata(&path).expect("fixture has metadata").len(),
             "summary byte count equals the file length"
         );
-        let mailbox = Mailbox::open(&path).expect("the fixture opens");
+        let mailbox = open_mailbox(&path).expect("the fixture opens");
         assert_eq!(
             mailbox.len(),
             10_000,
@@ -100,7 +100,7 @@ mod fixture {
     #[test]
     fn sizes_are_log_normal_around_ten_kilobytes_with_rare_outliers() {
         let (_directory, path, summary) = generated(&Spec::default());
-        let mailbox = Mailbox::open(&path).expect("the fixture opens");
+        let mailbox = open_mailbox(&path).expect("the fixture opens");
         let mut sizes: Vec<usize> = mailbox.iter().map(<[u8]>::len).collect();
         sizes.sort_unstable();
         let median = sizes[sizes.len() >> 1_u32];
@@ -130,7 +130,7 @@ mod fixture {
     #[test]
     fn dates_mostly_increase_across_consecutive_dated_messages() {
         let (_directory, path, _) = generated(&Spec::default());
-        let mailbox = Mailbox::open(&path).expect("the fixture opens");
+        let mailbox = open_mailbox(&path).expect("the fixture opens");
         let dates: Vec<i64> = (0..mailbox.len())
             .filter_map(|position| mailbox.message(position)?.date())
             .map(|stamp| stamp.unix_seconds)
@@ -149,5 +149,18 @@ mod fixture {
                 .any(|pair| matches!(pair, [earlier, later] if earlier > later)),
             "jitter reorders some pairs"
         );
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

@@ -6,10 +6,11 @@ mod plan_allocation {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::fmt::Write as _;
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use mboxturbo::{Column, Mailbox, OwnedRecordBatchReader, Pipeline, Selection};
+    use mboxturbo::{Column, Mailbox, MboxTurboError, OwnedRecordBatchReader, Pipeline, Selection};
     use tempfile::TempDir;
 
     const MESSAGES: usize = 2_000_000;
@@ -83,7 +84,7 @@ mod plan_allocation {
         }
         let path = directory.path().join("minimal.mbox");
         fs::write(&path, text).expect("fixture mbox is written");
-        Arc::new(Mailbox::open(&path).expect("fixture mbox opens"))
+        Arc::new(open_mailbox(&path).expect("fixture mbox opens"))
     }
 
     fn peak_of_first_batch(mailbox: &Arc<Mailbox>, positions: Vec<usize>) -> (usize, usize) {
@@ -123,5 +124,18 @@ mod plan_allocation {
              ({BOUND_BATCHES} batches of ranges): it must follow the batch size, \
              not the {selected} positions"
         );
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

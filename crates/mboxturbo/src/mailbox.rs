@@ -103,7 +103,11 @@ impl Mapped {
         Index::load_trusted(sidecar, mbox, Arc::clone(&self.contents), self.fingerprint)
     }
 
-    pub(crate) fn open(path: &Path) -> Result<Self, MboxTurboError> {
+    #[expect(
+        unsafe_code,
+        reason = "the caller promises the file stays unchanged while the mapping lives"
+    )]
+    pub(crate) unsafe fn open(path: &Path) -> Result<Self, MboxTurboError> {
         let file = File::open(path).map_err(|source| MboxTurboError::io(path, source))?;
         #[expect(
             clippy::disallowed_methods,
@@ -115,8 +119,9 @@ impl Mapped {
             .metadata()
             .and_then(|metadata| metadata.modified())
             .ok();
-        let contents =
-            Arc::new(MappedFile::open(&file).map_err(|source| MboxTurboError::io(path, source))?);
+        // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
+        let mapped = unsafe { MappedFile::open(&file) };
+        let contents = Arc::new(mapped.map_err(|source| MboxTurboError::io(path, source))?);
         let fingerprint = Fingerprint::new(&contents, modified);
         Ok(Self {
             contents,
@@ -312,11 +317,22 @@ impl Mailbox {
     /// # Errors
     ///
     /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped.
-    pub fn open<P>(path: P) -> Result<Self, MboxTurboError>
+    ///
+    /// # Safety
+    ///
+    /// The file at `path` must not be written to or truncated by this or any other process
+    /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
+    /// file in place, so a concurrent change is undefined behavior.
+    #[expect(
+        unsafe_code,
+        reason = "the caller promises the file stays unchanged while the mailbox lives"
+    )]
+    pub unsafe fn open<P>(path: P) -> Result<Self, MboxTurboError>
     where
         P: AsRef<Path>,
     {
-        MailboxBuilder::new().open(path)
+        // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
+        unsafe { MailboxBuilder::new().open(path) }
     }
 
     /// Maps the mbox at `path`, reusing the index saved at `index_path` when it still matches
@@ -329,14 +345,27 @@ impl Mailbox {
     /// is left in place for inspection rather than overwritten. Only the header is checked here:
     /// a damaged block is found by the first lookup that reaches it, which rescans the mailbox
     /// and rewrites `index_path` with the repaired index when its directory is writable.
-    pub fn open_cached<P, Q>(path: P, index_path: Q) -> Result<Self, MboxTurboError>
+    ///
+    /// # Safety
+    ///
+    /// The file at `path` must not be written to or truncated by this or any other process
+    /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
+    /// file in place, so a concurrent change is undefined behavior.
+    ///
+    /// The same holds for the file at `index_path`.
+    #[expect(
+        unsafe_code,
+        reason = "the caller promises the files stay unchanged while the mailbox lives"
+    )]
+    pub unsafe fn open_cached<P, Q>(path: P, index_path: Q) -> Result<Self, MboxTurboError>
     where
         P: AsRef<Path>,
         Q: AsRef<Path>,
     {
-        MailboxBuilder::new()
-            .index(IndexPolicy::Path(index_path.as_ref().to_path_buf()))
-            .open(path)
+        let builder =
+            MailboxBuilder::new().index(IndexPolicy::Path(index_path.as_ref().to_path_buf()));
+        // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
+        unsafe { builder.open(path) }
     }
 
     /// Raw bytes of every message, split across rayon threads.
@@ -429,6 +458,7 @@ mod tests {
 
     use super::Mailbox;
     use crate::index::BlockSize;
+    use crate::test_open;
 
     const MBOX: &[u8] = b"From a@x Mon Jan  1 00:00:00 2024\nSubject: one\n\nfirst\n\
 From b@x Mon Jan  1 00:00:01 2024\nSubject: two\n\nsecond\n\
@@ -437,7 +467,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     fn three_message_mailbox() -> (NamedTempFile, Mailbox) {
         let mut file = NamedTempFile::new().expect("temp file is created");
         file.write_all(MBOX).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         (file, mailbox)
     }
 
@@ -512,7 +542,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let mbox = dir.path().join("mbox");
         let cache = dir.path().join("mbox.idx");
         fs::write(&mbox, MBOX).expect("fixture mbox is written");
-        drop(Mailbox::open_cached(&mbox, &cache).expect("the first open builds the cache"));
+        drop(test_open::open_cached(&mbox, &cache).expect("the first open builds the cache"));
         let mut bytes = fs::read(&cache).expect("the saved index reads back");
         let count: [u8; 8] = bytes[48..56]
             .try_into()
@@ -521,7 +551,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let checksum = xxh3_64(&bytes[..64]);
         bytes[64..72].copy_from_slice(&checksum.to_le_bytes());
         fs::write(&cache, bytes).expect("the forged index is written");
-        let mailbox = Mailbox::open_cached(&mbox, &cache).expect("the forged header is accepted");
+        let mailbox = test_open::open_cached(&mbox, &cache).expect("the forged header is accepted");
         let raws: Vec<&[u8]> = mailbox.iter().collect();
         assert_eq!(
             raws.len(),
@@ -575,9 +605,9 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let cache = dir.path().join("mbox.idx");
         let original = long_mbox();
         fs::write(&mbox, &original).expect("fixture mbox is written");
-        drop(Mailbox::open_cached(&mbox, &cache).expect("the first open builds the cache"));
+        drop(test_open::open_cached(&mbox, &cache).expect("the first open builds the cache"));
         move_message_sixty(&mbox, original);
-        let mailbox = Mailbox::open_cached(&mbox, &cache).expect("the stale index loads");
+        let mailbox = test_open::open_cached(&mbox, &cache).expect("the stale index loads");
         let stale = mailbox
             .index()
             .span(60)
@@ -606,7 +636,7 @@ Subject: two\n\nsecond\n\
 From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let mut file = NamedTempFile::new().expect("temp file is created");
         file.write_all(DATED).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         for position in 0..mailbox.len() {
             let parsed = mailbox
                 .message(position)
@@ -641,7 +671,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             )
             .expect("fixture message is written");
         }
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         assert_eq!(mailbox.iter().count(), messages, "one item per message");
         assert_eq!(
             mailbox.index().decoded_blocks(),

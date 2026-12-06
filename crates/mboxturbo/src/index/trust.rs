@@ -57,7 +57,15 @@ impl Index {
         mailbox: Arc<MappedFile>,
         expected: Fingerprint,
     ) -> Result<Self, MboxTurboError> {
-        let mapped = MappedFile::open(file).map_err(|source| MboxTurboError::io(path, source))?;
+        #[expect(
+            unsafe_code,
+            reason = "the sidecar is this crate's own file, replaced only by renaming a new file \
+                      over it"
+        )]
+        // SAFETY: the index sidecar is written only by renaming a new file over it, and the
+        // caller of `Mailbox::open` has accepted the no-write contract for it.
+        let mapped =
+            unsafe { MappedFile::open(file) }.map_err(|source| MboxTurboError::io(path, source))?;
         let layout = Layout::parse(&mapped, expected).map_err(|rejection| rejection.at(path))?;
         let origin = Some(path.to_path_buf());
         Ok(Self::new(mailbox, Backing::Mapped(mapped), layout, origin))

@@ -246,7 +246,7 @@ mod export {
             let path = input.path().join("inbox.mbox");
             fs::write(&path, contents).expect("fixture mbox is written");
             Self {
-                mailbox: Arc::new(Mailbox::open(&path).expect("fixture mbox opens")),
+                mailbox: Arc::new(open_mailbox(&path).expect("fixture mbox opens")),
                 _input: input,
                 output: tempfile::tempdir().expect("output directory creates"),
                 pipeline: Arc::new(Pipeline::new(vec![Column::Raw], BATCH_SIZE)),
@@ -668,5 +668,18 @@ mod export {
 
     fn count(length: usize) -> u64 {
         u64::try_from(length).expect("a length fits in u64")
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

@@ -7,7 +7,7 @@ mod exporters;
 mod export_csv {
     use std::fs;
     use std::iter::Peekable;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::str::Chars;
     use std::sync::Arc;
 
@@ -77,7 +77,7 @@ mod export_csv {
             let path = input.path().join("inbox.mbox");
             fs::write(&path, MAILBOX).expect("fixture mbox is written");
             Self {
-                mailbox: Arc::new(Mailbox::open(&path).expect("fixture mbox opens")),
+                mailbox: Arc::new(open_mailbox(&path).expect("fixture mbox opens")),
                 _input: input,
                 output: tempfile::tempdir().expect("output directory creates"),
             }
@@ -392,5 +392,18 @@ mod export_csv {
             fs::read(fixture.target()).map_or(true, |bytes| bytes.is_empty()),
             "nothing was written"
         );
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

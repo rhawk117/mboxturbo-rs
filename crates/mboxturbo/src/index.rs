@@ -639,6 +639,7 @@ mod tests {
     use super::{BlockSize, Fingerprint, Index, Section, format, scan};
     use crate::error::MboxTurboError;
     use crate::mapped_file::MappedFile;
+    use crate::test_open;
     use crate::width::{narrow, widen};
 
     const MESSAGES: usize = 600;
@@ -703,7 +704,7 @@ mod tests {
             let path = dir.path().join("mbox");
             fs::write(&path, &contents).expect("the fixture mailbox is written");
             let file = File::open(&path).expect("the fixture mailbox reopens");
-            let mailbox = Arc::new(MappedFile::open(&file).expect("the fixture mailbox maps"));
+            let mailbox = test_open::map(&file);
             Self {
                 fingerprint: Fingerprint::new(&contents, None),
                 contents,
@@ -762,7 +763,7 @@ mod tests {
             let path = dir.path().join("mbox");
             fs::write(&path, contents).expect("the mailbox is written");
             let file = File::open(&path).expect("the mailbox reopens");
-            let mailbox = Arc::new(MappedFile::open(&file).expect("the mailbox maps"));
+            let mailbox = test_open::map(&file);
             let fingerprint = Fingerprint::new(contents, None);
             let block_size = BlockSize::from_shift(shift).expect("the shift is within the range");
             let good = Index::build_in_blocks(Arc::clone(&mailbox), fingerprint, block_size)
@@ -1227,7 +1228,7 @@ mod tests {
         let path = dir.path().join("mbox");
         fs::write(&path, &contents).expect("the dated mailbox is written");
         let file = File::open(&path).expect("the dated mailbox reopens");
-        let mailbox = Arc::new(MappedFile::open(&file).expect("the dated mailbox maps"));
+        let mailbox = test_open::map(&file);
         let index = Index::build_in_blocks(
             mailbox,
             fingerprint,
