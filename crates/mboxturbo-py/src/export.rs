@@ -22,14 +22,14 @@ use std::time::Duration;
 
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use mboxturbo::{
-    Column, Compression, Destination, DestinationKind, Export, ExportSummary, Exporter, Filter,
-    MboxTurboError, Narrowing, ParquetExporter as ParquetSink, Pipeline, Progress,
+    BorrowedExport, Column, Compression, Destination, DestinationKind, ExportSummary, Exporter,
+    Filter, MboxTurboError, Narrowing, ParquetExporter as ParquetSink, Pipeline, Progress,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyMapping, PyTuple, PyType};
 
-use self::exporter::{Failure, PythonExporter};
+use self::exporter::PythonExporter;
 use crate::errors::into_py_err;
 use crate::policy::{
     DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions, Seconds, SelectionOptions,
@@ -186,14 +186,14 @@ impl MailboxColumnSelection {
         })
     }
 
-    fn prepare(&self, destination: Destination, options: &MailboxExporterOptions) -> Export {
-        Export::new(
-            Arc::clone(&self.pipeline),
-            Arc::clone(&self.mailbox),
-            destination,
-        )
-        .overwrite(options.overwrite_policy())
-        .selection(self.core_rows())
+    fn prepare(
+        &self,
+        destination: Destination,
+        options: &MailboxExporterOptions,
+    ) -> BorrowedExport<'_> {
+        BorrowedExport::new(&self.pipeline, &self.mailbox, destination)
+            .overwrite(options.overwrite_policy())
+            .selection(self.core_rows())
     }
 
     fn reread(&self, options: SelectionOptions) -> Result<Self, Box<MboxTurboError>> {
@@ -206,7 +206,7 @@ impl MailboxColumnSelection {
     fn run(
         &self,
         py: Python<'_>,
-        sink: Box<dyn Exporter>,
+        sink: &mut dyn Exporter,
         destination: Destination,
         options: &MailboxExporterOptions,
     ) -> PyResult<u64> {
@@ -327,11 +327,11 @@ impl MailboxColumnSelection {
         let settings = options.get();
         if instance.cast::<ParquetExporter>().is_ok() {
             let codec = parquet_compression(settings.extra_options().bind(py))?;
-            let sink =
+            let mut sink =
                 ParquetSink::new(codec).batch_aligned_row_groups(self.options.rows_per_batch());
             return self.run(
                 py,
-                Box::new(sink),
+                &mut sink,
                 Destination::File(settings.target()),
                 settings,
             );
@@ -342,15 +342,13 @@ impl MailboxColumnSelection {
         } else {
             Destination::File(settings.target())
         };
-        let failure = Arc::new(Failure::default());
-        let sink = PythonExporter::new(
+        let mut sink = PythonExporter::new(
             instance.unbind(),
             kind,
-            Arc::clone(&failure),
             settings.extra_options().clone_ref(py),
         );
-        let result = self.run(py, Box::new(sink), destination, settings);
-        failure.take().map_or(result, Err)
+        let result = self.run(py, &mut sink, destination, settings);
+        sink.take_raised().map_or(result, Err)
     }
 }
 
@@ -466,8 +464,8 @@ fn intersect_sorted(left: &[usize], right: &[usize]) -> Vec<usize> {
 
 pub(crate) fn run_export(
     py: Python<'_>,
-    export: Export,
-    sink: Box<dyn Exporter>,
+    export: BorrowedExport<'_>,
+    sink: &mut dyn Exporter,
     progress: Option<Py<PyAny>>,
     cancel: Option<&CancelToken>,
 ) -> PyResult<ExportSummary> {
@@ -497,8 +495,8 @@ pub(crate) fn run_export(
 
 fn run_on_worker(
     py: Python<'_>,
-    export: Export,
-    sink: Box<dyn Exporter>,
+    export: BorrowedExport<'_>,
+    sink: &mut dyn Exporter,
     token: &mboxturbo::CancelToken,
 ) -> (Stopped, Option<PyErr>) {
     wait_for_worker(py, token, move || export.commit(sink).map_err(Box::new))
@@ -507,34 +505,36 @@ fn run_on_worker(
 fn wait_for_worker<T>(
     py: Python<'_>,
     token: &mboxturbo::CancelToken,
-    work: impl FnOnce() -> T + Send + 'static,
+    work: impl FnOnce() -> T + Send,
 ) -> (T, Option<PyErr>)
 where
-    T: Send + 'static,
+    T: Send,
 {
     let done = Arc::new(AtomicBool::new(false));
     let guard = WorkerDone {
         flag: Arc::clone(&done),
         caller: thread::current(),
     };
-    let worker = thread::spawn(move || {
-        let _guard = guard;
-        work()
-    });
-    let mut interrupt = None;
-    while !done.load(Ordering::Acquire) && !worker.is_finished() {
-        py.detach(|| thread::park_timeout(SIGNAL_INTERVAL));
-        if interrupt.is_none()
-            && let Err(signal) = py.check_signals()
-        {
-            token.cancel();
-            interrupt = Some(signal);
+    thread::scope(|scope| {
+        let worker = scope.spawn(move || {
+            let _guard = guard;
+            work()
+        });
+        let mut interrupt = None;
+        while !done.load(Ordering::Acquire) && !worker.is_finished() {
+            py.detach(|| thread::park_timeout(SIGNAL_INTERVAL));
+            if interrupt.is_none()
+                && let Err(signal) = py.check_signals()
+            {
+                token.cancel();
+                interrupt = Some(signal);
+            }
         }
-    }
-    let result = py
-        .detach(move || worker.join())
-        .unwrap_or_else(|payload| resume_unwind(payload));
-    (result, interrupt)
+        let result = py
+            .detach(move || worker.join())
+            .unwrap_or_else(|payload| resume_unwind(payload));
+        (result, interrupt)
+    })
 }
 
 fn report_progress(

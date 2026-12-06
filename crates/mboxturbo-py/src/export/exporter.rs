@@ -20,27 +20,6 @@ use pyo3::types::{PyCapsule, PyTuple};
 
 use crate::errors::MboxTurboError as PyMboxTurboError;
 
-#[derive(Debug, Default)]
-pub(crate) struct Failure {
-    raised: Mutex<Option<PyErr>>,
-}
-
-impl Failure {
-    fn record(&self, error: PyErr) {
-        let mut slot = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.is_none() {
-            *slot = Some(error);
-        }
-    }
-
-    pub(crate) fn take(&self) -> Option<PyErr> {
-        self.raised
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    }
-}
-
 /// The schema of an export, readable through the Arrow `PyCapsule` interface.
 #[pyclass(frozen, module = "mboxturbo", name = "ArrowSchema")]
 struct ArrowSchema {
@@ -106,10 +85,10 @@ impl ExportWriter {
 
 pub(crate) struct PythonExporter {
     carried: u64,
-    failure: Arc<Failure>,
     kind: DestinationKind,
     object: Py<PyAny>,
     options: Py<PyAny>,
+    raised: Option<PyErr>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -122,7 +101,7 @@ type Out<'py> = (Bound<'py, PyAny>, Option<Bound<'py, ExportWriter>>);
 
 impl PythonExporter {
     fn call(
-        &self,
+        &mut self,
         staged: &mut Staged,
         method: &str,
         first: Option<PyResult<Py<PyAny>>>,
@@ -148,7 +127,9 @@ impl PythonExporter {
             Ok(Some(bytes)) => append(staged, &bytes),
             Ok(None) => Ok(0),
             Err(error) => {
-                self.failure.record(error);
+                if self.raised.is_none() {
+                    self.raised = Some(error);
+                }
                 Err(Box::new(MboxTurboError::write_failure(
                     staged.target(),
                     io::Error::other("the Python exporter raised"),
@@ -170,19 +151,18 @@ impl PythonExporter {
         }
     }
 
-    pub(crate) const fn new(
-        object: Py<PyAny>,
-        kind: DestinationKind,
-        failure: Arc<Failure>,
-        options: Py<PyAny>,
-    ) -> Self {
+    pub(crate) const fn new(object: Py<PyAny>, kind: DestinationKind, options: Py<PyAny>) -> Self {
         Self {
             carried: 0,
-            failure,
             kind,
             object,
             options,
+            raised: None,
         }
+    }
+
+    pub(crate) const fn take_raised(&mut self) -> Option<PyErr> {
+        self.raised.take()
     }
 }
 
