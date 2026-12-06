@@ -210,7 +210,7 @@ impl BatchReader {
             if runs.is_empty() {
                 break;
             }
-            for ahead in self.plan.clone().take(self.pipeline.batch_size) {
+            for ahead in self.plan.peek(self.pipeline.batch_size) {
                 self.mailbox.prefetch(ahead);
             }
             let pipeline = Arc::clone(&self.pipeline);
