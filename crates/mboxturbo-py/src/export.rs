@@ -384,6 +384,18 @@ impl ParquetExporter {
     }
 }
 
+struct WorkerDone {
+    caller: thread::Thread,
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for WorkerDone {
+    fn drop(&mut self) {
+        self.flag.store(true, Ordering::Release);
+        self.caller.unpark();
+    }
+}
+
 fn instantiated<'py>(exporter: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if exporter.cast::<PyType>().is_ok() {
         return exporter.call0();
@@ -489,19 +501,28 @@ fn run_on_worker(
     sink: Box<dyn Exporter>,
     token: &mboxturbo::CancelToken,
 ) -> (Stopped, Option<PyErr>) {
+    wait_for_worker(py, token, move || export.commit(sink).map_err(Box::new))
+}
+
+fn wait_for_worker<T>(
+    py: Python<'_>,
+    token: &mboxturbo::CancelToken,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> (T, Option<PyErr>)
+where
+    T: Send + 'static,
+{
     let done = Arc::new(AtomicBool::new(false));
-    let caller = thread::current();
-    let worker = thread::spawn({
-        let flag = Arc::clone(&done);
-        move || {
-            let result = export.commit(sink).map_err(Box::new);
-            flag.store(true, Ordering::Release);
-            caller.unpark();
-            result
-        }
+    let guard = WorkerDone {
+        flag: Arc::clone(&done),
+        caller: thread::current(),
+    };
+    let worker = thread::spawn(move || {
+        let _guard = guard;
+        work()
     });
     let mut interrupt = None;
-    while !done.load(Ordering::Acquire) {
+    while !done.load(Ordering::Acquire) && !worker.is_finished() {
         py.detach(|| thread::park_timeout(SIGNAL_INTERVAL));
         if interrupt.is_none()
             && let Err(signal) = py.check_signals()
@@ -590,5 +611,52 @@ fn parse_compression(name: &str) -> PyResult<Compression> {
         _ => Err(PyValueError::new_err(format!(
             "unknown compression '{name}'; expected 'zstd', 'snappy' or 'none'"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+    use std::time::Instant;
+
+    use super::*;
+
+    fn panicking_worker() -> u8 {
+        panic_any("worker blew up")
+    }
+
+    #[test]
+    fn a_panicking_worker_resumes_its_panic_on_the_caller_without_hanging() {
+        Python::initialize();
+        let started = Instant::now();
+        let token = mboxturbo::CancelToken::new();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test asserts the worker panic reaches the caller instead of hanging it"
+        )]
+        let outcome = Python::attach(|py| {
+            catch_unwind(AssertUnwindSafe(|| {
+                wait_for_worker(py, &token, panicking_worker)
+            }))
+        });
+        let payload = outcome.expect_err("the worker panic is resumed on the caller");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"worker blew up"),
+            "the original panic payload reaches the caller (OWN-01: the wait used to hang)"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the caller stops waiting promptly after the panic"
+        );
+    }
+
+    #[test]
+    fn a_returning_worker_hands_back_its_value_and_no_interrupt() {
+        Python::initialize();
+        let (value, interrupt) =
+            Python::attach(|py| wait_for_worker(py, &mboxturbo::CancelToken::new(), || 7_u8));
+        assert_eq!(value, 7, "the worker's value is returned");
+        assert!(interrupt.is_none(), "no signal was raised");
     }
 }
