@@ -6,8 +6,7 @@ use arrow_array::RecordBatch;
 use super::{CancelToken, Exporter, Progress};
 use crate::error::MboxTurboError;
 use crate::mailbox::{Mailbox, Selection};
-use crate::pipeline::Pipeline;
-use crate::pipeline::scoped::extract_batches_in_order;
+use crate::pipeline::{Extraction, Pipeline};
 use crate::sink::{Destination, ExportSummary, Overwrite, Staged};
 use crate::width::widen;
 
@@ -87,13 +86,11 @@ impl<'run> Export<'run> {
         };
         run.exporter.begin(&schema, &mut run.staged)?;
         run.check_cancelled()?;
-        extract_batches_in_order(
-            self.pipeline,
-            self.mailbox,
-            plan,
-            cancel.as_ref(),
-            |batch| run.write(&batch),
-        )?;
+        let mut extraction = Extraction::new(self.mailbox, self.pipeline).planned(plan);
+        if let Some(token) = &cancel {
+            extraction = extraction.cancel_token(token);
+        }
+        run.extract(extraction)?;
         run.finish(started)
     }
 
@@ -147,15 +144,25 @@ struct Run<'run> {
 }
 
 impl Run<'_> {
+    fn cancelled(&self) -> MboxTurboError {
+        MboxTurboError::Cancelled {
+            target: self.staged.target().map(ToOwned::to_owned),
+            written: self.done,
+        }
+    }
+
     fn check_cancelled(&self) -> Result<(), MboxTurboError> {
-        let cancelled = self.cancel.as_ref().is_some_and(CancelToken::is_cancelled);
-        if cancelled {
-            return Err(MboxTurboError::Cancelled {
-                target: self.staged.target().map(ToOwned::to_owned),
-                written: self.done,
-            });
+        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return Err(self.cancelled());
         }
         Ok(())
+    }
+
+    fn extract(&mut self, extraction: Extraction<'_>) -> Result<(), MboxTurboError> {
+        match extraction.execute(|batch| self.write(&batch)) {
+            Err(MboxTurboError::Cancelled { .. }) => Err(self.cancelled()),
+            other => other,
+        }
     }
 
     fn finish(mut self, started: Instant) -> Result<ExportSummary, MboxTurboError> {

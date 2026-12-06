@@ -12,8 +12,9 @@ use rayon::Scope;
 use super::Pipeline;
 use crate::error::MboxTurboError;
 use crate::export::CancelToken;
-use crate::mailbox::Mailbox;
 use crate::mailbox::selection::Plan;
+use crate::mailbox::{Mailbox, Selection};
+use crate::width::widen;
 
 type JobOutcome = Result<Result<RecordBatch, MboxTurboError>, Box<dyn Any + Send>>;
 
@@ -25,19 +26,135 @@ impl Drop for StopOnDrop<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Settings<'run> {
+    cancel: Option<&'run CancelToken>,
+    mailbox: &'run Mailbox,
+    pipeline: &'run Pipeline,
+}
+
+#[derive(Debug)]
+enum Chosen {
+    Plan(Plan),
+    Selection(Selection),
+}
+
+/// An ordered, borrowing extraction of a selection of a mailbox into record batches.
+///
+/// Batches reach the `deliver` callback of [`Extraction::execute`] on the calling thread, in
+/// selection order, while the pipeline builds up to twice the pool's thread count of later
+/// batches in parallel. No sink and no owned Arrow stream is involved, so the mailbox and the
+/// pipeline are only borrowed for the call. The defaults are every message and no cancel token.
+#[derive(Debug)]
+pub struct Extraction<'run> {
+    chosen: Chosen,
+    settings: Settings<'run>,
+}
+
+impl<'run> Extraction<'run> {
+    /// Stops the extraction once `token` is cancelled, after the batches already running finish.
+    #[must_use]
+    pub const fn cancel_token(mut self, token: &'run CancelToken) -> Self {
+        self.settings.cancel = Some(token);
+        self
+    }
+
+    /// Delivers each batch to `deliver` in selection order and returns once the last is delivered.
+    ///
+    /// A failing `deliver`, a failing batch or a cancelled token stops the extraction: jobs that
+    /// have not started skip their work, so a stop costs at most the batches already running. A
+    /// panic in a job is re-raised on the calling thread.
+    ///
+    /// # Errors
+    ///
+    /// [`MboxTurboError::PositionOutOfRange`] for a bad selection, before any batch is
+    /// delivered; [`MboxTurboError::Cancelled`] (with no target) when the token is cancelled
+    /// before every batch is delivered (checked before each delivery); and whatever assembling a
+    /// batch or `deliver` fails with.
+    pub fn execute<Deliver>(self, mut deliver: Deliver) -> Result<(), MboxTurboError>
+    where
+        Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
+    {
+        let plan = match self.chosen {
+            Chosen::Plan(plan) => plan,
+            Chosen::Selection(selection) => selection.plan(self.settings.mailbox.len())?,
+        };
+        let stop = AtomicBool::new(false);
+        rayon::in_place_scope(|scope| {
+            let _stopper = StopOnDrop(&stop);
+            let mut window = Window {
+                pending: VecDeque::new(),
+                plan,
+                scope,
+                settings: self.settings,
+                stop: &stop,
+                written: 0,
+            };
+            window.drive(&mut deliver)
+        })
+    }
+
+    /// An extraction of every message of `mailbox` through `pipeline`.
+    #[must_use]
+    pub const fn new(mailbox: &'run Mailbox, pipeline: &'run Pipeline) -> Self {
+        Self {
+            chosen: Chosen::Selection(Selection::All),
+            settings: Settings {
+                cancel: None,
+                mailbox,
+                pipeline,
+            },
+        }
+    }
+
+    pub(crate) fn planned(mut self, plan: Plan) -> Self {
+        self.chosen = Chosen::Plan(plan);
+        self
+    }
+
+    /// Extracts only the messages `selection` names, in its order.
+    #[must_use]
+    pub fn selection(mut self, selection: Selection) -> Self {
+        self.chosen = Chosen::Selection(selection);
+        self
+    }
+}
+
 struct Window<'frame, 'scope> {
-    cancel: Option<&'scope CancelToken>,
-    mailbox: &'scope Mailbox,
     pending: VecDeque<Receiver<JobOutcome>>,
-    pipeline: &'scope Pipeline,
     plan: Plan,
     scope: &'frame Scope<'scope>,
+    settings: Settings<'scope>,
     stop: &'scope AtomicBool,
+    written: u64,
 }
 
 impl Window<'_, '_> {
-    fn cancelled(&self) -> bool {
-        self.cancel.is_some_and(CancelToken::is_cancelled)
+    fn cancelled(&self) -> Option<MboxTurboError> {
+        let token = self.settings.cancel?;
+        token.is_cancelled().then(|| MboxTurboError::Cancelled {
+            target: None,
+            written: self.written,
+        })
+    }
+
+    fn deliver_one<Deliver>(
+        &mut self,
+        outcome: JobOutcome,
+        deliver: &mut Deliver,
+    ) -> Result<(), MboxTurboError>
+    where
+        Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
+    {
+        let assembled = outcome.unwrap_or_else(|payload| resume_unwind(payload));
+        let batch = assembled?;
+        if let Some(error) = self.cancelled() {
+            return Err(error);
+        }
+        let rows = widen(batch.num_rows());
+        deliver(batch)?;
+        self.written = self.written.saturating_add(rows);
+        Ok(())
     }
 
     fn drive<Deliver>(&mut self, deliver: &mut Deliver) -> Result<(), MboxTurboError>
@@ -46,27 +163,24 @@ impl Window<'_, '_> {
     {
         loop {
             self.fill();
-            let Some(outcome) = self.next() else {
+            let Some(outcome) = self.next()? else {
                 return Ok(());
             };
             self.fill();
-            match outcome {
-                Ok(batch) => deliver(batch?)?,
-                Err(payload) => resume_unwind(payload),
-            }
+            self.deliver_one(outcome, deliver)?;
         }
     }
 
     fn fill(&mut self) {
         let in_flight = in_flight_window();
-        let batch_size = self.pipeline.batch_size;
+        let batch_size = self.settings.pipeline.batch_size;
         while self.pending.len() < in_flight {
             let runs = self.plan.take(batch_size);
             if runs.is_empty() {
                 break;
             }
             for ahead in self.plan.peek(batch_size) {
-                self.mailbox.prefetch(ahead);
+                self.settings.mailbox.prefetch(ahead);
             }
             self.submit(runs);
         }
@@ -76,21 +190,29 @@ impl Window<'_, '_> {
         clippy::panic,
         reason = "a job that vanished without a result must not read as a shorter stream"
     )]
-    fn next(&mut self) -> Option<JobOutcome> {
-        let receiver = self.pending.pop_front()?;
+    fn lost_job(&self) -> MboxTurboError {
+        self.cancelled()
+            .unwrap_or_else(|| panic!("a scoped extraction job ended without sending a result"))
+    }
+
+    fn next(&mut self) -> Result<Option<JobOutcome>, MboxTurboError> {
+        let Some(receiver) = self.pending.pop_front() else {
+            return Ok(None);
+        };
         match wait_for(&receiver) {
-            Ok(outcome) => Some(outcome),
-            // A job skipped for the cancel ends the stream early; the export's final cancel
-            // check turns that into `Cancelled` instead of a shorter successful export.
-            Err(RecvError) if self.cancelled() => None,
-            Err(RecvError) => panic!("a scoped extraction job ended without sending a result"),
+            Ok(outcome) => Ok(Some(outcome)),
+            Err(RecvError) => Err(self.lost_job()),
         }
     }
 
     fn submit(&mut self, runs: Vec<Range<usize>>) {
         let (sender, receiver) = sync_channel(1);
-        let (pipeline, mailbox, stop, cancel) =
-            (self.pipeline, self.mailbox, self.stop, self.cancel);
+        let Settings {
+            cancel,
+            mailbox,
+            pipeline,
+        } = self.settings;
+        let stop = self.stop;
         self.scope.spawn(move |_| {
             if stop.load(Ordering::Relaxed) || cancel.is_some_and(CancelToken::is_cancelled) {
                 return;
@@ -110,40 +232,6 @@ impl Window<'_, '_> {
         });
         self.pending.push_back(receiver);
     }
-}
-
-// At most twice the pool's thread count of batches are in flight. Once `deliver` fails, a job
-// panics or `cancel` is set, jobs that have not started skip their work, so a stop costs at most
-// the batches already running.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pipeline, mailbox, plan, cancel token and sink are each independent inputs of \
-              the one caller"
-)]
-pub(crate) fn extract_batches_in_order<Deliver>(
-    pipeline: &Pipeline,
-    mailbox: &Mailbox,
-    plan: Plan,
-    cancel: Option<&CancelToken>,
-    mut deliver: Deliver,
-) -> Result<(), MboxTurboError>
-where
-    Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
-{
-    let stop = AtomicBool::new(false);
-    rayon::in_place_scope(|scope| {
-        let _stopper = StopOnDrop(&stop);
-        let mut window = Window {
-            cancel,
-            mailbox,
-            pending: VecDeque::new(),
-            pipeline,
-            plan,
-            scope,
-            stop: &stop,
-        };
-        window.drive(&mut deliver)
-    })
 }
 
 fn in_flight_window() -> usize {
@@ -252,7 +340,9 @@ mod tests {
         count: usize,
     ) -> Result<(), MboxTurboError> {
         pool(1).install(|| {
-            extract_batches_in_order(pipeline, mailbox, Plan::whole(count), None, |_batch| Ok(()))
+            Extraction::new(mailbox, pipeline)
+                .planned(Plan::whole(count))
+                .execute(|_batch| Ok(()))
         })
     }
 
@@ -261,11 +351,12 @@ mod tests {
         let (_file, mailbox) = numbered_mailbox(30);
         let pipeline = Pipeline::new(vec![Column::Position], 4);
         let mut positions: Vec<u64> = Vec::new();
-        extract_batches_in_order(&pipeline, &mailbox, Plan::whole(30), None, |batch| {
-            positions.extend(batch.column(0).as_primitive::<UInt64Type>().values().iter());
-            Ok(())
-        })
-        .expect("every batch is assembled");
+        Extraction::new(&mailbox, &pipeline)
+            .execute(|batch| {
+                positions.extend(batch.column(0).as_primitive::<UInt64Type>().values().iter());
+                Ok(())
+            })
+            .expect("every batch is assembled");
         let expected: Vec<u64> = (0..30).collect();
         assert_eq!(
             positions, expected,
@@ -286,17 +377,13 @@ mod tests {
         pipeline.probe = Some(shared);
         let pool = pool(2);
         let result = pool.install(|| {
-            extract_batches_in_order(
-                &pipeline,
-                &mailbox,
-                Plan::whole(40),
-                Some(&probe.token),
-                |_batch| Ok(()),
-            )
+            Extraction::new(&mailbox, &pipeline)
+                .cancel_token(&probe.token)
+                .execute(|_batch| Ok(()))
         });
         assert!(
-            result.is_ok(),
-            "a cancelled stream ends early; the export's own cancel check reports it"
+            matches!(result, Err(MboxTurboError::Cancelled { target: None, .. })),
+            "a cancelled extraction reports Cancelled instead of a shorter successful stream"
         );
         assert!(
             probe.after_cancel.load(Ordering::SeqCst) <= pool.current_num_threads(),
@@ -314,8 +401,7 @@ mod tests {
         let (_file, mailbox) = numbered_mailbox(40);
         let pool = pool(1);
         let (result, in_flight) = pool.install(|| {
-            let result =
-                extract_batches_in_order(&pipeline, &mailbox, Plan::whole(40), None, deliver);
+            let result = Extraction::new(&mailbox, &pipeline).execute(deliver);
             (result, in_flight_window())
         });
         (result, probe.0.load(Ordering::SeqCst), in_flight)

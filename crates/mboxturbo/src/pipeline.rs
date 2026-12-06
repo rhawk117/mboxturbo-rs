@@ -19,6 +19,7 @@ use builders::column_builder;
 use mail_parser::{HeaderForm, HeaderName, MessageParser};
 use mboxturbo_headers::TrustSet;
 pub use owned_reader::OwnedRecordBatchReader;
+pub use scoped::Extraction;
 
 use crate::columns::Column;
 use crate::error::MboxTurboError;
