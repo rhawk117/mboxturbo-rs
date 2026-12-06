@@ -727,7 +727,7 @@ mod tests {
     impl Fixture {
         fn built(&self) -> Index {
             Index {
-                file: self.remapped(),
+                file: remap(&self.dir),
                 index: MessageIndex::build(&self.mailbox, self.fingerprint),
             }
         }
@@ -767,7 +767,7 @@ mod tests {
 
         fn loaded(&self) -> Index {
             Index {
-                file: self.remapped(),
+                file: remap(&self.dir),
                 index: MessageIndex::load(&self.index_path(), self.fingerprint)
                     .expect("the saved index loads"),
             }
@@ -786,12 +786,6 @@ mod tests {
                 dir,
                 mailbox,
             }
-        }
-
-        fn remapped(&self) -> MappedFile {
-            let file =
-                File::open(self.dir.path().join("mbox")).expect("the fixture mailbox reopens");
-            test_open::map(&file)
         }
 
         fn saved(&self) -> Vec<u8> {
@@ -835,7 +829,7 @@ mod tests {
             let path = self.dir.path().join("mbox.idx");
             fs::write(&path, bytes).expect("the index file is written");
             Index {
-                file: self.remapped(),
+                file: remap(&self.dir),
                 index: MessageIndex::load(&path, self.fingerprint).expect("the index loads"),
             }
         }
@@ -868,11 +862,11 @@ mod tests {
                 shift,
             }
         }
+    }
 
-        fn remapped(&self) -> MappedFile {
-            let file = File::open(self.dir.path().join("mbox")).expect("the mailbox reopens");
-            test_open::map(&file)
-        }
+    fn remap(dir: &TempDir) -> MappedFile {
+        let file = File::open(dir.path().join("mbox")).expect("the mailbox reopens");
+        test_open::map(&file)
     }
 
     fn plus(left: usize, right: usize) -> usize {
