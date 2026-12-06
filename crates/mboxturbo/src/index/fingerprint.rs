@@ -1,31 +1,23 @@
-//! Identity of a mailbox file, used to tell whether a saved index still matches it.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::width::widen;
 
-/// Bytes sampled from each end of the mailbox when hashing its contents.
 const SAMPLE_LEN: usize = 4096;
 
-/// Nanoseconds in one second, to widen a [`Duration`] into a single nanosecond count.
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 
 /// Identity of a mailbox: its length, modification time, and a hash of its first and last
 /// 4 KiB. Two fingerprints are equal only when all three match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Fingerprint {
-    /// Mailbox length in bytes.
     len: u64,
-    /// Nanoseconds from the Unix epoch to the last modification, negative before it, 0 if unknown.
     modified_nanos: i128,
-    /// Hash of the length and the first and last [`SAMPLE_LEN`] bytes.
     sample_hash: u64,
 }
 
 impl Fingerprint {
-    /// Rebuilds a fingerprint from the three values an index file stores for it.
     pub(crate) const fn from_parts(len: u64, modified_nanos: i128, sample_hash: u64) -> Self {
         Self {
             len,
@@ -46,8 +38,6 @@ impl Fingerprint {
         self.len
     }
 
-    /// Nanoseconds from the Unix epoch to the mailbox's modification time, negative before it
-    /// and 0 when the time was unknown.
     pub(crate) const fn modified_nanos(&self) -> i128 {
         self.modified_nanos
     }
@@ -62,14 +52,11 @@ impl Fingerprint {
         }
     }
 
-    /// Hash of the mailbox length and its first and last 4 KiB.
     pub(crate) const fn sample_hash(&self) -> u64 {
         self.sample_hash
     }
 }
 
-/// Hashes the length of `contents` with its first and last [`SAMPLE_LEN`] bytes; shorter input is
-/// hashed whole.
 fn sample_hash(contents: &[u8]) -> u64 {
     let head = contents.get(..SAMPLE_LEN).unwrap_or(contents);
     let tail = contents
@@ -82,7 +69,6 @@ fn sample_hash(contents: &[u8]) -> u64 {
     hasher.digest()
 }
 
-/// Signed nanoseconds from the Unix epoch to `time`, negative for earlier times.
 fn nanos_since_epoch(time: SystemTime) -> i128 {
     time.duration_since(UNIX_EPOCH).map_or_else(
         |before| signed_nanos(before.duration()).saturating_neg(),
@@ -90,7 +76,6 @@ fn nanos_since_epoch(time: SystemTime) -> i128 {
     )
 }
 
-/// `span` in nanoseconds; the widest `Duration` is below 2^94 ns, so nothing saturates.
 fn signed_nanos(span: Duration) -> i128 {
     i128::from(span.as_secs())
         .saturating_mul(NANOS_PER_SECOND)

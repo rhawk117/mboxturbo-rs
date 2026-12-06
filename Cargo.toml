@@ -111,6 +111,8 @@ pub_use = "allow"
 inline_modules = "allow"
 # The lint that warns about enabling this group.
 blanket_clippy_restriction_lints = "allow"
+# Only the public API is documented (rustc's missing_docs); private items carry no doc comments.
+missing_docs_in_private_items = "allow"
 
 [profile.release]
 lto = "fat"

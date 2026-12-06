@@ -1,6 +1,3 @@
-//! The export driver: one place that owns selection, progress, cancellation, overwrite
-//! refusal and staging, so a format only has to write batches.
-
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +15,6 @@ use crate::width::widen;
 /// A flag that asks a running export to stop, shared between clones and threads.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
-    /// Set once cancellation is requested.
     flag: Arc<AtomicBool>,
 }
 
@@ -94,26 +90,18 @@ pub trait Exporter: Send {
     ) -> Result<u64, MboxTurboError>;
 }
 
-/// A callback the export calls with running totals after each batch it writes.
 type ProgressHook = Box<dyn FnMut(Progress) + Send>;
 
 /// An export of a selection of a mailbox to a destination, run with [`Export::commit`].
 ///
 /// The defaults are every message and [`Overwrite::Refuse`].
 pub struct Export {
-    /// Raised to stop the export.
     cancel: Option<CancelToken>,
-    /// Where the output goes.
     destination: Destination,
-    /// The mailbox to read.
     mailbox: Arc<Mailbox>,
-    /// Whether an existing target is replaced.
     overwrite: Overwrite,
-    /// The columns to extract.
     pipeline: Arc<Pipeline>,
-    /// Called after each written batch.
     progress: Option<ProgressHook>,
-    /// Which messages to export.
     selection: Selection,
 }
 
@@ -225,26 +213,17 @@ impl Export {
     }
 }
 
-/// The state of an export in flight; dropping it removes the staged output.
 struct Run {
-    /// Bytes written so far.
     bytes: u64,
-    /// Raised to stop the export.
     cancel: Option<CancelToken>,
-    /// Messages written so far.
     done: u64,
-    /// The format being written.
     exporter: Box<dyn Exporter>,
-    /// Called after each written batch.
     progress: Option<ProgressHook>,
-    /// The batches still to write.
     reader: BatchReader,
-    /// Where the batches go.
     staged: Staged,
 }
 
 impl Run {
-    /// Fails with [`MboxTurboError::Cancelled`] once the token is cancelled.
     fn check_cancelled(&self) -> Result<(), MboxTurboError> {
         let cancelled = self.cancel.as_ref().is_some_and(CancelToken::is_cancelled);
         if cancelled {
@@ -256,7 +235,6 @@ impl Run {
         Ok(())
     }
 
-    /// Writes every batch, checking for cancellation before each one.
     fn drain(&mut self) -> Result<(), MboxTurboError> {
         loop {
             self.check_cancelled()?;
@@ -267,7 +245,6 @@ impl Run {
         }
     }
 
-    /// Writes one batch, then counts it and reports progress.
     fn write(&mut self, batch: &RecordBatch) -> Result<(), MboxTurboError> {
         let written = self.exporter.write_batch(batch, &mut self.staged)?;
         self.bytes = self.bytes.saturating_add(written);

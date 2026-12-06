@@ -1,5 +1,3 @@
-//! The mbox sink of the export driver.
-
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::UInt64Type;
 use arrow_array::{Array as _, PrimitiveArray, RecordBatch};
@@ -12,10 +10,8 @@ use crate::sink::encode::{column_index, encode_failure, optional_index, write_st
 use crate::sink::staging::{DestinationKind, Staged};
 use crate::width::narrow;
 
-/// What error messages call this sink.
 const SINK: &str = "mbox";
 
-/// The byte that ends a line.
 const NEWLINE: u8 = b'\n';
 
 /// Writes each selected message's stored bytes, `From ` separator line included, to a file or
@@ -78,8 +74,6 @@ impl Exporter for MboxExporter {
     }
 }
 
-/// The error for a null raw value at `row` of the batch: the mailbox position when the batch has
-/// a non-null one for that row, otherwise an encoder error naming the batch row.
 fn null_raw_error(
     positions: Option<&PrimitiveArray<UInt64Type>>,
     row: usize,
@@ -112,7 +106,6 @@ mod tests {
     use crate::export::Exporter as _;
     use crate::sink::staging::{Destination, Overwrite};
 
-    /// A batch of two messages at mailbox positions 40 and 41, the second with no raw value.
     fn batch_with_a_null() -> RecordBatch {
         let raws: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
             Some(&b"From a\n\nbody\n"[..]),

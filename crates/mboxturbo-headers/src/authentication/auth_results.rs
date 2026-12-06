@@ -1,10 +1,3 @@
-//! Parser for `Authentication-Results` header values (RFC 8601) and Microsoft's variants.
-//!
-//! One pass over the shared tokens: the value is cut at `;` into the authserv-id segment and
-//! one segment per result, and each segment is read as `name=value` pairs. Tokens that touch
-//! with no whitespace or comment between them form one word, which is how `header.from` and
-//! `user@example.com` are put back together from the tokenizer's atoms and delimiters.
-
 use std::borrow::Cow;
 use std::str::from_utf8;
 
@@ -12,7 +5,6 @@ use crate::shared::{
     Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, Token, TokenKind, TrustSet, tokenize,
 };
 
-/// Authentication methods with a dedicated variant, matched ASCII case-insensitively.
 static METHODS: [(&str, AuthMethod<'static>); 9] = [
     ("arc", AuthMethod::Arc),
     ("auth", AuthMethod::Auth),
@@ -25,7 +17,6 @@ static METHODS: [(&str, AuthMethod<'static>); 9] = [
     ("spf", AuthMethod::Spf),
 ];
 
-/// Results with a dedicated variant, matched ASCII case-insensitively.
 static RESULTS: [(&str, AuthResult<'static>); 10] = [
     ("fail", AuthResult::Fail),
     ("hardfail", AuthResult::Fail),
@@ -92,7 +83,6 @@ pub enum AuthResult<'src> {
 }
 
 impl<'src> AuthMethod<'src> {
-    /// Maps a method name to its variant, keeping an unknown name verbatim.
     fn from_name(name: Cow<'src, str>) -> Self {
         METHODS
             .iter()
@@ -120,7 +110,6 @@ impl<'src> AuthMethod<'src> {
 }
 
 impl<'src> AuthResult<'src> {
-    /// Maps a result name to its variant, keeping an unknown name verbatim.
     fn from_name(name: Cow<'src, str>) -> Self {
         RESULTS
             .iter()
@@ -162,11 +151,8 @@ pub enum TrustStatus {
 /// A `ptype.property=value` pair of a result, such as `header.from=example.com`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthProperty<'src> {
-    /// The part after the first dot, or the whole name when there is no dot.
     property: Cow<'src, str>,
-    /// The part before the first dot, empty for tokens such as Microsoft's `action=none`.
     ptype: Cow<'src, str>,
-    /// The value, with quotes removed.
     value: Cow<'src, str>,
 }
 
@@ -193,18 +179,13 @@ impl AuthProperty<'_> {
 /// One method's result with its reason and properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResInfo<'src> {
-    /// The method that ran.
     method: AuthMethod<'src>,
-    /// The properties after the result, in header order.
     properties: Vec<AuthProperty<'src>>,
-    /// The text of the first `reason=` pair, if any.
     reason: Option<Cow<'src, str>>,
-    /// What the method reported.
     result: AuthResult<'src>,
 }
 
 impl<'src> ResInfo<'src> {
-    /// Files one pair after the result as the reason or as a property.
     fn add_pair(&mut self, value: &'src [u8], pair: &Pair<'_, '_>) {
         let text = join(value, pair.value);
         if self.reason.is_none() && is_word(pair.key, "reason") {
@@ -219,7 +200,6 @@ impl<'src> ResInfo<'src> {
         });
     }
 
-    /// Files each pair of `rest` in turn; a pair that cannot be read ends the segment.
     fn add_pairs(&mut self, value: &'src [u8], mut rest: &[Item<'_>], issues: &mut Vec<Issue>) {
         while !rest.is_empty() {
             match take_pair(rest) {
@@ -263,14 +243,9 @@ impl<'src> ResInfo<'src> {
 /// A parsed `Authentication-Results` header value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticationResults<'src> {
-    /// The identity of the host that wrote the header, empty when the value starts directly
-    /// with a result as Microsoft's headers do.
     authserv_id: Cow<'src, str>,
-    /// The results in header order; `none` as the whole body gives an empty list.
     entries: Vec<ResInfo<'src>>,
-    /// Whether the caller's trust set vouches for the authserv-id.
     trust: TrustStatus,
-    /// The version number after the authserv-id, if present.
     version: Option<u32>,
 }
 
@@ -303,27 +278,18 @@ impl<'src> AuthenticationResults<'src> {
     }
 }
 
-/// One non-comment token with the facts the word grouping needs.
 struct Item<'tok> {
-    /// Whether whitespace or a comment separates this token from the one before it.
     gap: bool,
-    /// What the token is.
     kind: TokenKind,
-    /// Byte offset of the token in the header value.
     offset: usize,
-    /// The token's decoded text.
     text: &'tok str,
 }
 
-/// A `key=value` pair; both sides are runs of items.
 struct Pair<'run, 'tok> {
-    /// The items before the `=`.
     key: &'run [Item<'tok>],
-    /// The items after the `=` that touch each other.
     value: &'run [Item<'tok>],
 }
 
-/// A pair and the items after it, or the byte offset where no pair could be read.
 type Taken<'run, 'tok> = Result<(Pair<'run, 'tok>, &'run [Item<'tok>]), usize>;
 
 /// Reads `value` as an `Authentication-Results` body.
@@ -366,7 +332,6 @@ pub fn parse_authentication_results<'src>(
     Parsed::new(results, issues)
 }
 
-/// Drops comments from `tokens` and marks which tokens are set apart from their predecessor.
 fn items<'tok>(value: &[u8], tokens: &'tok [Token<'_>]) -> Vec<Item<'tok>> {
     let mut items = Vec::with_capacity(tokens.len());
     let mut after_comment = false;
@@ -386,7 +351,6 @@ fn items<'tok>(value: &[u8], tokens: &'tok [Token<'_>]) -> Vec<Item<'tok>> {
     items
 }
 
-/// Whether the byte before `offset` is ASCII whitespace, which includes a fold's line break.
 fn preceded_by_space(value: &[u8], offset: usize) -> bool {
     offset
         .checked_sub(1)
@@ -394,7 +358,6 @@ fn preceded_by_space(value: &[u8], offset: usize) -> bool {
         .is_some_and(u8::is_ascii_whitespace)
 }
 
-/// Reads the authserv-id and optional version in front of the first `;`.
 fn parse_head<'src>(
     value: &'src [u8],
     head: &[Item<'_>],
@@ -418,7 +381,6 @@ fn parse_head<'src>(
     (join(value, id), Some(version))
 }
 
-/// Reads each `;`-separated segment of `items` after the first `skip` as one result.
 fn parse_entries<'src>(
     value: &'src [u8],
     items: &[Item<'_>],
@@ -443,7 +405,6 @@ fn parse_entries<'src>(
     entries
 }
 
-/// Reads one segment as `method=result` followed by pairs; a bad pair ends the segment.
 fn parse_res_info<'src>(
     value: &'src [u8],
     segment: &[Item<'_>],
@@ -471,7 +432,6 @@ fn parse_res_info<'src>(
     Some(info)
 }
 
-/// Splits one `key=value` pair off the front of `items`, or gives the offset of the problem.
 fn take_pair<'run, 'tok>(items: &'run [Item<'tok>]) -> Taken<'run, 'tok> {
     let (key, rest) = items.split_at(word_len(items, |item| !is_equals(item)));
     let Some((equals, after)) = rest.split_first().filter(|(item, _)| is_equals(item)) else {
@@ -484,8 +444,6 @@ fn take_pair<'run, 'tok>(items: &'run [Item<'tok>]) -> Taken<'run, 'tok> {
     Ok((Pair { key, value }, next))
 }
 
-/// Counts the leading items of one word: the first item, then each item that touches its
-/// predecessor and passes `keep`. The first item is taken only if it passes `keep`.
 fn word_len(items: &[Item<'_>], keep: impl Fn(&Item<'_>) -> bool) -> usize {
     items
         .iter()
@@ -494,7 +452,6 @@ fn word_len(items: &[Item<'_>], keep: impl Fn(&Item<'_>) -> bool) -> usize {
         .count()
 }
 
-/// Splits a key at its first `.` into the ptype items and the property items.
 fn split_key<'run, 'tok>(key: &'run [Item<'tok>]) -> (&'run [Item<'tok>], &'run [Item<'tok>]) {
     let Some(dot) = key.iter().position(is_dot) else {
         return (&[], key);
@@ -506,7 +463,6 @@ fn split_key<'run, 'tok>(key: &'run [Item<'tok>]) -> (&'run [Item<'tok>], &'run 
     )
 }
 
-/// Joins the text of `items`, borrowing from `value` when they are unquoted and contiguous.
 fn join<'src>(value: &'src [u8], items: &[Item<'_>]) -> Cow<'src, str> {
     verbatim(value, items).map_or_else(
         || Cow::Owned(items.iter().map(|item| item.text).collect()),
@@ -514,7 +470,6 @@ fn join<'src>(value: &'src [u8], items: &[Item<'_>]) -> Cow<'src, str> {
     )
 }
 
-/// The bytes of `value` spanned by `items`, if they are exactly the joined item text.
 #[expect(
     clippy::disallowed_methods,
     reason = "invalid UTF-8 only means the text is not borrowable, so the caller builds it owned"
@@ -535,37 +490,30 @@ fn verbatim<'src>(value: &'src [u8], items: &[Item<'_>]) -> Option<&'src str> {
     from_utf8(value.get(first.offset..end)?).ok()
 }
 
-/// Whether `items` is exactly one atom equal to `word`, ignoring ASCII case.
 fn is_word(items: &[Item<'_>], word: &str) -> bool {
     matches!(items, [only] if only.kind == TokenKind::Atom && only.text.eq_ignore_ascii_case(word))
 }
 
-/// Whether `item` is the `.` delimiter.
 fn is_dot(item: &Item<'_>) -> bool {
     item.kind == TokenKind::Special(b'.')
 }
 
-/// Whether `item` is the `=` delimiter.
 fn is_equals(item: &Item<'_>) -> bool {
     item.kind == TokenKind::Special(b'=')
 }
 
-/// Whether `item` is the `;` delimiter.
 fn is_semicolon(item: &Item<'_>) -> bool {
     item.kind == TokenKind::Special(b';')
 }
 
-/// Whether `item` is the `/` delimiter.
 fn is_slash(item: &Item<'_>) -> bool {
     item.kind == TokenKind::Special(b'/')
 }
 
-/// An issue for a structure the grammar does not allow, at `offset`.
 const fn malformed(offset: usize) -> Issue {
     Issue::new(IssueKind::MalformedEntry, offset)
 }
 
-/// Decides the trust status of `authserv_id` against an optional trust set.
 fn trust_status(trust: Option<&TrustSet>, authserv_id: &str) -> TrustStatus {
     match trust {
         None => TrustStatus::Unknown,

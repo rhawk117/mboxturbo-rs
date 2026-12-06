@@ -1,6 +1,3 @@
-//! Nested Arrow columns for the parsed `Authentication-Results`, ARC and `DKIM-Signature`
-//! headers. The field layouts are defined here once and documented on the `Column` variants.
-
 mod received;
 pub(crate) mod verdict;
 
@@ -26,16 +23,12 @@ use crate::message::fields::{Mail, strip_line_break};
 use crate::message::record::{ColumnBuilder, Record};
 use crate::width::widen;
 
-/// The `ARC-Authentication-Results` header name, lowercase.
 const ARC_AUTHENTICATION_RESULTS: &str = "arc-authentication-results";
 
-/// The `ARC-Message-Signature` header name, lowercase.
 const ARC_MESSAGE_SIGNATURE: &str = "arc-message-signature";
 
-/// The `ARC-Seal` header name, lowercase.
 const ARC_SEAL: &str = "arc-seal";
 
-/// The tags of a DKIM signature that have a column of their own, so `tags` leaves them out.
 const DKIM_NAMED_TAGS: [RequiredTag; 7] = [
     RequiredTag::Version,
     RequiredTag::Algorithm,
@@ -46,59 +39,39 @@ const DKIM_NAMED_TAGS: [RequiredTag; 7] = [
     RequiredTag::Signature,
 ];
 
-/// The `DKIM-Signature` header name, lowercase.
 const DKIM_SIGNATURE: &str = "dkim-signature";
 
-/// The offsets and validity of a column of lists, built with Arrow's own list builder so the
-/// offset buffer is validated there; the values arrive separately, already assembled.
 #[derive(Debug)]
 struct Shape(ListBuilder<NullBuilder>);
 
 impl Shape {
-    /// An empty shape.
     fn new() -> Self {
         Self(ListBuilder::new(NullBuilder::new()))
     }
 
-    /// Records one valid list of `len` items.
     fn push_list(&mut self, len: usize) {
         self.0.values().append_nulls(len);
         self.0.append(true);
     }
 
-    /// Records one null list.
     fn push_null(&mut self) {
         self.0.append(false);
     }
 
-    /// The recorded lists over `values`, whose length must equal the items recorded.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when `values` does not fit the recorded offsets or `item`.
     fn wrap(&mut self, item: FieldRef, values: ArrayRef) -> Result<ArrayRef, ArrowError> {
         let (_, offsets, _, nulls) = self.0.finish().into_parts();
         Ok(Arc::new(ListArray::try_new(item, offsets, values, nulls)?))
     }
 }
 
-/// One list of `{kind, offset}` issues per element.
 #[derive(Debug)]
 struct IssueLists {
-    /// Issue kind names.
     kind: StringBuilder,
-    /// Byte offsets into the header value.
     offset: UInt64Builder,
-    /// List boundaries.
     shape: Shape,
 }
 
 impl IssueLists {
-    /// The issue lists, as an Arrow array with one list per element pushed.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the issue arrays do not fit [`issue_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let values = StructArray::try_new(
             issue_fields(),
@@ -109,7 +82,6 @@ impl IssueLists {
             .wrap(struct_item(issue_fields()), Arc::new(values))
     }
 
-    /// Empty issue lists.
     fn new() -> Self {
         Self {
             kind: StringBuilder::new(),
@@ -118,7 +90,6 @@ impl IssueLists {
         }
     }
 
-    /// Appends one list holding `issues`.
     fn push<'issue>(&mut self, issues: impl Iterator<Item = &'issue Issue>) {
         let mut len = 0_usize;
         for issue in issues {
@@ -130,25 +101,15 @@ impl IssueLists {
     }
 }
 
-/// One nullable list of `{name, value, offset}` tags per element.
 #[derive(Debug)]
 struct TagLists {
-    /// Tag names.
     name: StringBuilder,
-    /// Byte offsets of the tags into the header value.
     offset: UInt64Builder,
-    /// List boundaries.
     shape: Shape,
-    /// Tag values.
     value: StringBuilder,
 }
 
 impl TagLists {
-    /// The tag lists, as an Arrow array with one list per element pushed.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the tag arrays do not fit [`tag_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let values = StructArray::try_new(
             tag_fields(),
@@ -162,7 +123,6 @@ impl TagLists {
         self.shape.wrap(struct_item(tag_fields()), Arc::new(values))
     }
 
-    /// Empty tag lists.
     fn new() -> Self {
         Self {
             name: StringBuilder::new(),
@@ -172,7 +132,6 @@ impl TagLists {
         }
     }
 
-    /// Appends one list holding `tags`.
     fn push<'tag, 'src>(&mut self, tags: impl Iterator<Item = &'tag Tag<'src>>)
     where
         'src: 'tag,
@@ -187,31 +146,20 @@ impl TagLists {
         self.shape.push_list(len);
     }
 
-    /// Appends a null list, for a header the set lacks.
     fn push_null(&mut self) {
         self.shape.push_null();
     }
 }
 
-/// One list of `{ptype, property, value}` per method result.
 #[derive(Debug)]
 struct PropertyLists {
-    /// Property names.
     property: StringBuilder,
-    /// Property types.
     ptype: StringBuilder,
-    /// List boundaries.
     shape: Shape,
-    /// Property values.
     value: StringBuilder,
 }
 
 impl PropertyLists {
-    /// The property lists, as an Arrow array with one list per method result pushed.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the property arrays do not fit [`property_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let values = StructArray::try_new(
             property_fields(),
@@ -226,7 +174,6 @@ impl PropertyLists {
             .wrap(struct_item(property_fields()), Arc::new(values))
     }
 
-    /// Empty property lists.
     fn new() -> Self {
         Self {
             property: StringBuilder::new(),
@@ -236,7 +183,6 @@ impl PropertyLists {
         }
     }
 
-    /// Appends one list holding the properties of `entry`.
     fn push(&mut self, entry: &ResInfo<'_>) {
         for property in entry.properties() {
             self.ptype.append_value(property.ptype());
@@ -247,27 +193,16 @@ impl PropertyLists {
     }
 }
 
-/// One list of method results per `Authentication-Results` value.
 #[derive(Debug)]
 struct EntryLists {
-    /// Method names.
     method: StringBuilder,
-    /// Properties of each result.
     properties: PropertyLists,
-    /// Reasons, null when absent.
     reason: StringBuilder,
-    /// Result names.
     result: StringBuilder,
-    /// List boundaries.
     shape: Shape,
 }
 
 impl EntryLists {
-    /// The entry lists, as an Arrow array with one list per value pushed.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the entry arrays do not fit [`entry_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let values = StructArray::try_new(
             entry_fields(),
@@ -283,7 +218,6 @@ impl EntryLists {
             .wrap(struct_item(entry_fields()), Arc::new(values))
     }
 
-    /// Empty entry lists.
     fn new() -> Self {
         Self {
             method: StringBuilder::new(),
@@ -294,7 +228,6 @@ impl EntryLists {
         }
     }
 
-    /// Appends one list holding `entries`.
     fn push(&mut self, entries: &[ResInfo<'_>]) {
         for entry in entries {
             self.method.append_value(entry.method().name());
@@ -306,27 +239,16 @@ impl EntryLists {
     }
 }
 
-/// The columns of parsed `Authentication-Results` values, one row per value.
 #[derive(Debug)]
 struct ResultsRows {
-    /// Authserv-ids.
     authserv_id: StringBuilder,
-    /// Method results of each value.
     entries: EntryLists,
-    /// Whether each row came from a header; false rows make the struct null.
     present: BooleanBuilder,
-    /// Trust flags.
     trusted: BooleanBuilder,
-    /// Version numbers.
     version: UInt32Builder,
 }
 
 impl ResultsRows {
-    /// The arrays of [`results_fields`].
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the entry arrays do not fit their layout.
     fn finish_columns(&mut self) -> Result<Vec<ArrayRef>, ArrowError> {
         Ok(vec![
             Arc::new(self.authserv_id.finish()),
@@ -336,11 +258,6 @@ impl ResultsRows {
         ])
     }
 
-    /// The rows as a struct array, null where the header was absent.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the arrays do not fit [`results_fields`].
     fn finish_struct(&mut self) -> Result<ArrayRef, ArrowError> {
         let nulls = self.present.finish().nulls().cloned();
         let columns = self.finish_columns()?;
@@ -351,7 +268,6 @@ impl ResultsRows {
         )?))
     }
 
-    /// Empty rows.
     fn new() -> Self {
         Self {
             authserv_id: StringBuilder::new(),
@@ -362,7 +278,6 @@ impl ResultsRows {
         }
     }
 
-    /// Appends the row for `results`, flagged by `status`.
     fn push(&mut self, results: &AuthenticationResults<'_>, status: TrustStatus) {
         self.authserv_id.append_value(results.authserv_id());
         self.version.append_option(results.version());
@@ -371,7 +286,6 @@ impl ResultsRows {
         self.present.append_value(true);
     }
 
-    /// Appends a row for a header that is absent: every field null, the entries empty.
     fn push_absent(&mut self) {
         self.authserv_id.append_null();
         self.version.append_null();
@@ -381,19 +295,14 @@ impl ResultsRows {
     }
 }
 
-/// Builder of the `auth_results` column.
 #[derive(Debug)]
 pub(crate) struct AuthResultsColumn {
-    /// Issues of each value.
     issues: IssueLists,
-    /// The parsed values.
     results: ResultsRows,
-    /// Message boundaries.
     shape: Shape,
 }
 
 impl AuthResultsColumn {
-    /// An empty column.
     pub(crate) fn new() -> Self {
         Self {
             issues: IssueLists::new(),
@@ -404,8 +313,6 @@ impl AuthResultsColumn {
 }
 
 impl ColumnBuilder for AuthResultsColumn {
-    /// Appends the list of every `Authentication-Results` header of `mail`, parsed from its raw
-    /// bytes in header order; an unparsed message appends an empty list.
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let trust = record.trust();
@@ -419,11 +326,6 @@ impl ColumnBuilder for AuthResultsColumn {
         self.shape.push_list(decided.len());
     }
 
-    /// The column, as an Arrow array with one list per message appended.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the nested arrays do not fit [`auth_results_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let mut columns = self.results.finish_columns()?;
         columns.push(self.issues.finish()?);
@@ -433,27 +335,18 @@ impl ColumnBuilder for AuthResultsColumn {
     }
 }
 
-/// Builder of the `arc_sets` column.
 #[derive(Debug)]
 pub(crate) struct ArcSetsColumn {
-    /// The seal's `cv` tag.
     chain_validation: StringBuilder,
-    /// Instance numbers.
     instance: UInt8Builder,
-    /// Every issue of each message's chain.
     issues: IssueLists,
-    /// `ARC-Message-Signature` tags.
     message_signature: TagLists,
-    /// `ARC-Authentication-Results` of each set.
     results: ResultsRows,
-    /// `ARC-Seal` tags.
     seal: TagLists,
-    /// Set boundaries of each message.
     shape: Shape,
 }
 
 impl ArcSetsColumn {
-    /// An empty column.
     pub(crate) fn new() -> Self {
         Self {
             chain_validation: StringBuilder::new(),
@@ -466,7 +359,6 @@ impl ArcSetsColumn {
         }
     }
 
-    /// Appends the row for `set`.
     fn push_set(&mut self, set: &ArcSet<'_>) {
         self.instance.append_value(set.instance());
         push_optional_tags(&mut self.seal, set.seal().map(TagList::tags));
@@ -484,8 +376,6 @@ impl ArcSetsColumn {
 }
 
 impl ColumnBuilder for ArcSetsColumn {
-    /// Appends the ARC sets and chain issues of `mail`, parsed from the raw bytes of its ARC
-    /// headers; an unparsed message appends an empty list of each.
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let trust = record.trust();
@@ -498,12 +388,6 @@ impl ColumnBuilder for ArcSetsColumn {
         self.issues.push(issues.iter());
     }
 
-    /// The column, as an Arrow struct array holding the `{sets, issues}` of every message appended.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the nested arrays do not fit [`arc_set_fields`] or
-    /// [`arc_sets_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let columns: Vec<ArrayRef> = vec![
             Arc::new(self.instance.finish()),
@@ -524,33 +408,21 @@ impl ColumnBuilder for ArcSetsColumn {
     }
 }
 
-/// Builder of the `dkim_signatures` column.
 #[derive(Debug)]
 pub(crate) struct DkimSignaturesColumn {
-    /// The `a` tags.
     algorithm: StringBuilder,
-    /// The `bh` tags.
     body_hash: StringBuilder,
-    /// The `d` tags.
     domain: StringBuilder,
-    /// Issues of each signature.
     issues: IssueLists,
-    /// The `s` tags.
     selector: StringBuilder,
-    /// Message boundaries.
     shape: Shape,
-    /// The `b` tags.
     signature: StringBuilder,
-    /// The `h` tags split into header names.
     signed_headers: ListBuilder<StringBuilder>,
-    /// The tags without a column of their own.
     tags: TagLists,
-    /// The `v` tags.
     version: StringBuilder,
 }
 
 impl DkimSignaturesColumn {
-    /// An empty column.
     pub(crate) fn new() -> Self {
         Self {
             algorithm: StringBuilder::new(),
@@ -566,7 +438,6 @@ impl DkimSignaturesColumn {
         }
     }
 
-    /// Appends the row for `signature`, without its issues.
     fn push_signature(&mut self, signature: &DkimSignature<'_>) {
         self.version.append_option(signature.version());
         self.algorithm.append_option(signature.algorithm());
@@ -588,8 +459,6 @@ impl DkimSignaturesColumn {
 }
 
 impl ColumnBuilder for DkimSignaturesColumn {
-    /// Appends the list of every `DKIM-Signature` header of `mail`, parsed from its raw bytes in
-    /// header order; an unparsed message appends an empty list.
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let mut len = 0_usize;
@@ -605,11 +474,6 @@ impl ColumnBuilder for DkimSignaturesColumn {
         self.shape.push_list(len);
     }
 
-    /// The column, as an Arrow array with one list per message appended.
-    ///
-    /// # Errors
-    ///
-    /// The Arrow error when the nested arrays do not fit [`dkim_fields`].
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let columns: Vec<ArrayRef> = vec![
             Arc::new(self.version.finish()),
@@ -628,17 +492,13 @@ impl ColumnBuilder for DkimSignaturesColumn {
     }
 }
 
-/// Builder of one `verdict_*` column.
 #[derive(Debug)]
 pub(crate) struct VerdictColumn {
-    /// The values appended so far.
     builder: StringBuilder,
-    /// The method whose result is read.
     method: AuthMethod<'static>,
 }
 
 impl VerdictColumn {
-    /// An empty column reading `method`.
     pub(crate) fn new(method: AuthMethod<'static>) -> Self {
         Self {
             builder: StringBuilder::new(),
@@ -648,9 +508,6 @@ impl VerdictColumn {
 }
 
 impl ColumnBuilder for VerdictColumn {
-    /// Appends the result word of the first `method` entry in the topmost trusted
-    /// `Authentication-Results` of `mail` that has one; null when there is none, the message is
-    /// unparsed or no trust set was given.
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let trust = record.trust();
@@ -662,28 +519,23 @@ impl ColumnBuilder for VerdictColumn {
             .append_option(verdict.map(|entry| entry.result().name()));
     }
 
-    /// The column built so far, resetting the builder.
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         Ok(Arc::new(self.builder.finish()))
     }
 }
 
-/// The Arrow type of the `arc_sets` column.
 pub(crate) fn arc_sets_type() -> DataType {
     DataType::Struct(arc_sets_fields())
 }
 
-/// The Arrow type of the `auth_results` column.
 pub(crate) fn auth_results_type() -> DataType {
     list_of_structs(auth_results_fields())
 }
 
-/// The Arrow type of the `dkim_signatures` column.
 pub(crate) fn dkim_signatures_type() -> DataType {
     list_of_structs(dkim_fields())
 }
 
-/// The ARC headers of `mail` in header order, tagged with their kind.
 fn arc_headers<'mail>(mail: &'mail Mail<'mail>) -> impl Iterator<Item = ArcHeader<'mail>> {
     mail.headers().iter().filter_map(|header| {
         let header_name = header.name();
@@ -701,7 +553,6 @@ fn arc_headers<'mail>(mail: &'mail Mail<'mail>) -> impl Iterator<Item = ArcHeade
     })
 }
 
-/// The struct of one `arc_sets` element.
 fn arc_set_fields() -> Fields {
     Fields::from(vec![
         field("instance", DataType::UInt8),
@@ -712,7 +563,6 @@ fn arc_set_fields() -> Fields {
     ])
 }
 
-/// The struct of one `arc_sets` value: the sets plus the issues of the whole chain.
 fn arc_sets_fields() -> Fields {
     Fields::from(vec![
         struct_list_field("sets", arc_set_fields()),
@@ -720,12 +570,10 @@ fn arc_sets_fields() -> Fields {
     ])
 }
 
-/// The struct of one `auth_results` element: the results plus their issues.
 fn auth_results_fields() -> Fields {
     with_issues(&results_fields())
 }
 
-/// The struct of one `dkim_signatures` element.
 fn dkim_fields() -> Fields {
     with_issues(&Fields::from(vec![
         field("version", DataType::Utf8),
@@ -739,7 +587,6 @@ fn dkim_fields() -> Fields {
     ]))
 }
 
-/// The struct of one method result of an `Authentication-Results` header.
 fn entry_fields() -> Fields {
     Fields::from(vec![
         field("method", DataType::Utf8),
@@ -749,12 +596,10 @@ fn entry_fields() -> Fields {
     ])
 }
 
-/// A nullable field named `name` of `data_type`.
 fn field(name: &str, data_type: DataType) -> Field {
     Field::new(name, data_type, true)
 }
 
-/// The `{kind, offset}` struct of one issue.
 fn issue_fields() -> Fields {
     Fields::from(vec![
         field("kind", DataType::Utf8),
@@ -762,12 +607,10 @@ fn issue_fields() -> Fields {
     ])
 }
 
-/// A list whose items are structs of `fields`.
 fn list_of_structs(fields: Fields) -> DataType {
     DataType::List(struct_item(fields))
 }
 
-/// The `{ptype, property, value}` struct of one result property.
 fn property_fields() -> Fields {
     Fields::from(vec![
         field("ptype", DataType::Utf8),
@@ -776,7 +619,6 @@ fn property_fields() -> Fields {
     ])
 }
 
-/// Appends `tags` as one list, or a null list when the set lacks the header.
 fn push_optional_tags(lists: &mut TagLists, tags: Option<&[Tag<'_>]>) {
     match tags {
         Some(present) => lists.push(present.iter()),
@@ -784,8 +626,6 @@ fn push_optional_tags(lists: &mut TagLists, tags: Option<&[Tag<'_>]>) {
     }
 }
 
-/// The raw value of every header called `name` in `mail`, in header order, without the final
-/// line break.
 fn raw_values<'mail>(
     mail: &'mail Mail<'mail>,
     name: &'static str,
@@ -796,8 +636,6 @@ fn raw_values<'mail>(
         .map(|header| strip_line_break(header.raw_value()))
 }
 
-/// The name and raw value of every header of `mail` in header order; the value has no final
-/// line break.
 fn mail_headers<'mail>(
     mail: &'mail Mail<'mail>,
 ) -> impl Iterator<Item = (&'mail [u8], &'mail [u8])> {
@@ -809,7 +647,6 @@ fn mail_headers<'mail>(
     })
 }
 
-/// The fields of one parsed `Authentication-Results` value, without its issues.
 fn results_fields() -> Fields {
     Fields::from(vec![
         field("authserv_id", DataType::Utf8),
@@ -819,17 +656,14 @@ fn results_fields() -> Fields {
     ])
 }
 
-/// The nullable list item field holding a struct of `fields`.
 fn struct_item(fields: Fields) -> FieldRef {
     Arc::new(Field::new("item", DataType::Struct(fields), true))
 }
 
-/// A nullable field named `name` holding a list of structs of `fields`.
 fn struct_list_field(name: &str, fields: Fields) -> Field {
     field(name, list_of_structs(fields))
 }
 
-/// The `{name, value, offset}` struct of one tag.
 fn tag_fields() -> Fields {
     Fields::from(vec![
         field("name", DataType::Utf8),
@@ -838,13 +672,10 @@ fn tag_fields() -> Fields {
     ])
 }
 
-/// The nullable list item field holding text.
 fn text_item() -> FieldRef {
     Arc::new(Field::new("item", DataType::Utf8, true))
 }
 
-/// `Some(true)` for a trusted authserv-id, `Some(false)` for an untrusted one and `None` when no
-/// trust set was given.
 const fn trusted(status: TrustStatus) -> Option<bool> {
     match status {
         TrustStatus::Trusted => Some(true),
@@ -853,7 +684,6 @@ const fn trusted(status: TrustStatus) -> Option<bool> {
     }
 }
 
-/// `fields` followed by the `issues` list every element carries.
 fn with_issues(fields: &Fields) -> Fields {
     fields
         .iter()

@@ -1,5 +1,3 @@
-//! The ``Column`` enum: one Python member per fixed catalogue column, and the named groups of
-//! them that ``Mailbox.select`` takes.
 #![expect(
     clippy::multiple_inherent_impl,
     reason = "#[pymethods] must sit alone in its impl block, and the crate-internal helpers \
@@ -94,7 +92,6 @@ pub(crate) enum CatalogueColumn {
 }
 
 impl CatalogueColumn {
-    /// The core column this member names.
     #[expect(clippy::too_many_lines, reason = "one arm per catalogue column")]
     const fn core(self) -> Column {
         match self {
@@ -134,7 +131,6 @@ impl CatalogueColumn {
         }
     }
 
-    /// The catalogue columns `keep` accepts, in catalogue order, as a tuple of members.
     fn group(py: Python<'_>, keep: impl Fn(&Column) -> bool) -> PyResult<Bound<'_, PyTuple>> {
         let members = Column::catalogue()
             .iter()
@@ -144,8 +140,6 @@ impl CatalogueColumn {
         PyTuple::new(py, members)
     }
 
-    /// The member naming `column`; `RuntimeError` for a catalogue column this enum lacks, which
-    /// means the bindings fell behind the core catalogue.
     #[expect(clippy::too_many_lines, reason = "one arm per catalogue column")]
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -266,8 +260,6 @@ impl CatalogueColumn {
     }
 }
 
-/// The catalogue name `requested` gives: a ``Column`` member's name, or the string itself;
-/// `TypeError` for anything else.
 pub(crate) fn requested_name(requested: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(member) = requested.cast::<CatalogueColumn>() {
         return Ok(member.get().core().name().into_owned());

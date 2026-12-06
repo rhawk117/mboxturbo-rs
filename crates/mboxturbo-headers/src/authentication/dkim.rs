@@ -1,16 +1,9 @@
-//! Parser for DKIM tag lists (RFC 6376 section 3.2), shared by `DKIM-Signature` and the ARC
-//! headers that reuse the same grammar.
-//!
-//! A tag list is `name=value` pairs separated by `;`. There are no comments, so the bytes are
-//! scanned for `;` and `=` directly instead of going through the tokenizer.
-
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::str::from_utf8;
 
 use crate::shared::{Cap, Issue, IssueKind, MAX_ENTRIES, Parsed, RequiredTag, bound};
 
-/// Tags every `DKIM-Signature` must carry (RFC 6376 section 3.5).
 const REQUIRED_TAGS: [RequiredTag; 7] = [
     RequiredTag::Version,
     RequiredTag::Algorithm,
@@ -21,29 +14,20 @@ const REQUIRED_TAGS: [RequiredTag; 7] = [
     RequiredTag::Selector,
 ];
 
-/// Tags whose value has folding whitespace removed from inside it, not only around it.
 const FOLDED_TAGS: [&str; 2] = ["b", "bh"];
 
-/// The two halves of a `name=value` segment, each trimmed, with where each starts.
 struct Pair<'src> {
-    /// The tag name, not empty.
     name: &'src [u8],
-    /// Offset of the name.
     name_at: usize,
-    /// The tag value, possibly empty.
     value: &'src [u8],
-    /// Offset of the value.
     value_at: usize,
 }
 
 /// One `name=value` pair of a tag list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag<'src> {
-    /// The tag name with surrounding whitespace removed.
     name: Cow<'src, str>,
-    /// Byte offset of the tag name in the header value.
     offset: usize,
-    /// The tag value, trimmed; for `b` and `bh` all folding whitespace is removed.
     value: Cow<'src, str>,
 }
 
@@ -70,7 +54,6 @@ impl Tag<'_> {
 /// The tags of one tag list, in the order they appeared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagList<'src> {
-    /// The tags kept, first occurrence of each name only.
     tags: Vec<Tag<'src>>,
 }
 
@@ -88,21 +71,16 @@ impl<'src> TagList<'src> {
     }
 }
 
-/// Tags and issues gathered while walking the segments of a tag list.
 #[derive(Default)]
 struct Scan<'src> {
-    /// Problems found so far.
     issues: Vec<Issue>,
-    /// Raw names already kept, to spot repeats in constant time.
     seen: HashSet<&'src [u8]>,
-    /// Tags kept so far.
     tags: Vec<Tag<'src>>,
 }
 
 /// A parsed `DKIM-Signature` value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DkimSignature<'src> {
-    /// Every tag of the signature.
     list: TagList<'src>,
 }
 
@@ -153,7 +131,6 @@ impl<'src> DkimSignature<'src> {
         &self.list
     }
 
-    /// The value of the tag called `name`.
     fn text(&self, name: &str) -> Option<&str> {
         self.list.get(name).map(Tag::value)
     }
@@ -166,7 +143,6 @@ impl<'src> DkimSignature<'src> {
 }
 
 impl<'src> Scan<'src> {
-    /// Keeps `pair` unless its name repeats; false when the tag cap stops the scan.
     fn accept(&mut self, pair: &Pair<'src>) -> bool {
         if self.tags.len() >= MAX_ENTRIES {
             let cap = IssueKind::CapExceeded { cap: Cap::Entries };
@@ -191,14 +167,11 @@ impl<'src> Scan<'src> {
         true
     }
 
-    /// Records a segment the grammar does not allow.
     fn malformed(&mut self, offset: usize) {
         self.issues
             .push(Issue::new(IssueKind::MalformedEntry, offset));
     }
 
-    /// Reads the segment starting at `start`; false once the tag cap is hit and scanning
-    /// should stop.
     fn segment(&mut self, segment: &'src [u8], start: usize) -> bool {
         let (body, at) = trim(segment, start);
         if body.is_empty() {
@@ -212,7 +185,6 @@ impl<'src> Scan<'src> {
         self.accept(&pair)
     }
 
-    /// Decodes `bytes`, which start at `offset`, borrowing when they are valid UTF-8.
     fn text(&mut self, bytes: &'src [u8], offset: usize) -> Cow<'src, str> {
         match from_utf8(bytes) {
             Ok(text) => Cow::Borrowed(text),
@@ -226,8 +198,6 @@ impl<'src> Scan<'src> {
 }
 
 impl<'src> Pair<'src> {
-    /// Splits `body`, a trimmed segment starting at `at`, at its first `=`; none when there is
-    /// no `=` or the name is empty.
     fn split(body: &'src [u8], at: usize) -> Option<Self> {
         let eq = body.iter().position(|byte| *byte == b'=')?;
         let (raw_name, from_eq) = body.split_at_checked(eq)?;
@@ -290,17 +260,14 @@ pub fn parse_dkim_signature(value: &[u8]) -> Parsed<DkimSignature<'_>> {
     Parsed::new(DkimSignature { list }, issues)
 }
 
-/// Whether `ch` is folding whitespace: space, tab, CR or LF.
 const fn is_fws_char(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\r' | '\n')
 }
 
-/// Whether `byte` is folding whitespace: space, tab, CR or LF.
 const fn is_fws(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-/// Removes every folding whitespace character, borrowing when there is none.
 fn strip_fws(text: Cow<'_, str>) -> Cow<'_, str> {
     if !text.contains(is_fws_char) {
         return text;
@@ -308,8 +275,6 @@ fn strip_fws(text: Cow<'_, str>) -> Cow<'_, str> {
     Cow::Owned(text.chars().filter(|ch| !is_fws_char(*ch)).collect())
 }
 
-/// `bytes` without folding whitespace at either end, and the offset where it starts given
-/// that `bytes` starts at `base`.
 const fn trim(bytes: &[u8], base: usize) -> (&[u8], usize) {
     let mut rest = bytes;
     let mut start = base;

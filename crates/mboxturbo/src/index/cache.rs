@@ -1,28 +1,19 @@
-//! The entry cache: directory entries parsed once, packed into atomic cells.
-
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::codec;
 
-/// A directory entry parsed once, kept so later reads of its block skip the parse. An entry of
-/// the original bytes is kept only after its block passed its checksum. It keeps the frame and
-/// the payload start; the payload range is bounded at each read by [`Parsed::payload`].
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Parsed {
-    /// Base, flags and width of the block.
     frame: codec::Frame,
-    /// Where the block's payload starts in the index bytes.
     payload: usize,
 }
 
 impl Parsed {
-    /// Base, flags and width of the block.
     pub(super) const fn frame(&self) -> &codec::Frame {
         &self.frame
     }
 
-    /// The entry `Layout::entry_at` read, without its checksum.
     pub(super) const fn new((block, payload): (codec::Block, Range<usize>)) -> Self {
         Self {
             frame: block.frame(),
@@ -30,52 +21,36 @@ impl Parsed {
         }
     }
 
-    /// The block's payload of `len` bytes in `bytes`, `None` when it lies past their end.
     #[inline]
     pub(super) fn payload<'bytes>(&self, bytes: &'bytes [u8], len: usize) -> Option<&'bytes [u8]> {
         bytes.get(self.payload..self.payload.checked_add(len)?)
     }
 
-    /// Start at `index` of the block, as [`codec::Frame::start_at`] reads it from `bytes`.
     #[inline]
     pub(super) fn start(&self, bytes: &[u8], index: usize) -> Option<u64> {
         self.frame.start_at(bytes, self.payload, index)
     }
 
-    /// Starts at `index` and `index + 1` of the block, as [`codec::Frame::start_pair_at`]
-    /// reads them from `bytes`.
     #[inline]
     pub(super) fn start_pair(&self, bytes: &[u8], index: usize) -> Option<(u64, u64)> {
         self.frame.start_pair_at(bytes, self.payload, index)
     }
 }
 
-/// One slot of an entry cache: a [`Parsed`] packed into two atomic words, empty while both are
-/// zero so a table of them is zero-filled at open. `word` holds, from the top, a filled bit,
-/// the flags, the width and the payload start.
 #[derive(Debug)]
 pub(super) struct Cell {
-    /// The block's base; meaningful once `word` has its filled bit.
     base: AtomicU64,
-    /// Filled bit, flags, width and payload start, zero while empty.
     word: AtomicU64,
 }
 
 impl Cell {
-    /// Bit set in `word` once the cell holds an entry.
     const FILLED: u64 = 1 << 63;
-    /// Bit where the flags begin.
     const FLAGS_AT: u32 = Self::START_BITS + Self::WIDTH_BITS;
-    /// Bits of the payload start.
     const START_BITS: u32 = 48;
-    /// Mask of the payload start.
     const START_MASK: u64 = (1 << Self::START_BITS) - 1;
-    /// Bits of the width.
     const WIDTH_BITS: u32 = 7;
-    /// Mask of the width, once shifted down.
     const WIDTH_MASK: u64 = (1 << Self::WIDTH_BITS) - 1;
 
-    /// A cell holding nothing.
     pub(super) const fn empty() -> Self {
         Self {
             base: AtomicU64::new(0),
@@ -83,14 +58,12 @@ impl Cell {
         }
     }
 
-    /// Whether an entry was stored.
     #[cfg(test)]
     #[inline]
     pub(super) fn is_filled(&self) -> bool {
         self.word.load(Ordering::Relaxed) & Self::FILLED != 0
     }
 
-    /// The stored entry, `None` while the cell is empty.
     #[inline]
     pub(super) fn load(&self) -> Option<Parsed> {
         let word = self.word.load(Ordering::Acquire);
@@ -110,8 +83,6 @@ impl Cell {
         })
     }
 
-    /// Stores `parsed`, `None` and nothing stored when its width or payload start does not fit.
-    /// Threads filling one cell store the same bits, taken from one verified entry.
     pub(super) fn store(&self, parsed: Parsed) -> Option<()> {
         let start = u64::try_from(parsed.payload)
             .map_or(None, |start| (start <= Self::START_MASK).then_some(start))?;

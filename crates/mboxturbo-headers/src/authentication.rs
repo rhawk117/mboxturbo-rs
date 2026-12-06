@@ -1,5 +1,3 @@
-//! Parsers for the headers that carry message authentication results.
-
 mod arc;
 mod auth_results;
 mod dkim;

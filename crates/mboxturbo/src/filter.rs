@@ -21,58 +21,36 @@ use crate::structured::verdict::{AUTHENTICATION_RESULTS, RECEIVED, verdict_is};
 #[cfg(feature = "test-probes")]
 use crate::width::widen;
 
-/// The compiled-program size a pattern may reach, in bytes.
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
-/// How many positions one chunk of a filter scan reads before it checks for cancellation.
 const SCAN_CHUNK: usize = 4096;
 
-/// A header name and its raw value, as [`raw_headers`] yields them.
 type Header<'bytes> = (&'bytes [u8], &'bytes [u8]);
 
-/// How a text predicate compares a header value with its operand.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Compare {
-    /// The value contains the operand.
     Contains,
-    /// The value equals the operand.
     Equals,
-    /// The value starts with the operand.
     StartsWith,
 }
 
-/// A [`Predicate`] with its patterns compiled.
 #[derive(Debug)]
 pub(crate) enum Compiled {
-    /// Every part holds.
     All(Vec<Self>),
-    /// At least one part holds.
     Any(Vec<Self>),
-    /// The header is present.
     Exists(String),
-    /// The part does not hold.
     Negated(Box<Self>),
-    /// A value of the header matches the pattern.
     Pattern {
-        /// The header name.
         header: String,
-        /// The compiled pattern.
         regex: Regex,
     },
-    /// A value of the header satisfies the comparison.
     Text {
-        /// How the value is compared.
         compare: Compare,
-        /// The header name.
         header: String,
-        /// The operand.
         value: String,
     },
-    /// The trusted result of the method reads the word.
     Verdict {
-        /// The authentication method.
         method: AuthMethod<'static>,
-        /// The result word.
         word: String,
     },
 }
@@ -83,24 +61,14 @@ pub(crate) enum Compiled {
 /// when it holds a [`Predicate::Verdict`]; the rest of each message is not parsed.
 #[derive(Debug)]
 pub struct Filter {
-    /// The number of header values handed to the predicate so far, over every pass.
     #[cfg(feature = "test-probes")]
     collected: AtomicU64,
-    /// The predicate, compiled.
     compiled: Compiled,
-    /// The lowercase names of the headers to read.
     names: Vec<String>,
-    /// The trust set deciding verdicts, if any.
     trust: Option<TrustSet>,
 }
 
 impl Compiled {
-    /// Compiles `predicate`, which sits at `path` in its tree (empty at the root).
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::InvalidPredicate`] for the first empty `and` or `or`, or pattern that
-    /// does not compile, with its path.
     pub(crate) fn build(predicate: &Predicate, path: &str) -> Result<Self, MboxTurboError> {
         match predicate {
             Predicate::And { args } => list("and", args, path).map(Self::All),
@@ -121,7 +89,6 @@ impl Compiled {
         }
     }
 
-    /// Whether the headers of one message satisfy this part.
     fn holds(&self, headers: &[Header<'_>], trust: Option<&TrustSet>) -> bool {
         match self {
             Self::All(parts) => parts.iter().all(|part| part.holds(headers, trust)),
@@ -142,14 +109,12 @@ impl Compiled {
         }
     }
 
-    /// `part` negated.
     fn negate(part: Self) -> Self {
         Self::Negated(Box::new(part))
     }
 }
 
 impl Compare {
-    /// Whether `text` relates to `operand` this way.
     fn holds(self, text: &str, operand: &str) -> bool {
         match self {
             Self::Contains => text.contains(operand),
@@ -172,7 +137,6 @@ impl Filter {
         self.collected.load(Ordering::Relaxed)
     }
 
-    /// Whether the head of `message` satisfies the predicate.
     fn matches(&self, message: &[u8]) -> bool {
         let headers: Vec<Header<'_>> = raw_headers(message)
             .filter(|&(name, _)| {
@@ -188,16 +152,6 @@ impl Filter {
         self.compiled.holds(&headers, self.trust.as_ref())
     }
 
-    /// The positions of `candidates` whose messages satisfy the predicate, in the order the
-    /// candidates come.
-    ///
-    /// The candidates are read in chunks of [`SCAN_CHUNK`] positions on all rayon threads, and
-    /// each chunk first checks `cancel`.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::PositionOutOfRange`] for a candidate at or past the mailbox length,
-    /// [`MboxTurboError::Cancelled`] once `cancel` is cancelled.
     pub(crate) fn matching(
         &self,
         mailbox: &Mailbox,
@@ -238,8 +192,6 @@ impl Filter {
         })
     }
 
-    /// The positions within `ranges` whose messages satisfy the predicate, unless `cancel` is
-    /// already cancelled.
     fn scan(
         &self,
         mailbox: &Mailbox,
@@ -270,11 +222,8 @@ impl Filter {
 #[derive(Debug, Clone, Default)]
 #[must_use]
 pub struct Narrowing<'filter> {
-    /// The window the index date must fall in.
     dates: DateBounds,
-    /// The filter the candidates must satisfy; the caller has already set its trust.
     filter: Option<&'filter Filter>,
-    /// The positions to start from, in any order.
     positions: Option<Vec<usize>>,
 }
 
@@ -293,8 +242,6 @@ pub struct Narrowed {
 }
 
 impl<'filter> Narrowing<'filter> {
-    /// The given positions sorted without repeats, or the out-of-range error for the first one
-    /// at or past `len`; `None` when no positions were given.
     fn checked_positions(&self, len: usize) -> Result<Option<Vec<usize>>, MboxTurboError> {
         let Some(given) = &self.positions else {
             return Ok(None);
@@ -308,7 +255,6 @@ impl<'filter> Narrowing<'filter> {
         Ok(Some(sorted))
     }
 
-    /// The date step over `kept`, or over the whole mailbox when no positions are kept yet.
     fn dated(&self, mailbox: &Mailbox, kept: Option<&[usize]>) -> DateRange {
         kept.map_or_else(
             || mailbox.dates_among(0..mailbox.len(), self.dates),
@@ -381,7 +327,6 @@ impl<'filter> Narrowing<'filter> {
     }
 }
 
-/// [`MboxTurboError::Cancelled`] when `cancel` is cancelled.
 fn check_cancelled(cancel: Option<&CancelToken>) -> Result<(), MboxTurboError> {
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(MboxTurboError::Cancelled {
@@ -392,7 +337,6 @@ fn check_cancelled(cancel: Option<&CancelToken>) -> Result<(), MboxTurboError> {
     Ok(())
 }
 
-/// The compiled parts of an `and` or `or` called `operator` at `path`.
 fn list(operator: &str, args: &[Predicate], path: &str) -> Result<Vec<Compiled>, MboxTurboError> {
     let own = join(path, operator);
     if args.is_empty() {
@@ -407,7 +351,6 @@ fn list(operator: &str, args: &[Predicate], path: &str) -> Result<Vec<Compiled>,
         .collect()
 }
 
-/// `pattern` compiled under the size limit; `path` locates it in the predicate.
 fn compile(pattern: &str, path: &str) -> Result<Regex, MboxTurboError> {
     RegexBuilder::new(pattern)
         .size_limit(REGEX_SIZE_LIMIT)
@@ -422,7 +365,6 @@ fn compile(pattern: &str, path: &str) -> Result<Regex, MboxTurboError> {
         })
 }
 
-/// Adds the lowercase name of every header `predicate` reads to `names`.
 fn collect_names(predicate: &Predicate, names: &mut Vec<String>) {
     match predicate {
         Predicate::And { args } | Predicate::Or { args } => {
@@ -443,7 +385,6 @@ fn collect_names(predicate: &Predicate, names: &mut Vec<String>) {
     }
 }
 
-/// Adds `name` in lowercase to `names` unless it is there.
 fn add_name(name: &str, names: &mut Vec<String>) {
     let lower = name.to_ascii_lowercase();
     if !names.contains(&lower) {
@@ -451,7 +392,6 @@ fn add_name(name: &str, names: &mut Vec<String>) {
     }
 }
 
-/// `path` with `segment` below it.
 fn join(path: &str, segment: &str) -> String {
     if path.is_empty() {
         segment.to_owned()
@@ -460,7 +400,6 @@ fn join(path: &str, segment: &str) -> String {
     }
 }
 
-/// A text part comparing values of `header` with `value`.
 fn text(compare: Compare, header: &str, value: &str) -> Compiled {
     Compiled::Text {
         compare,
@@ -469,7 +408,6 @@ fn text(compare: Compare, header: &str, value: &str) -> Compiled {
     }
 }
 
-/// The unfolded value of every header called `name` (any case) in `headers`, in file order.
 fn values<'bytes>(
     headers: &'bytes [Header<'bytes>],
     name: &'bytes str,

@@ -1,5 +1,3 @@
-//! The `info` subcommand: reports a mailbox's message count and date span from its index.
-
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 
@@ -21,12 +19,6 @@ pub(crate) struct InfoArgs {
     mailbox: PathBuf,
 }
 
-/// Runs the `info` subcommand, writing plain lines or one `info` event to standard output.
-///
-/// # Errors
-///
-/// A [`Failure::Core`] for everything opening the mailbox refuses and for a write to standard
-/// output or standard error that fails.
 pub(crate) fn run(args: &InfoArgs, report: Report, feedback: Feedback) -> Result<(), Failure> {
     let mailbox = open(&args.mailbox, args.index.as_deref())?;
     progress::note_origin(feedback, mailbox.index_origin()).map_err(failure::stderr_failure)?;
@@ -46,7 +38,6 @@ pub(crate) fn run(args: &InfoArgs, report: Report, feedback: Feedback) -> Result
     .map_err(failure::stdout_failure)
 }
 
-/// Writes `info` as plain lines; the span lines are left out when no message has a date.
 fn print_text(info: &Info) -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "messages: {}", info.count)?;

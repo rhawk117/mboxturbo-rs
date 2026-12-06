@@ -1,16 +1,10 @@
-//! How many messages one block of the index covers, and the one range of sizes the file header
-//! can describe.
-
 /// How many messages one block of the index covers: a power of two from 2 to 65536.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockSize(u8);
 
 impl BlockSize {
-    /// Block shift of the default size: 256 messages.
     const DEFAULT_SHIFT: u8 = 8;
-    /// Largest block shift the file header can describe.
     pub(crate) const MAX_SHIFT: u8 = 16;
-    /// Smallest block shift the file header can describe.
     pub(crate) const MIN_SHIFT: u8 = 1;
 
     /// The number of messages in one block.
@@ -24,11 +18,6 @@ impl BlockSize {
         1_usize << shift
     }
 
-    /// The block of `2^shift` messages, or `None` when `shift` is below [`BlockSize::MIN_SHIFT`]
-    /// or above [`BlockSize::MAX_SHIFT`].
-    ///
-    /// The header reader calls this on the shift byte it finds in a file, so a header that
-    /// declares a block the format cannot describe is refused instead of trusted.
     pub(crate) const fn from_shift(shift: u8) -> Option<Self> {
         if matches!(shift, Self::MIN_SHIFT..=Self::MAX_SHIFT) {
             Some(Self(shift))
@@ -37,7 +26,6 @@ impl BlockSize {
         }
     }
 
-    /// The number of messages in one block, as the `u64` the header arithmetic uses.
     pub(crate) const fn messages(self) -> u64 {
         #[expect(
             clippy::as_conversions,
@@ -63,7 +51,6 @@ impl BlockSize {
         Self::from_shift(shift)
     }
 
-    /// The header's block shift: `entries()` is `1 << shift()`.
     pub(crate) const fn shift(self) -> u8 {
         self.0
     }

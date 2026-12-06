@@ -1,5 +1,3 @@
-//! The CSV sink of the export driver.
-
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::{ArrowError, SchemaRef};
 use serde_json::Value;
@@ -9,7 +7,6 @@ use crate::export::Exporter;
 use crate::sink::encode::{Binary, cell_value, check_encodable, encode_failure, write_stream};
 use crate::sink::staging::{DestinationKind, Staged};
 
-/// What error messages call this sink.
 const SINK: &str = "CSV";
 
 /// Whether the CSV sink defuses cells a spreadsheet would read as a formula.
@@ -36,7 +33,6 @@ pub enum FormulaEscaping {
 /// column and the sink, before anything is written.
 #[derive(Debug, Clone, Copy)]
 pub struct CsvExporter {
-    /// How text cells that look like formulas are written.
     escaping: FormulaEscaping,
 }
 
@@ -85,7 +81,6 @@ impl Exporter for CsvExporter {
     }
 }
 
-/// The text of the cell of `array` at `row`.
 fn cell_text(
     array: &dyn Array,
     row: usize,
@@ -99,7 +94,6 @@ fn cell_text(
     })
 }
 
-/// `text` with a leading apostrophe when it starts like a spreadsheet formula.
 fn escape_formula(text: String, escaping: FormulaEscaping) -> String {
     let risky = matches!(
         text.as_bytes().first(),
@@ -112,8 +106,6 @@ fn escape_formula(text: String, escaping: FormulaEscaping) -> String {
     }
 }
 
-/// Appends `text` to `buffer` as the field at column `index`, comma-separated and quoted when
-/// it holds a comma, double quote, CR or LF.
 fn push_field(buffer: &mut Vec<u8>, index: usize, text: &str) {
     if index > 0 {
         buffer.push(b',');

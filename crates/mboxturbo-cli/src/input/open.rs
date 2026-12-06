@@ -1,5 +1,3 @@
-//! Opening the mailbox a subcommand works on.
-
 use std::io;
 use std::path::Path;
 
@@ -8,7 +6,6 @@ use mboxturbo::{IndexPolicy, Mailbox, MailboxBuilder, MboxTurboError};
 use crate::process::exit::Stage;
 use crate::process::failure::Failure;
 
-/// Opens the mailbox, with the index at `index` when one is named.
 pub(crate) fn open(path: &Path, index: Option<&Path>) -> Result<Mailbox, Failure> {
     let policy = index.map_or(IndexPolicy::Sidecar, |index_path| {
         IndexPolicy::Path(index_path.to_path_buf())
@@ -29,8 +26,6 @@ pub(crate) fn open(path: &Path, index: Option<&Path>) -> Result<Mailbox, Failure
         })
 }
 
-/// Whether `error` is the mailbox at `mailbox` not existing, as opposed to any other missing path
-/// such as the index directory.
 fn is_missing(error: &MboxTurboError, mailbox: &Path) -> bool {
     matches!(
         error,

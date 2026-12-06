@@ -1,9 +1,3 @@
-//! The hosts, IP ranges and authserv-ids a caller trusts.
-//!
-//! A [`TrustSet`] is built once by the caller and passed to every parser that must decide
-//! whether a header's claim can be believed. It never reads global state, so two calls with
-//! different sets can run side by side.
-
 use std::error::Error;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -11,8 +5,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// A malformed IP range given to [`TrustSet::add_ip_range`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InvalidIpRange {
-    /// Byte offset into the range text where the fault starts: 0 for a malformed address,
-    /// the first byte after `/` for a malformed or out-of-range prefix length.
     offset: usize,
 }
 
@@ -39,16 +31,10 @@ impl Error for InvalidIpRange {}
 /// compare in place without allocating and take time linear in the queried value.
 #[derive(Debug, Clone, Default)]
 pub struct TrustSet {
-    /// Trusted authserv-ids, lowercased and never empty.
     authserv_ids: Vec<Box<str>>,
-    /// Trusted domains, lowercased, without a trailing dot and never empty.
     hosts: Vec<Box<str>>,
-    /// Whether an `Authentication-Results` with no authserv-id counts as trusted when it sits
-    /// inside the trusted relays; off by default.
     idless_inside: bool,
-    /// Trusted IPv4 networks as `(masked network, mask)`.
     v4_ranges: Vec<(u32, u32)>,
-    /// Trusted IPv6 networks as `(masked network, mask)`.
     v6_ranges: Vec<(u128, u128)>,
 }
 
@@ -105,8 +91,6 @@ impl TrustSet {
         Self::default()
     }
 
-    /// Stores the masked network of `ip` with a prefix `length` already checked against its
-    /// width; a mapped IPv6 range of at least 96 bits is stored as the IPv4 range it names.
     fn push_range(&mut self, ip: IpAddr, length: u8) {
         match ip {
             IpAddr::V4(addr) => self.push_v4(addr, length),
@@ -117,7 +101,6 @@ impl TrustSet {
         }
     }
 
-    /// Stores `addr` masked to its first `length` bits (at most 32).
     fn push_v4(&mut self, addr: Ipv4Addr, length: u8) {
         let mask = u32::MAX
             .checked_shr(u32::from(length))
@@ -125,7 +108,6 @@ impl TrustSet {
         self.v4_ranges.push((u32::from(addr) & mask, mask));
     }
 
-    /// Stores `addr` masked to its first `length` bits (at most 128).
     fn push_v6(&mut self, addr: Ipv6Addr, length: u8) {
         let mask = u128::MAX
             .checked_shr(u32::from(length))
@@ -193,24 +175,20 @@ impl TrustSet {
         }
     }
 
-    /// Whether `addr` lies inside a trusted IPv4 range.
     fn trusts_v4(&self, addr: Ipv4Addr) -> bool {
         let bits = u32::from(addr);
         self.v4_ranges.iter().any(|&(net, mask)| bits & mask == net)
     }
 }
 
-/// `name` without one trailing dot, if it has one.
 fn strip_trailing_dot(name: &[u8]) -> &[u8] {
     name.strip_suffix(b".").unwrap_or(name)
 }
 
-/// `bytes` as owned ASCII-lowercase text; invalid UTF-8 becomes U+FFFD, which no query matches.
 fn lowercase(bytes: &[u8]) -> Box<str> {
     String::from_utf8_lossy(bytes).to_ascii_lowercase().into()
 }
 
-/// Whether `host` equals `entry` or ends with `.entry`, ignoring ASCII case.
 fn is_same_or_subdomain(host: &[u8], entry: &[u8]) -> bool {
     let Some(split) = host.len().checked_sub(entry.len()) else {
         return false;
@@ -222,8 +200,6 @@ fn is_same_or_subdomain(host: &[u8], entry: &[u8]) -> bool {
     head.is_empty() || head.ends_with(b".")
 }
 
-/// The decimal prefix length in `text`, at most `max`; `offset` is where `text` starts in the
-/// range for the error.
 fn parse_prefix(text: &str, max: u8, offset: usize) -> Result<u8, InvalidIpRange> {
     let fault = InvalidIpRange { offset };
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {

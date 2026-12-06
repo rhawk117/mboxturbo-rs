@@ -1,4 +1,3 @@
-//! `MboxMessage`, `Address` and `Attachment`: Python views over a lazily parsed core message.
 #![expect(
     clippy::multiple_inherent_impl,
     reason = "#[pymethods] must sit alone in its impl block, and the crate-internal accessor \
@@ -24,12 +23,10 @@ use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 #[pyclass(frozen, module = "mboxturbo", name = "MboxMessage")]
 #[derive(Debug)]
 pub(crate) struct PyMboxMessage {
-    /// The core message every property reads from.
     inner: mboxturbo::MboxMessage,
 }
 
 impl From<mboxturbo::MboxMessage> for PyMboxMessage {
-    /// Wraps a core message without copying it.
     fn from(inner: mboxturbo::MboxMessage) -> Self {
         Self { inner }
     }
@@ -39,9 +36,7 @@ impl From<mboxturbo::MboxMessage> for PyMboxMessage {
 #[pyclass(frozen, get_all, eq, module = "mboxturbo")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Address {
-    /// The ``local@domain`` part, when the header has one.
     email: Option<String>,
-    /// The display name, when the header has one.
     name: Option<String>,
 }
 
@@ -49,11 +44,8 @@ pub(crate) struct Address {
 #[pyclass(frozen, get_all, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Attachment {
-    /// The media type, when it declares one.
     content_type: Option<String>,
-    /// The decoded content.
     data: Py<PyBytes>,
-    /// The attachment's file name, when it declares one.
     filename: Option<String>,
 }
 
@@ -90,7 +82,6 @@ impl Attachment {
 }
 
 impl PyMboxMessage {
-    /// The message's bytes, borrowed from the mapping.
     pub(crate) fn raw_bytes(&self) -> &[u8] {
         self.inner.raw()
     }
@@ -215,7 +206,6 @@ impl PyMboxMessage {
 }
 
 impl From<mboxturbo::Address<'_>> for Address {
-    /// Copies the borrowed parts so the address outlives the message.
     fn from(address: mboxturbo::Address<'_>) -> Self {
         Self {
             name: address.name.map(str::to_owned),
@@ -224,7 +214,6 @@ impl From<mboxturbo::Address<'_>> for Address {
     }
 }
 
-/// Python's ``repr`` of the text, or ``None`` for a missing value.
 fn python_repr(py: Python<'_>, value: Option<&str>) -> PyResult<String> {
     value.map_or_else(
         || Ok("None".to_owned()),
@@ -232,7 +221,6 @@ fn python_repr(py: Python<'_>, value: Option<&str>) -> PyResult<String> {
     )
 }
 
-/// The timestamp as a datetime aware of the header's own UTC offset.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,

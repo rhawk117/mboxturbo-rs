@@ -1,6 +1,3 @@
-//! The per-column builders: one typed Arrow builder for each selectable column, and the factory
-//! that picks it.
-
 use std::borrow::Cow;
 use std::fmt::Debug;
 
@@ -24,18 +21,13 @@ use crate::structured::{
 };
 use crate::width::widen;
 
-/// Reads a text value of a parsed message: a decoded header or a joined body.
 type MailText = for<'any> fn(&'any Mail<'_>) -> Option<Cow<'any, str>>;
 
-/// Reads an unsigned number from the position, span or size of a record.
 type RecordNumber = fn(&Record<'_>) -> u64;
 
-/// A column holding one unsigned number per message, taken from where it sits in the mailbox.
 #[derive(Debug)]
 struct NumberBuilder {
-    /// The Arrow builder.
     builder: UInt64Builder,
-    /// Reads the number out of a record.
     read: RecordNumber,
 }
 
@@ -49,7 +41,6 @@ impl ColumnBuilder for NumberBuilder {
     }
 }
 
-/// The message's stored bytes, separator line included.
 #[derive(Debug)]
 struct RawBuilder(LargeBinaryBuilder);
 
@@ -63,12 +54,9 @@ impl ColumnBuilder for RawBuilder {
     }
 }
 
-/// Email addresses of one address header; an absent header gives an empty list.
 #[derive(Debug)]
 struct AddressesBuilder {
-    /// The Arrow builder.
     builder: ListBuilder<StringBuilder>,
-    /// The header read.
     header: AddressHeader,
 }
 
@@ -82,13 +70,9 @@ impl ColumnBuilder for AddressesBuilder {
     }
 }
 
-/// A nullable text column read from the parsed message; null when the message is unparsed or the
-/// value is absent.
 #[derive(Debug)]
 struct TextBuilder {
-    /// The Arrow builder.
     builder: StringBuilder,
-    /// Reads the value out of the parsed message.
     read: MailText,
 }
 
@@ -103,7 +87,6 @@ impl ColumnBuilder for TextBuilder {
     }
 }
 
-/// Date as UTC microseconds, null when absent or invalid.
 #[derive(Debug)]
 struct DateBuilder(TimestampMicrosecondBuilder);
 
@@ -118,7 +101,6 @@ impl ColumnBuilder for DateBuilder {
     }
 }
 
-/// Minutes east of UTC from the Date header, null when absent or invalid.
 #[derive(Debug)]
 struct DateOffsetBuilder(Int32Builder);
 
@@ -133,12 +115,9 @@ impl ColumnBuilder for DateOffsetBuilder {
     }
 }
 
-/// Every value of the named header (matched in any case); empty list when absent.
 #[derive(Debug)]
 struct HeaderValuesBuilder {
-    /// The Arrow builder.
     builder: ListBuilder<StringBuilder>,
-    /// The header name, stored once.
     name: String,
 }
 
@@ -152,12 +131,9 @@ impl ColumnBuilder for HeaderValuesBuilder {
     }
 }
 
-/// First value of the named header (matched in any case), null when absent.
 #[derive(Debug)]
 struct FirstHeaderValueBuilder {
-    /// The Arrow builder.
     builder: StringBuilder,
-    /// The header name, stored once.
     name: String,
 }
 
@@ -172,16 +148,11 @@ impl ColumnBuilder for FirstHeaderValueBuilder {
     }
 }
 
-/// Appends one attachment's value to the list's value builder.
 type AttachmentReader<B> = fn(&mut B, &Attachment<'_>);
 
-/// One list per message holding one value per attachment; `read` decides which value, so one type
-/// serves every attachment column.
 #[derive(Debug)]
 struct AttachmentsBuilder<B: ArrayBuilder> {
-    /// The Arrow builder.
     builder: ListBuilder<B>,
-    /// Appends the value of one attachment.
     read: AttachmentReader<B>,
 }
 
@@ -199,21 +170,15 @@ impl<B: ArrayBuilder + Debug> ColumnBuilder for AttachmentsBuilder<B> {
     }
 }
 
-/// Which address header an address column reads.
 #[derive(Debug, Clone, Copy)]
 enum AddressHeader {
-    /// The Cc header.
     Cc,
-    /// The From header.
     From,
-    /// The Reply-To header.
     ReplyTo,
-    /// The To header.
     To,
 }
 
 impl AddressHeader {
-    /// Reads this header from `mail`, or `None` when the message lacks it.
     fn of<'mail>(self, mail: &'mail Mail<'mail>) -> Option<AddressList<'mail>> {
         match self {
             Self::From => mail.from(),
@@ -224,7 +189,6 @@ impl AddressHeader {
     }
 }
 
-/// Finishes `builder` into an Arrow array and resets it for reuse.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "returns `ColumnBuilder::finish`'s own type so each builder returns it unchanged"
@@ -233,12 +197,10 @@ fn finished(builder: &mut impl ArrayBuilder) -> Result<ArrayRef, ArrowError> {
     Ok(builder.finish())
 }
 
-/// Erases the builder type so every arm of [`column_builder`] returns the same boxed type.
 fn boxed(builder: impl ColumnBuilder + 'static) -> Box<dyn ColumnBuilder> {
     Box::new(builder)
 }
 
-/// An attachment column over `builder`, appending each attachment's value with `read`.
 fn attachments<B>(builder: ListBuilder<B>, read: AttachmentReader<B>) -> Box<dyn ColumnBuilder>
 where
     B: ArrayBuilder + Debug,
@@ -246,8 +208,6 @@ where
     boxed(AttachmentsBuilder { builder, read })
 }
 
-/// The builder of `column`, preallocating `rows` entries where the builder supports it. The only
-/// place that switches on the column.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per column keeps the match exhaustive, so no column is forgotten"
@@ -327,18 +287,14 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
     }
 }
 
-/// Empty builder for a list of nullable strings.
 fn text_list() -> ListBuilder<StringBuilder> {
     ListBuilder::new(StringBuilder::new())
 }
 
-/// Empty UTC timestamp builder with room for `rows` entries.
 fn utc_timestamps(rows: usize) -> TimestampMicrosecondBuilder {
     TimestampMicrosecondBuilder::with_capacity(rows).with_timezone("UTC")
 }
 
-/// Appends one list holding the email addresses of `header` in `mail`; an unparsed message or an
-/// absent header appends an empty list.
 fn append_addresses(
     builder: &mut ListBuilder<StringBuilder>,
     header: AddressHeader,
@@ -351,8 +307,6 @@ fn append_addresses(
     builder.append(true);
 }
 
-/// Appends one list holding every value of the header `name` in `mail`, in order; an unparsed
-/// message or an absent header appends an empty list.
 fn append_header_values(
     builder: &mut ListBuilder<StringBuilder>,
     name: &str,
@@ -366,7 +320,6 @@ fn append_header_values(
     builder.append(true);
 }
 
-/// The first value of the header `name` in `mail`, or `None` when unparsed or absent.
 fn first_header_value<'mail>(
     name: &str,
     mail: Option<&'mail Mail<'mail>>,
@@ -375,29 +328,24 @@ fn first_header_value<'mail>(
     fields::header_values(parsed, name).next()
 }
 
-/// The plain-text bodies of `mail` joined by newlines.
 fn text_body(mail: &Mail<'_>) -> String {
     joined(fields::text_bodies(mail))
 }
 
-/// The HTML bodies of `mail` joined by newlines.
 fn html_body(mail: &Mail<'_>) -> String {
     joined(fields::html_bodies(mail))
 }
 
 // `fields::date` only yields years up to 9999 (`parse_date` reads at most four digits), so
 // `unix_seconds` stays below 3e11 and the product below 3e17: the saturation is unreachable.
-/// Converts Unix seconds to microseconds, saturating at the `i64` bounds.
 const fn micros(unix_seconds: i64) -> i64 {
     unix_seconds.saturating_mul(1_000_000)
 }
 
-/// Joins body parts with `\n`; no parts give an empty string.
 fn joined<'mail>(bodies: impl Iterator<Item = Cow<'mail, str>>) -> String {
     bodies.collect::<Vec<_>>().join("\n")
 }
 
-/// Lowercase hexadecimal SHA-256 digest of `data` (64 characters).
 fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
@@ -583,7 +531,6 @@ Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filen
         assert_eq!(joined(iter::empty()), "", "no parts give an empty string");
     }
 
-    /// Builds `column`, appends the one message `raw` (parsed) and finishes it.
     fn built(column: &Column, raw: &[u8]) -> ArrayRef {
         let mail = parse(raw);
         let record = Record::new(0, 0..raw.len(), raw, Some(&mail));

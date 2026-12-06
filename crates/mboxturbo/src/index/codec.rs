@@ -1,32 +1,17 @@
-//! Block frame-of-reference codec: a block stores each value as its distance from the block's
-//! minimum, packed into the fewest bits that hold the largest distance, so one value is read
-//! from at most nine payload bytes and a checksummed directory entry guards the block.
-
 use std::iter::repeat_n;
 
 use xxhash_rust::xxh3::Xxh3;
 
-/// Flag bit of a dates block: its all-ones code means "no date".
 pub(crate) const MISSING: u8 = 1;
-/// Widest code a block can hold, in bits.
 const MAX_WIDTH: u8 = 64;
-/// Widest code width at which one 8-byte load holds two adjacent codes, whatever bit of its first
-/// byte they start at.
 const PAIR_WIDTH: u8 = 28;
-/// Widest code an 8-byte load holds at any bit shift within its first byte.
 const WORD_WIDTH: u8 = 57;
-/// Bytes a single code can touch: up to 64 bits starting at a bit offset of up to 7.
 const WINDOW: usize = 9;
 
-/// What a dates block answers for one message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DateLookup {
-    /// The message's date in unix seconds.
     Dated(i64),
-    /// The block cannot be read: an unknown flag, a width above 64, a sentinel block of width 0,
-    /// or an index the payload does not cover.
     Refused,
-    /// The message has no date.
     Undated,
 }
 
@@ -36,33 +21,22 @@ impl From<Option<i64>> for DateLookup {
     }
 }
 
-/// Fixed-size directory entry of one block; the payload lives elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Block {
-    /// Block minimum; a dates block holds an `i64`'s little-endian bits here.
     pub base: u64,
-    /// `xxh3_64` over the base, width and flags bytes, then the payload.
     pub checksum: u64,
-    /// Flag bits; only [`MISSING`] is defined.
     pub flags: u8,
-    /// Bits per stored code, 0 to 64; zero means every value equals the base.
     pub width: u8,
 }
 
-/// Base, width and flags of a block: everything a read needs from its entry, without the checksum
-/// that only matters until the block is verified.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Frame {
-    /// Block minimum, as `u64` bits.
     pub base: u64,
-    /// Flag bits for the entry.
     pub flags: u8,
-    /// Bits per stored code.
     pub width: u8,
 }
 
 impl Block {
-    /// The fields a read needs.
     pub(crate) const fn frame(&self) -> Frame {
         Frame {
             base: self.base,
@@ -73,15 +47,12 @@ impl Block {
 }
 
 impl Frame {
-    /// Code at `index`, or `None` when the frame or the payload cannot hold it.
     #[inline]
     fn code(&self, payload: &[u8], index: usize) -> Option<u64> {
         let bit = index.checked_mul(usize::from(self.width))?;
         read_code(payload, bit, self.width)
     }
 
-    /// Codes at `index` and `index + 1`, from one 16-byte load when both lie in it, else read
-    /// one at a time; `None` when either is past the payload or the width exceeds 64.
     #[inline]
     fn code_pair(&self, payload: &[u8], index: usize) -> Option<(u64, u64)> {
         let width = usize::from(self.width);
@@ -98,7 +69,6 @@ impl Frame {
         })
     }
 
-    /// Date at `index` of a dates block, as [`date`] answers it.
     pub(crate) fn date(&self, payload: &[u8], index: usize) -> DateLookup {
         if self.flags & !MISSING != 0 || (self.flags == MISSING && self.width == 0) {
             return DateLookup::Refused;
@@ -114,7 +84,6 @@ impl Frame {
             .map_or(DateLookup::Refused, DateLookup::Dated)
     }
 
-    /// Start at `index` of a starts block, as [`start`] answers it.
     #[inline]
     pub(crate) fn start(&self, payload: &[u8], index: usize) -> Option<u64> {
         if self.flags != 0 {
@@ -123,12 +92,6 @@ impl Frame {
         self.base.checked_add(self.code(payload, index)?)
     }
 
-    /// Start at `index` of a starts block whose payload begins at byte `payload` of `bytes`,
-    /// read with one unaligned 8-byte load. The caller guarantees that `index` lies inside the
-    /// block, whose payload was checked to cover it; the load may run past the payload into the
-    /// bytes that follow it, whose bits the mask drops. `None`, for the caller to read the
-    /// start the long way, for a flagged block, a width a single load cannot hold, or a load
-    /// past the end of `bytes`.
     #[inline]
     pub(crate) fn start_at(&self, bytes: &[u8], payload: usize, index: usize) -> Option<u64> {
         if self.flags != 0 || self.width > WORD_WIDTH {
@@ -142,8 +105,6 @@ impl Frame {
         self.base.checked_add(code)
     }
 
-    /// Starts at `index` and `index + 1` of a starts block, each as [`Frame::start`] answers it,
-    /// `None` when either is `None`.
     #[inline]
     pub(crate) fn start_pair(&self, payload: &[u8], index: usize) -> Option<(u64, u64)> {
         if self.flags != 0 {
@@ -156,9 +117,6 @@ impl Frame {
         ))
     }
 
-    /// Starts at `index` and `index + 1` of a starts block whose payload begins at byte
-    /// `payload` of `bytes`, both read from one unaligned 16-byte load under the precondition of
-    /// [`Frame::start_at`] for `index + 1`, and refused as it refuses.
     #[inline]
     pub(crate) fn start_pair_at(
         &self,
@@ -178,9 +136,6 @@ impl Frame {
     }
 }
 
-/// The `width`-bit codes at bit offset `bit` of the payload that begins at byte `payload` of
-/// `bytes`, and right after it, from one unaligned 16-byte load; `None` when the load would
-/// leave `bytes` or the two codes do not both lie in it. Both start `bit % 8` bits into the load.
 #[inline]
 fn load_pair(bytes: &[u8], payload: usize, bit: usize, width: u8) -> Option<(u64, u64)> {
     let (byte, shift) = split_bit(bit)?;
@@ -192,9 +147,6 @@ fn load_pair(bytes: &[u8], payload: usize, bit: usize, width: u8) -> Option<(u64
     Some((first & low, second & low))
 }
 
-/// The bits of the two adjacent `width`-bit codes that start `shift` bits into `chunk`, each
-/// still to be masked to `width` bits; from its first eight bytes alone when both fit in them, and
-/// `None` when the two codes do not both lie in the 16 bytes.
 #[inline]
 fn adjacent(chunk: &[u8; 16], shift: u32, width: u8) -> Option<(u64, u64)> {
     if width <= PAIR_WIDTH {
@@ -211,13 +163,11 @@ fn adjacent(chunk: &[u8; 16], shift: u32, width: u8) -> Option<(u64, u64)> {
     ))
 }
 
-/// The low 64 bits of `value`.
 const fn low_word(value: u128) -> u64 {
     let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = value.to_le_bytes();
     u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
 }
 
-/// Bits needed to store `range`; zero for zero.
 fn bit_width(range: u64) -> u8 {
     let bits = u64::BITS.saturating_sub(range.leading_zeros());
     let Ok(width) = u8::try_from(bits) else {
@@ -226,16 +176,12 @@ fn bit_width(range: u64) -> u8 {
     width
 }
 
-/// Mask of the low `width` bits: zero for width 0, all ones above 64, so callers check the
-/// width first.
 fn mask(width: u8) -> u64 {
     u64::MAX
         .checked_shr(u32::from(MAX_WIDTH.saturating_sub(width)))
         .unwrap_or(0)
 }
 
-/// Payload bytes needed for `count` codes of `width` bits, or `None` when `width` exceeds 64 or
-/// the size overflows.
 pub(crate) fn payload_len(count: usize, width: u8) -> Option<usize> {
     if width > MAX_WIDTH {
         return None;
@@ -244,7 +190,6 @@ pub(crate) fn payload_len(count: usize, width: u8) -> Option<usize> {
     Some(bits.div_ceil(8))
 }
 
-/// Splits a bit offset into its byte offset and its bit shift within that byte.
 fn split_bit(bit: usize) -> Option<(usize, u32)> {
     let byte = bit.checked_div(8)?;
     let Ok(shift) = u32::try_from(bit.checked_rem(8)?) else {
@@ -253,8 +198,6 @@ fn split_bit(bit: usize) -> Option<(usize, u32)> {
     Some((byte, shift))
 }
 
-/// ORs the `width`-bit `code` into `buf` at bit offset `bit`; `None` when the range lies outside
-/// `buf`. `buf` is zero where the code goes, so the OR is a store.
 fn put(buf: &mut [u8], bit: usize, width: u8, code: u64) -> Option<()> {
     let end = bit.checked_add(usize::from(width))?;
     if end.div_ceil(8) > buf.len() {
@@ -269,9 +212,6 @@ fn put(buf: &mut [u8], bit: usize, width: u8, code: u64) -> Option<()> {
     Some(())
 }
 
-/// Reads the `width`-bit code at bit offset `bit` from a 16-byte load, or from a zero-padded
-/// window near the end of `payload`; only the code's own bits reach the answer. `None` when `width`
-/// exceeds 64 or the bits are not all in `payload`.
 #[inline]
 fn read_code(payload: &[u8], bit: usize, width: u8) -> Option<u64> {
     if width > MAX_WIDTH {
@@ -292,8 +232,6 @@ fn read_code(payload: &[u8], bit: usize, width: u8) -> Option<u64> {
     Some(low_word(wide.checked_shr(shift)?) & mask(width))
 }
 
-/// The first nine bytes of `bytes`, fewer when it is shorter, zero-padded to a `u128`: every
-/// byte a code starting in the first of them can touch.
 fn padded(bytes: &[u8]) -> u128 {
     let mut window = [0_u8; 16];
     for (dst, src) in window.iter_mut().zip(bytes.iter().take(WINDOW)) {
@@ -302,8 +240,6 @@ fn padded(bytes: &[u8]) -> u128 {
     u128::from_le_bytes(window)
 }
 
-/// Packs `count` codes of `width` bits, little-endian bit order; empty when a code does not fit,
-/// which a caller that sized `width` from the codes never sees.
 fn pack(codes: impl Iterator<Item = u64>, count: usize, width: u8) -> Vec<u8> {
     let Some(len) = payload_len(count, width) else {
         return Vec::new();
@@ -319,7 +255,6 @@ fn pack(codes: impl Iterator<Item = u64>, count: usize, width: u8) -> Vec<u8> {
     buf
 }
 
-/// Checksum of an entry's base, width and flags bytes followed by its payload.
 fn checksum(base: u64, width: u8, flags: u8, payload: &[u8]) -> u64 {
     let mut hasher = Xxh3::new();
     hasher.update(&base.to_le_bytes());
@@ -328,7 +263,6 @@ fn checksum(base: u64, width: u8, flags: u8, payload: &[u8]) -> u64 {
     hasher.digest()
 }
 
-/// Packs the codes, appends the payload to `out` and seals the entry with its checksum.
 fn seal(layout: Frame, count: usize, codes: impl Iterator<Item = u64>, out: &mut Vec<u8>) -> Block {
     let payload = pack(codes, count, layout.width);
     out.extend_from_slice(&payload);
@@ -340,8 +274,6 @@ fn seal(layout: Frame, count: usize, codes: impl Iterator<Item = u64>, out: &mut
     }
 }
 
-/// Appends the payload of `values` (any order; sorted starts give the smallest width) to `out`
-/// and returns the entry.
 pub(crate) fn encode_starts(values: &[u64], out: &mut Vec<u8>) -> Block {
     let base = values.iter().copied().min().unwrap_or(0);
     let top = values.iter().copied().max().unwrap_or(0);
@@ -359,17 +291,14 @@ pub(crate) fn encode_starts(values: &[u64], out: &mut Vec<u8>) -> Block {
     )
 }
 
-/// Moves an `i64`'s bits into a `u64`.
 const fn bits_of(value: i64) -> u64 {
     u64::from_le_bytes(value.to_le_bytes())
 }
 
-/// Moves a `u64`'s bits into an `i64`.
 const fn signed_of(bits: u64) -> i64 {
     i64::from_le_bytes(bits.to_le_bytes())
 }
 
-/// Minimum and maximum of the present dates, or `None` when there are none.
 fn dated_span(values: &[Option<i64>]) -> Option<(i64, i64)> {
     let mut present = values.iter().copied().flatten();
     let first = present.next()?;
@@ -378,10 +307,6 @@ fn dated_span(values: &[Option<i64>]) -> Option<(i64, i64)> {
     }))
 }
 
-/// Chooses base, width and flags for a dates block: the "no date" sentinel is used only when a
-/// date is missing; its width holds `span + 1`, so the all-ones code exceeds every real delta.
-/// A block with no present date keeps one bit per code, all ones. Returns `None` when a date is
-/// missing and the present dates span the whole `i64` range, which leaves no code for the sentinel.
 fn date_layout(values: &[Option<i64>]) -> Option<Frame> {
     let (min, max) = dated_span(values).unwrap_or((0, 0));
     let range = max.abs_diff(min);
@@ -402,9 +327,6 @@ fn date_layout(values: &[Option<i64>]) -> Option<Frame> {
     })
 }
 
-/// Appends the payload of `values` (`None` meaning "no date") to `out` and returns the entry, or
-/// `None` when `values` holds a missing date and the present dates span the whole `i64` range:
-/// no code is left to mark the missing date, and `out` is untouched.
 pub(crate) fn encode_dates(values: &[Option<i64>], out: &mut Vec<u8>) -> Option<Block> {
     let layout = date_layout(values)?;
     let origin = signed_of(layout.base);
@@ -419,30 +341,20 @@ pub(crate) fn encode_dates(values: &[Option<i64>], out: &mut Vec<u8>) -> Option<
     Some(seal(layout, values.len(), codes, out))
 }
 
-/// Whether `payload` and the entry's fields match the entry's checksum.
 pub(crate) fn verify(block: &Block, payload: &[u8]) -> bool {
     checksum(block.base, block.width, block.flags, payload) == block.checksum
 }
 
-/// Start at `index` of a starts block, or `None` for an unknown flag, a width above 64, or an
-/// index the payload does not cover. An all-equal block (width 0) answers any index with its base.
 #[cfg(test)]
 pub(crate) fn start(block: &Block, payload: &[u8], index: usize) -> Option<u64> {
     block.frame().start(payload, index)
 }
 
-/// Date at `index` of a dates block, [`DateLookup::Undated`] for "no date", or
-/// [`DateLookup::Refused`] for an unknown flag, a width above 64, a sentinel block of width 0, or
-/// an index the payload does not cover.
 #[cfg(test)]
 pub(crate) fn date(block: &Block, payload: &[u8], index: usize) -> DateLookup {
     block.frame().date(payload, index)
 }
 
-/// Replaces the contents of `into` with the first `count` starts of a starts block, read in one
-/// pass over `payload`. `None`, with `into` unspecified, for an unknown flag, a width above 64, a
-/// payload shorter than `count` codes, or a start past `u64::MAX`; each value equals what
-/// [`start`] answers for its index.
 pub(crate) fn starts(
     frame: &Frame,
     payload: &[u8],
@@ -472,8 +384,6 @@ pub(crate) fn starts(
     Some(())
 }
 
-/// Fills `into` with the starts of a block whose codes are too wide for one 8-byte load, one
-/// [`read_code`] at a time.
 #[cold]
 fn wide_starts(frame: &Frame, payload: &[u8], into: &mut [u64]) -> Option<()> {
     let step = usize::from(frame.width);
@@ -497,16 +407,11 @@ mod tests {
 
     use super::*;
 
-    /// Largest block the format stores.
     const BLOCK: usize = 256;
 
-    /// A block, its payload and every value read back through the public readers.
     struct Decoded<T> {
-        /// Directory entry of the block.
         block: Block,
-        /// Packed payload of the block.
         payload: Vec<u8>,
-        /// One read per encoded value.
         values: Vec<Option<T>>,
     }
 
@@ -553,7 +458,6 @@ mod tests {
         values
     }
 
-    /// Payload bytes that hold the code at `index`.
     fn touched(block: &Block, index: usize) -> Range<usize> {
         let width = usize::from(block.width);
         let first = index.saturating_mul(width);

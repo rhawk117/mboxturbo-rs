@@ -1,4 +1,3 @@
-//! Predicate and trust-set builders: ordinary Python expressions that convert to the core types.
 #![expect(
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
@@ -21,20 +20,13 @@ use pyo3::types::{PyBytes, PyIterator, PyList};
 
 use crate::errors::MboxTurboError;
 
-/// The method words `verdict` accepts, in the order its error message lists them.
 const METHODS: &str = "dmarc, spf, dkim, compauth";
 
-/// The `AuthenticationMethod` bit of each single method.
 const DMARC_BIT: u8 = 1;
-/// See [`DMARC_BIT`].
 const SPF_BIT: u8 = 2;
-/// See [`DMARC_BIT`].
 const DKIM_BIT: u8 = 4;
-/// See [`DMARC_BIT`].
 const COMPAUTH_BIT: u8 = 8;
 
-/// Each single method: its bit, its attribute name and the core method it reads, in the order
-/// iteration and `verdict` use.
 const MEMBERS: [(u8, &str, VerdictMethod); 4] = [
     (DMARC_BIT, "DMARC", VerdictMethod::Dmarc),
     (SPF_BIT, "SPF", VerdictMethod::Spf),
@@ -42,12 +34,9 @@ const MEMBERS: [(u8, &str, VerdictMethod); 4] = [
     (COMPAUTH_BIT, "COMPAUTH", VerdictMethod::Compauth),
 ];
 
-/// Which combination `&` or `|` builds.
 #[derive(Debug, Clone, Copy)]
 enum Operator {
-    /// Every operand holds.
     And,
-    /// At least one operand holds.
     Or,
 }
 
@@ -56,12 +45,10 @@ enum Operator {
 #[pyclass(frozen, eq, module = "mboxturbo")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Predicate {
-    /// The validated core predicate this wraps.
     inner: mboxturbo::Predicate,
 }
 
 impl Predicate {
-    /// `And` or `Or` of both sides, flattened, or `NotImplemented` when `rhs` is no predicate.
     fn combine(
         &self,
         py: Python<'_>,
@@ -81,15 +68,12 @@ impl Predicate {
         Ok(Self { inner }.into_pyobject(py)?.into_any().unbind())
     }
 
-    /// The JSON form of the wrapped predicate.
     fn json(&self) -> PyResult<String> {
         self.inner
             .to_json()
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 
-    /// The arguments this predicate contributes to a combination: its own when it is the same
-    /// operator, itself otherwise, so nested combinations flatten.
     fn operands(&self, operator: Operator) -> Vec<mboxturbo::Predicate> {
         match (&self.inner, operator) {
             (mboxturbo::Predicate::And { args }, Operator::And)
@@ -98,7 +82,6 @@ impl Predicate {
         }
     }
 
-    /// The core predicate, for the selection that filters with it.
     pub(crate) const fn predicate(&self) -> &mboxturbo::Predicate {
         &self.inner
     }
@@ -148,7 +131,6 @@ impl Predicate {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug, Clone)]
 pub(crate) struct HeaderBuilder {
-    /// The header name.
     name: String,
 }
 
@@ -206,12 +188,10 @@ impl HeaderBuilder {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug, Clone)]
 pub(crate) struct VerdictBuilder {
-    /// The authentication methods read, in `verdict`'s order, without repeats; never empty.
     methods: Vec<VerdictMethod>,
 }
 
 impl VerdictBuilder {
-    /// One verdict predicate per method, each requiring `result`.
     fn each(&self, result: &str) -> Vec<mboxturbo::Predicate> {
         self.methods
             .iter()
@@ -267,12 +247,10 @@ impl VerdictBuilder {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug, Clone)]
 pub(crate) struct TrustedRelays {
-    /// The built trust set.
     inner: mboxturbo::TrustSet,
 }
 
 impl TrustedRelays {
-    /// The core trust set, for the selection that filters with it.
     pub(crate) const fn trust_set(&self) -> &mboxturbo::TrustSet {
         &self.inner
     }
@@ -327,12 +305,10 @@ impl TrustedRelays {
 #[pyclass(frozen, eq, module = "mboxturbo")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AuthenticationMethod {
-    /// One bit per method, as in `MEMBERS`.
     bits: u8,
 }
 
 impl AuthenticationMethod {
-    /// The single methods in this set, in `MEMBERS` order.
     fn members(self) -> impl Iterator<Item = (u8, &'static str, VerdictMethod)> {
         MEMBERS
             .into_iter()
@@ -458,7 +434,6 @@ pub(crate) fn verdict(method: &Bound<'_, PyAny>) -> PyResult<VerdictBuilder> {
     Ok(VerdictBuilder { methods })
 }
 
-/// The method `word` names, or `ValueError` listing the method words.
 fn parse_method(word: &str) -> PyResult<VerdictMethod> {
     match word {
         "dmarc" => Ok(VerdictMethod::Dmarc),
@@ -471,7 +446,6 @@ fn parse_method(word: &str) -> PyResult<VerdictMethod> {
     }
 }
 
-/// The text of a ``str`` or UTF-8 ``bytes`` argument.
 fn text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(bytes) = value.cast::<PyBytes>() {
         return str::from_utf8(bytes.as_bytes())
@@ -481,8 +455,6 @@ fn text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     value.extract()
 }
 
-/// The base exception for a rejected predicate, its message the error and every cause, so the
-/// pattern that failed to compile is named.
 fn invalid(error: &mboxturbo::MboxTurboError) -> PyErr {
     let mut message = error.to_string();
     let mut cause = Error::source(error);
@@ -494,8 +466,6 @@ fn invalid(error: &mboxturbo::MboxTurboError) -> PyErr {
     MboxTurboError::new_err(message)
 }
 
-/// The word `verdict` accepts for `method`: its variant name in lower case, which is how
-/// `parse_method` spells every method.
 fn word(method: VerdictMethod) -> String {
     format!("{method:?}").to_ascii_lowercase()
 }

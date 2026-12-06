@@ -1,51 +1,21 @@
-//! Maps command outcomes to process exit codes.
-
 use std::io;
 
 use mboxturbo::MboxTurboError;
 
-/// Exit code for a failure with no more specific code.
 pub(crate) const OTHER: u8 = 1;
-/// Exit code for a usage error.
 pub(crate) const USAGE: u8 = 64;
-/// Exit code for a corrupt or stale index.
 const CORRUPT: u8 = 65;
-/// Exit code for a missing mailbox.
 const NOT_FOUND: u8 = 66;
-/// Exit code for an export target that exists without `--overwrite`.
 const TARGET_EXISTS: u8 = 73;
-/// Exit code for any other I/O error.
 pub(crate) const IO: u8 = 74;
-/// Exit code for an interrupted export.
 const INTERRUPTED: u8 = 130;
 
-/// Where a failure arose, which decides whether a `NotFound` means the mailbox is missing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Stage {
-    /// The mailbox itself is missing: the only stage whose `NotFound` is exit 66.
     OpeningMailbox,
-    /// Everything except a missing mailbox: parsing arguments, any other failure to open the
-    /// mailbox, and writing the export.
     Other,
 }
 
-/// Maps one failure to its process exit code.
-///
-/// Success is exit 0 and needs no mapping.
-///
-/// | Failure | Code |
-/// |---------|------|
-/// | other failure (Arrow, `Encode`, Parquet, unsupported destination, any future variant) | 1 |
-/// | `InvalidPredicate` (`--where` or `--where-file` is not valid JSON or fails validation) | 64 |
-/// | `PositionOutOfRange` (usage) | 64 |
-/// | `UnsupportedColumn` (`--columns` names a column the format cannot write) | 64 |
-/// | `CorruptIndex`, `StaleIndex` | 65 |
-/// | `Io` whose source is `NotFound` for the mailbox path itself (mailbox missing) | 66 |
-/// | `TargetExists`, `TargetNotReplaceable` | 73 |
-/// | `Io` or `Stream`, any other kind or any other `NotFound` (output or index path) | 74 |
-/// | `Cancelled` | 130 |
-///
-/// Clap usage errors and other usage errors are mapped to 64 by the caller, not here.
 #[expect(
     clippy::match_same_arms,
     reason = "the variants that mean `other` are named so a new variant is a conscious choice"
@@ -73,8 +43,6 @@ pub(crate) fn error_code(stage: Stage, error: &MboxTurboError) -> u8 {
     }
 }
 
-/// `NotFound` for the mailbox itself means the mailbox is missing; every other I/O failure,
-/// including a `NotFound` on an output or index path, is a plain I/O error.
 fn io_code(stage: Stage, source: &io::Error) -> u8 {
     if stage == Stage::OpeningMailbox && source.kind() == io::ErrorKind::NotFound {
         NOT_FOUND

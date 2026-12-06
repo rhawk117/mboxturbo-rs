@@ -1,5 +1,3 @@
-//! Errors raised while opening mailboxes and reading or writing index files.
-
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -217,14 +215,11 @@ pub enum MboxTurboError {
 }
 
 impl MboxTurboError {
-    /// Whether the cached index should be rebuilt: it is stale or missing (`NotFound`), not
-    /// otherwise broken.
     pub(crate) fn calls_for_rebuild(&self) -> bool {
         matches!(self, Self::StaleIndex { .. })
             || matches!(self, Self::Io { source, .. } if source.kind() == io::ErrorKind::NotFound)
     }
 
-    /// Wraps `source` as [`MboxTurboError::Io`], recording the `path` being accessed.
     pub(crate) fn io(path: &Path, source: io::Error) -> Self {
         Self::Io {
             path: path.to_path_buf(),
@@ -244,7 +239,6 @@ impl MboxTurboError {
     }
 }
 
-/// The target of a cancelled export as the message names it; a stream has no path.
 fn target_label(target: Option<&Path>) -> String {
     target.map_or_else(|| "a stream".to_owned(), |path| path.display().to_string())
 }

@@ -1,8 +1,3 @@
-//! Upper bounds that keep parsing time and memory proportional to the input.
-//!
-//! Exceeding any cap is reported as an [`crate::IssueKind::CapExceeded`] naming
-//! the [`Cap`], never as a panic or an error; the parser keeps what fits under the bound.
-
 /// Maximum number of bytes of one header value a parser reads; later bytes are ignored and
 /// reported as [`Cap::HeaderBytes`].
 pub const MAX_HEADER_BYTES: usize = 1 << 20;

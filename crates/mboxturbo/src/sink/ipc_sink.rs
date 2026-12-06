@@ -1,5 +1,3 @@
-//! The Arrow IPC stream sink of the export driver.
-
 use std::fmt;
 
 use arrow_array::RecordBatch;
@@ -11,7 +9,6 @@ use crate::export::Exporter;
 use crate::sink::encode::{encode_failure, write_stream};
 use crate::sink::staging::{DestinationKind, Staged};
 
-/// What error messages call this sink.
 const SINK: &str = "Arrow IPC";
 
 /// Writes the exported columns as an Arrow IPC stream.
@@ -22,12 +19,10 @@ const SINK: &str = "Arrow IPC";
 /// can be piped.
 #[derive(Default)]
 pub struct IpcExporter {
-    /// The encoder, created by `begin` and holding at most the unwritten tail of the stream.
     writer: Option<StreamWriter<Vec<u8>>>,
 }
 
 impl IpcExporter {
-    /// The encoder, or a failure when the driver skipped `begin`.
     fn encoder(&mut self, staged: &Staged) -> Result<&mut StreamWriter<Vec<u8>>, MboxTurboError> {
         self.writer.as_mut().ok_or_else(|| {
             encode_failure(
@@ -92,7 +87,6 @@ impl Exporter for IpcExporter {
     }
 }
 
-/// Moves the bytes the encoder has produced into the staged destination and returns how many.
 fn drain(writer: &mut StreamWriter<Vec<u8>>, staged: &mut Staged) -> Result<u64, MboxTurboError> {
     let pending = writer.get_mut();
     let bytes = write_stream(staged, pending)?;

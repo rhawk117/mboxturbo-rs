@@ -1,5 +1,3 @@
-//! The JSON Lines sink of the export driver.
-
 use arrow_array::RecordBatch;
 use arrow_schema::{ArrowError, SchemaRef};
 use serde_json::Value;
@@ -9,7 +7,6 @@ use crate::export::Exporter;
 use crate::sink::encode::{Binary, cell_value, check_encodable, encode_failure, write_stream};
 use crate::sink::staging::{DestinationKind, Staged};
 
-/// What error messages call this sink.
 const SINK: &str = "JSONL";
 
 /// Writes one JSON object per selected message, one per line, to a file or stream.
@@ -57,7 +54,6 @@ impl Exporter for JsonlExporter {
     }
 }
 
-/// The JSON lines of every row of `batch`.
 fn encode_batch(batch: &RecordBatch) -> Result<Vec<u8>, ArrowError> {
     let mut encoded = Vec::new();
     for row in 0..batch.num_rows() {
@@ -66,7 +62,6 @@ fn encode_batch(batch: &RecordBatch) -> Result<Vec<u8>, ArrowError> {
     Ok(encoded)
 }
 
-/// Appends row `row` of `batch` to `buffer` as one JSON object and a newline.
 fn encode_row(buffer: &mut Vec<u8>, batch: &RecordBatch, row: usize) -> Result<(), ArrowError> {
     buffer.push(b'{');
     for (index, field) in batch.schema().fields().iter().enumerate() {
@@ -82,7 +77,6 @@ fn encode_row(buffer: &mut Vec<u8>, batch: &RecordBatch, row: usize) -> Result<(
     Ok(())
 }
 
-/// Appends `value` to `buffer` as JSON.
 fn write_json(buffer: &mut Vec<u8>, value: &Value) -> Result<(), ArrowError> {
     serde_json::to_writer(buffer, value).map_err(|error| ArrowError::JsonError(error.to_string()))
 }

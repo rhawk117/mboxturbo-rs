@@ -1,5 +1,3 @@
-//! The value types a selection is configured with: its policy, the filters that narrow it, and
-//! the options an export runs with.
 #![expect(
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
@@ -26,27 +24,18 @@ use pyo3::types::{
 use crate::export::CancelToken;
 use crate::predicates::{Predicate, TrustedRelays};
 
-/// The rows per batch when no policy says otherwise.
 const DEFAULT_BATCH_SIZE: NonZeroUsize = match NonZeroUsize::new(8192) {
     Some(size) => size,
     None => NonZeroUsize::MIN,
 };
 
-/// How a selection reads the mailbox, parsed from a ``ColumnSelectionOptions`` mapping: the
-/// rows per batch and the trusted relays that decide the trusted flags, the verdict columns and
-/// the ``verdict`` predicates.
 #[derive(Debug, Clone)]
 pub(crate) struct SelectionOptions {
-    /// Rows per batch; a Parquet row group holds sixteen batches.
     batch_size: NonZeroUsize,
-    /// The trusted relays, or none, which leaves every flag and verdict null.
     relays: Option<TrustedRelays>,
 }
 
 impl SelectionOptions {
-    /// The options `given` names over the defaults (8192 rows, no trusted relays); `None`
-    /// gives the defaults. `TypeError` when `given` is not a mapping or a value has the wrong
-    /// type, `ValueError` for an unknown key or a zero ``batch_size``.
     pub(crate) fn from_python(given: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         let mut options = Self::default();
         let Some(mapping) = given else {
@@ -73,13 +62,10 @@ impl SelectionOptions {
         Ok(options)
     }
 
-    /// The rows per batch, never zero.
     pub(crate) const fn rows_per_batch(&self) -> usize {
         self.batch_size.get()
     }
 
-    /// The options as a ``ColumnSelectionOptions`` dict: always ``batch_size``, and
-    /// ``trusted_relays`` when relays are set.
     pub(crate) fn to_python<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let dict = PyDict::new(py);
         dict.set_item("batch_size", self.batch_size.get())?;
@@ -89,12 +75,10 @@ impl SelectionOptions {
         Ok(dict)
     }
 
-    /// The core trust set, when relays are set.
     pub(crate) fn trust_set(&self) -> Option<&mboxturbo::TrustSet> {
         self.relays.as_ref().map(TrustedRelays::trust_set)
     }
 
-    /// These options reading `rows` rows per batch; `ValueError` when `rows` is zero.
     pub(crate) fn with_batch_size(self, rows: usize) -> PyResult<Self> {
         let Some(batch_size) = NonZeroUsize::new(rows) else {
             return Err(PyValueError::new_err("batch size must be positive"));
@@ -102,14 +86,12 @@ impl SelectionOptions {
         Ok(Self { batch_size, ..self })
     }
 
-    /// These options deciding verdicts by `relays`; `None` leaves flags and verdicts null.
     pub(crate) fn with_relays(self, relays: Option<TrustedRelays>) -> Self {
         Self { relays, ..self }
     }
 }
 
 impl Default for SelectionOptions {
-    /// Batches of 8192 rows and no trusted relays, as an empty ``ColumnSelectionOptions`` gives.
     fn default() -> Self {
         Self {
             batch_size: DEFAULT_BATCH_SIZE,
@@ -122,31 +104,22 @@ impl Default for SelectionOptions {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct DatetimeRange {
-    /// The bounds in unix seconds, as the core compares them.
     bounds: Seconds,
-    /// The inclusive lower bound as given.
     since: Option<Py<PyDateTime>>,
-    /// The exclusive upper bound as given.
     until: Option<Py<PyDateTime>>,
 }
 
-/// A window in unix seconds; `None` leaves that side open.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Seconds {
-    /// The inclusive lower bound.
     since: Option<i64>,
-    /// The exclusive upper bound.
     until: Option<i64>,
 }
 
 impl Seconds {
-    /// The core bounds of this window.
     pub(crate) const fn bounds(self) -> DateBounds {
         DateBounds::new(self.since, self.until)
     }
 
-    /// The window both `self` and `other` admit: the later `since` and the earlier `until`. Two
-    /// disjoint windows give one that admits nothing.
     pub(crate) fn intersect(self, other: Self) -> Self {
         Self {
             since: tighter(self.since, other.since, i64::max),
@@ -156,7 +129,6 @@ impl Seconds {
 }
 
 impl DatetimeRange {
-    /// The window in unix seconds.
     pub(crate) const fn seconds(&self) -> Seconds {
         self.bounds
     }
@@ -222,12 +194,10 @@ impl DatetimeRange {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct HeaderFilters {
-    /// The predicates, every one of which must hold; never empty.
     predicates: Vec<Predicate>,
 }
 
 impl HeaderFilters {
-    /// The core predicates, every one of which must hold; never empty.
     pub(crate) fn core(&self) -> impl Iterator<Item = &mboxturbo::Predicate> {
         self.predicates.iter().map(Predicate::predicate)
     }
@@ -279,12 +249,10 @@ impl HeaderFilters {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Positions {
-    /// The positions, in the order given, repeats allowed.
     positions: Vec<usize>,
 }
 
 impl Positions {
-    /// The positions, in the order given, repeats allowed.
     pub(crate) const fn given(&self) -> &[usize] {
         self.positions.as_slice()
     }
@@ -315,42 +283,32 @@ impl Positions {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct MailboxExporterOptions {
-    /// The token that stops the export.
     cancel: Option<Py<CancelToken>>,
-    /// The mapping handed to the exporter.
     extra: Py<PyAny>,
-    /// What happens to an existing target.
     overwrite: Overwrite,
-    /// The target file or directory.
     path: PathBuf,
-    /// Called with the GIL as ``progress(done, total)`` after each batch.
     progress: Option<Py<PyAny>>,
 }
 
 impl MailboxExporterOptions {
-    /// The token that stops the export, when one was given.
     pub(crate) const fn cancel_token(&self) -> Option<&Py<CancelToken>> {
         self.cancel.as_ref()
     }
 
-    /// The exporter's own options, a mapping.
     pub(crate) const fn extra_options(&self) -> &Py<PyAny> {
         &self.extra
     }
 
-    /// The policy for an existing target.
     pub(crate) const fn overwrite_policy(&self) -> Overwrite {
         self.overwrite
     }
 
-    /// A new reference to the progress callback, when one was given.
     pub(crate) fn progress_callback(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.progress
             .as_ref()
             .map(|callback| callback.clone_ref(py))
     }
 
-    /// The target file or directory.
     pub(crate) fn target(&self) -> PathBuf {
         self.path.clone()
     }
@@ -451,8 +409,6 @@ impl MailboxExporterOptions {
     }
 }
 
-/// The relays `value` holds: a ``TrustedRelays``, or `None` for ``None``; `TypeError` for
-/// anything else.
 pub(crate) fn relays_of(value: &Bound<'_, PyAny>) -> PyResult<Option<TrustedRelays>> {
     if value.is_none() {
         return Ok(None);
@@ -466,7 +422,6 @@ pub(crate) fn relays_of(value: &Bound<'_, PyAny>) -> PyResult<Option<TrustedRela
     Ok(Some(relays.get().clone()))
 }
 
-/// The bound `pick` chooses when both sides are set, else whichever is set.
 fn tighter(left: Option<i64>, right: Option<i64>, pick: fn(i64, i64) -> i64) -> Option<i64> {
     match (left, right) {
         (Some(one), Some(two)) => Some(pick(one, two)),
@@ -474,8 +429,6 @@ fn tighter(left: Option<i64>, right: Option<i64>, pick: fn(i64, i64) -> i64) -> 
     }
 }
 
-/// Unix seconds of an aware `moment`, rounded up when it has a fraction so that the whole
-/// seconds at or after it are exactly those the instant admits; `TypeError` when it is naive.
 fn unix_seconds(py: Python<'_>, moment: &Bound<'_, PyDateTime>, name: &str) -> PyResult<i64> {
     if moment.call_method0("utcoffset")?.is_none() {
         return Err(PyTypeError::new_err(format!(

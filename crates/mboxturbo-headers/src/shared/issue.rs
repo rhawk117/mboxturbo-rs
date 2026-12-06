@@ -1,5 +1,3 @@
-//! The value-plus-issues result every parser returns.
-
 use crate::shared::{Cap, RequiredTag};
 
 /// Which of the three ARC headers of a set an [`ArcProblem`] concerns.
@@ -135,9 +133,7 @@ impl IssueKind {
 /// One problem found while parsing, located by byte offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Issue {
-    /// What went wrong.
     kind: IssueKind,
-    /// Byte offset into the header value where the problem starts.
     offset: usize,
 }
 
@@ -167,9 +163,7 @@ impl Issue {
 /// recovery and the issues say where it deviated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parsed<T> {
-    /// The issues found, in the order the parser met them.
     issues: Vec<Issue>,
-    /// The recovered value.
     value: T,
 }
 
@@ -227,7 +221,6 @@ mod tests {
         );
     }
 
-    /// One value of every kind, so a new kind needs adding here to be covered.
     fn every_kind() -> [IssueKind; 18] {
         [
             IssueKind::ArcInstance {

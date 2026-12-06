@@ -106,15 +106,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Parses the command line with clap's colours fixed to `choice`, so help and usage errors carry
-/// escape codes exactly when the progress bar is drawn.
 fn parse(choice: ColorChoice) -> Result<Cli, clap::Error> {
     let mut matches = Cli::command().color(choice).try_get_matches()?;
     Cli::from_arg_matches_mut(&mut matches)
 }
 
-/// Prints a clap message and returns its exit code; with `--json` among the arguments a usage
-/// error is also written as an `error` event, even when the message could not be printed.
 fn usage_error(error: &clap::Error) -> ExitCode {
     let json = env::args_os().any(|argument| argument == "--json");
     // A clap message that cannot be written (a closed stdout or stderr) has nowhere left to be
@@ -132,10 +128,6 @@ fn usage_error(error: &clap::Error) -> ExitCode {
     ExitCode::from(code)
 }
 
-/// Prints the failure as one line on stderr and returns its exit code. With events, the same
-/// line is also written as the last `error` event, and an event that cannot be written exits 74.
-/// A line that cannot be written to stderr has nowhere to go, so it exits 1 like an unwritable
-/// clap message, after the event.
 fn describe(failure: &Failure, report: Report) -> ExitCode {
     let line = format!("mboxturbo: {failure}");
     let code = if writeln!(io::stderr(), "{line}").is_err() {

@@ -1,5 +1,3 @@
-//! Which messages of a mailbox a batch reader visits, and in what order.
-
 use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
@@ -22,25 +20,15 @@ pub enum Selection {
     Ranges(Vec<Range<usize>>),
 }
 
-/// A validated selection as non-empty runs of consecutive positions, with a read cursor.
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
-    /// Index of the run holding the first position not yet taken.
     run: usize,
-    /// Non-empty runs in yield order.
     runs: Arc<[Range<usize>]>,
-    /// Number of positions across all runs.
     total: usize,
-    /// Offset into the current run of the first position not yet taken.
     within: usize,
 }
 
 impl Selection {
-    /// Validates every position against a mailbox of `len` messages and plans the walk.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::PositionOutOfRange`] naming the first position at or past `len`.
     pub(crate) fn plan(self, len: usize) -> Result<Plan, MboxTurboError> {
         let runs = match self {
             Self::All => return Ok(Plan::whole(len)),
@@ -52,7 +40,6 @@ impl Selection {
 }
 
 impl Plan {
-    /// A plan over `candidates`, dropping empty ones.
     fn new(candidates: impl IntoIterator<Item = Range<usize>>) -> Self {
         let runs: Arc<[Range<usize>]> = candidates
             .into_iter()
@@ -67,8 +54,6 @@ impl Plan {
         }
     }
 
-    /// Takes the next `count` positions (fewer at the end) as consecutive-position ranges, and
-    /// advances past them.
     pub(crate) fn take(&mut self, count: usize) -> Vec<Range<usize>> {
         let mut taken: Vec<Range<usize>> = Vec::new();
         let mut remaining = count;
@@ -94,18 +79,15 @@ impl Plan {
         taken
     }
 
-    /// Number of positions the selection yields in total.
     pub(crate) const fn total(&self) -> usize {
         self.total
     }
 
-    /// A plan over every message of a mailbox of `len` messages.
     pub(crate) fn whole(len: usize) -> Self {
         Self::new(iter::once(0..len))
     }
 }
 
-/// `ranges` unchanged when every non-empty one ends within `len`.
 fn checked_ranges(
     ranges: Vec<Range<usize>>,
     len: usize,
@@ -121,7 +103,6 @@ fn checked_ranges(
     )
 }
 
-/// `positions` grouped into runs of consecutive positions, when each is below `len`.
 fn checked_positions(positions: &[usize], len: usize) -> Result<Vec<Range<usize>>, MboxTurboError> {
     if let Some(&position) = positions.iter().find(|&&position| position >= len) {
         return Err(MboxTurboError::PositionOutOfRange { position, len });

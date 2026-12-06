@@ -1,14 +1,5 @@
-//! Header-only `Date:` extraction: the unix seconds `MboxMessage::date` reports, without parsing
-//! the whole message.
-
 use crate::message::fields;
 
-/// The unix seconds `MboxMessage::date` reports for `message`, or `None` without a usable date.
-///
-/// `message` is the stored bytes, with or without its leading `From ` line. The header is picked
-/// and parsed by [`fields::date`], the same function behind the date columns and
-/// `MboxMessage::date`. Absent, unparsable and out-of-range dates all give `None`, so a real date
-/// at exactly the Unix epoch is `Some(0)`.
 pub(crate) fn extract(message: &[u8]) -> Option<i64> {
     fields::date(message).map(|stamp| stamp.unix_seconds)
 }

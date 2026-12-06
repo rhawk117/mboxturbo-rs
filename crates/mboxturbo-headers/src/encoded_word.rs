@@ -1,8 +1,3 @@
-//! Lossy decoding of RFC 2047 encoded words.
-//!
-//! Words are located in one forward pass whose every scan stops at the next `?` or
-//! whitespace byte, so the work stays linear in the input length however hostile the input.
-
 use std::borrow::Cow;
 use std::{iter, mem};
 
@@ -10,51 +5,32 @@ use encoding_rs::{Encoding, REPLACEMENT};
 
 use crate::shared::{Cap, Issue, IssueKind, MAX_ENCODED_WORDS, Parsed, bound, slice_checked};
 
-/// The output being built.
 struct Decoder {
-    /// Whether the last thing emitted was a successfully decoded word.
     after_word: bool,
-    /// Issues found so far.
     issues: Vec<Issue>,
-    /// The decoded text so far.
     out: String,
 }
 
-/// The result of locating every word in a value.
 #[derive(Debug)]
 struct Found<'src> {
-    /// Offset of the first word beyond [`MAX_ENCODED_WORDS`]; the scan stopped there.
     cap_offset: Option<usize>,
-    /// Issues from locating the words.
     issues: Vec<Issue>,
-    /// The bytes after the last word found.
     tail: &'src [u8],
-    /// Offset where `tail` starts.
     tail_offset: usize,
-    /// The words, in order.
     words: Vec<Word<'src>>,
 }
 
-/// One syntactically valid `=?charset?encoding?text?=` span of the input, with the bytes
-/// between the previous word (or the input start) and it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Word<'src> {
-    /// The charset field, possibly with an RFC 2231 `*language` suffix.
     charset: &'src [u8],
-    /// The single encoding byte: `B` or `Q` in either case, or anything else (invalid).
     encoding: u8,
-    /// The bytes before the opening `=?` that follow the previous word.
     gap: &'src [u8],
-    /// The whole word, `=?` to `?=` inclusive.
     raw: &'src [u8],
-    /// Offset of the opening `=?`.
     start: usize,
-    /// The encoded text field.
     text: &'src [u8],
 }
 
 impl Decoder {
-    /// Copies `bytes`, found at `offset`, as text, reporting invalid UTF-8 at its first bad byte.
     fn text(&mut self, bytes: &[u8], offset: usize) {
         match str::from_utf8(bytes) {
             Ok(text) => self.out.push_str(text),
@@ -66,8 +42,6 @@ impl Decoder {
         }
     }
 
-    /// Handles one word: drops the whitespace separating it from a decoded word before it,
-    /// and decodes it or falls back to its raw text.
     fn word(&mut self, word: &Word<'_>) {
         let gap_offset = word.start.saturating_sub(word.gap.len());
         if !(self.after_word && word.gap.iter().all(|byte| is_space(*byte))) {
@@ -92,8 +66,6 @@ impl Decoder {
     }
 }
 
-/// Decodes base64 text, tolerating missing padding; `None` for a byte outside the alphabet
-/// or a dangling single digit.
 fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     let digits_end = text
         .iter()
@@ -163,7 +135,6 @@ pub fn decode_encoded_words(value: &[u8]) -> Parsed<Cow<'_, str>> {
     Parsed::new(Cow::Owned(decoder.out), decoder.issues)
 }
 
-/// Decodes Q text (`_` is a space, `=XX` a byte); `None` for a bad or truncated `=XX`.
 fn decode_q(text: &[u8]) -> Option<Vec<u8>> {
     let mut decoded = Vec::with_capacity(text.len());
     let mut bytes = text.iter().copied();
@@ -180,8 +151,6 @@ fn decode_q(text: &[u8]) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
-/// Decodes the word into `out`, returning whether malformed bytes became U+FFFD. On error
-/// `out` is untouched.
 fn decode_word(word: &Word<'_>, out: &mut String) -> Result<bool, IssueKind> {
     let encoding = lookup_charset(word.charset).ok_or(IssueKind::UnknownCharset)?;
     let bytes = match word.encoding {
@@ -195,8 +164,6 @@ fn decode_word(word: &Word<'_>, out: &mut String) -> Result<bool, IssueKind> {
     Ok(malformed)
 }
 
-/// Length of the field at the start of `bytes`: the bytes before the first `?`. A
-/// whitespace byte or the end of input before that `?` means there is no field.
 fn field_len(bytes: &[u8]) -> Option<usize> {
     let len = bytes
         .iter()
@@ -204,7 +171,6 @@ fn field_len(bytes: &[u8]) -> Option<usize> {
     (bytes.get(len) == Some(&b'?')).then_some(len)
 }
 
-/// Finds the words to decode, stopping at the first one beyond [`MAX_ENCODED_WORDS`].
 fn find_words(value: &[u8]) -> Found<'_> {
     let mut words: Vec<Word<'_>> = Vec::new();
     let mut prev_end = 0;
@@ -234,7 +200,6 @@ fn find_words(value: &[u8]) -> Found<'_> {
     }
 }
 
-/// The value of one hexadecimal digit.
 const fn hex_digit(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte.wrapping_sub(b'0')),
@@ -244,13 +209,10 @@ const fn hex_digit(byte: u8) -> Option<u8> {
     }
 }
 
-/// Whether `byte` is linear whitespace, which never occurs inside an encoded word.
 const fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-/// Parses the word whose `=?` starts at `start`, if the bytes there form one. `prev_end`
-/// is where the previous word ended.
 fn locate_word(value: &[u8], start: usize, prev_end: usize) -> Option<Word<'_>> {
     let charset_start = start.saturating_add(2);
     let charset_len = field_len(value.get(charset_start..)?).filter(|len| *len > 0)?;
@@ -274,20 +236,17 @@ fn locate_word(value: &[u8], start: usize, prev_end: usize) -> Option<Word<'_>> 
     })
 }
 
-/// The encoding named by the charset field, ignoring an RFC 2231 `*language` suffix.
 fn lookup_charset(label: &[u8]) -> Option<&'static Encoding> {
     let name = label.split(|byte| *byte == b'*').next()?;
     Encoding::for_label(name).filter(|encoding| *encoding != REPLACEMENT)
 }
 
-/// Offset of the first `=?` at or after `from`.
 fn next_marker(value: &[u8], from: usize) -> Option<usize> {
     let rest = value.get(from..)?;
     let rel = rest.windows(2).position(|pair| pair == b"=?")?;
     Some(from.saturating_add(rel))
 }
 
-/// The value of one base64 digit.
 const fn sextet(byte: u8) -> Option<u8> {
     match byte {
         b'A'..=b'Z' => Some(byte.wrapping_sub(b'A')),
@@ -306,10 +265,8 @@ mod tests {
     use super::decode_encoded_words;
     use crate::shared::{Cap, IssueKind, MAX_ENCODED_WORDS, MAX_HEADER_BYTES};
 
-    /// An issue as `(kind, offset)`.
     type Found = (IssueKind, usize);
 
-    /// Decodes `input` and returns the text with each issue as `(kind, offset)`.
     fn decode(input: &str) -> (String, Vec<Found>) {
         let (text, issues) = decode_encoded_words(input.as_bytes()).into_parts();
         let found = issues

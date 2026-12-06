@@ -3,7 +3,6 @@
 pub(crate) mod fields;
 pub(crate) mod record;
 
-/// Owner and dependent in one value: a parsed message together with the bytes it borrows.
 mod cell {
     #![expect(
         clippy::mem_forget,
@@ -14,7 +13,6 @@ mod cell {
 
     use super::Source;
 
-    /// The parse result: `None` when the parser found no message.
     type ParsedMail<'text> = Option<mail_parser::Message<'text>>;
 
     self_cell!(
@@ -38,17 +36,13 @@ use memmap2::Mmap;
 
 use self::fields::{FULL_PARSER, contain_parser_panic, strip_separator};
 
-/// A message's bytes: its span within the shared mapping.
 #[derive(Debug, Clone)]
 struct Source {
-    /// The mailbox mapping, shared with every message cut from it.
     contents: Arc<Mmap>,
-    /// Where the message lies in `contents`, separator line included.
     span: Range<usize>,
 }
 
 impl Source {
-    /// The message's bytes exactly as stored, separator line included.
     #[expect(
         clippy::expect_used,
         reason = "`span` comes from the validated index, which keeps every span inside the \
@@ -60,7 +54,6 @@ impl Source {
             .expect("a span from the validated index lies inside the mapping")
     }
 
-    /// The RFC 822 content: the bytes without the `From ` separator line.
     fn rfc822(&self) -> &[u8] {
         strip_separator(self.bytes())
     }
@@ -123,11 +116,8 @@ impl Attachment<'_> {
     reason = "MboxMessage is the frozen public name; the module stays message"
 )]
 pub struct MboxMessage {
-    /// The header-only parse, filled on first header access.
     head: OnceLock<Parsed>,
-    /// This message's bytes.
     source: Source,
-    /// The full MIME parse, filled on first body or attachment access.
     whole: OnceLock<Parsed>,
 }
 
@@ -154,8 +144,6 @@ impl MboxMessage {
         fields::addresses(self.head().and_then(mail_parser::Message::from))
     }
 
-    /// The parsed message to read header fields from: the full parse when it already produced a
-    /// message, else the header-only parse, made on first use. `None` when neither parsed.
     fn head(&self) -> Option<&mail_parser::Message<'_>> {
         self.whole
             .get()
@@ -197,7 +185,6 @@ impl MboxMessage {
         self.head()?.message_id()
     }
 
-    /// A message over `span` of `contents`; `span` must come from the validated index.
     pub(crate) const fn new(contents: Arc<Mmap>, span: Range<usize>) -> Self {
         Self {
             source: Source { contents, span },
@@ -213,7 +200,6 @@ impl MboxMessage {
         self.whole().is_some()
     }
 
-    /// Parses the header block alone.
     fn parse_head(&self) -> Parsed {
         Parsed::new(self.source.clone(), |source| {
             contain_parser_panic(|| FULL_PARSER.parse_headers(source.rfc822()))
@@ -242,7 +228,6 @@ impl MboxMessage {
         fields::addresses(self.head().and_then(mail_parser::Message::to))
     }
 
-    /// The full MIME parse, made on first use. `None` when nothing parsed.
     fn whole(&self) -> Option<&mail_parser::Message<'_>> {
         self.whole
             .get_or_init(|| {

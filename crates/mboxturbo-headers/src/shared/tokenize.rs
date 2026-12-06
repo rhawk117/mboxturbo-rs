@@ -1,9 +1,3 @@
-//! The shared header tokenizer: unfolding, comments, quoted strings and lossy decoding in one
-//! bounded pass.
-//!
-//! The scanner is a single loop over the bytes with an explicit depth counter for comment
-//! nesting, so hostile input cannot exhaust the stack.
-
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -26,12 +20,8 @@ pub enum TokenKind {
 /// One lexical unit of a header value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token<'src> {
-    /// What the token is.
     kind: TokenKind,
-    /// Byte offset in the original value where the token starts, at the opening delimiter
-    /// for quoted strings and comments.
     offset: usize,
-    /// The decoded text, borrowed when no unescaping, unfolding or lossy decoding was needed.
     text: Cow<'src, str>,
 }
 
@@ -57,32 +47,22 @@ impl Token<'_> {
     }
 }
 
-/// The two bracketing constructs that hold arbitrary content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Delim {
-    /// `( ... )`, which nests.
     Comment,
-    /// `" ... "`, which does not.
     Quote,
 }
 
-/// How one byte inside a [`Delim`] body is treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
-    /// A line break byte, dropped because folding is undone.
     Break,
-    /// A closing delimiter.
     Close,
-    /// A backslash, dropped together with taking the next byte literally.
     Escape,
-    /// An opening parenthesis inside a comment.
     Open,
-    /// Any other byte, kept as is.
     Plain,
 }
 
 impl Delim {
-    /// Classifies `byte` as it appears inside this construct.
     const fn classify(self, byte: u8) -> Class {
         match (byte, self) {
             (b'\\', _) => Class::Escape,
@@ -93,7 +73,6 @@ impl Delim {
         }
     }
 
-    /// The issue reported when this construct is still open at the end of the value.
     const fn unterminated(self) -> IssueKind {
         match self {
             Self::Comment => IssueKind::UnterminatedComment,
@@ -102,34 +81,23 @@ impl Delim {
     }
 }
 
-/// What the body scanner does after one byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
-    /// Move forward by this many bytes.
     Advance(usize),
-    /// The construct closed at the current byte.
     Closed,
 }
 
-/// The result of scanning the inside of a quoted string or comment.
 #[derive(Debug)]
 struct Body {
-    /// Whether the closing delimiter was found.
     closed: bool,
-    /// Current comment nesting depth; the outermost comment is depth 1.
     depth: usize,
-    /// Offset one past the last content byte.
     end: usize,
-    /// Offsets of content bytes that are dropped from the text, ascending.
     skips: Vec<usize>,
-    /// Offset of the content's first byte.
     start: usize,
-    /// Offset of the first parenthesis that exceeded [`MAX_COMMENT_DEPTH`].
     too_deep: Option<usize>,
 }
 
 impl Body {
-    /// Handles the closing delimiter at `pos`.
     const fn close(&mut self, pos: usize) -> Flow {
         self.depth = self.depth.saturating_sub(1);
         if self.depth > 0 {
@@ -140,7 +108,6 @@ impl Body {
         Flow::Closed
     }
 
-    /// Consumes the byte at `pos` under `delim` and says how far to move.
     fn feed(&mut self, byte: u8, pos: usize, delim: Delim) -> Flow {
         match delim.classify(byte) {
             Class::Close => self.close(pos),
@@ -151,7 +118,6 @@ impl Body {
         }
     }
 
-    /// Starts scanning the body whose content begins at `start`.
     const fn new(start: usize) -> Self {
         Self {
             closed: false,
@@ -163,7 +129,6 @@ impl Body {
         }
     }
 
-    /// Handles a nested opening parenthesis at `pos`.
     const fn open(&mut self, pos: usize) -> Flow {
         self.depth = self.depth.saturating_add(1);
         if self.depth > MAX_COMMENT_DEPTH && self.too_deep.is_none() {
@@ -172,27 +137,20 @@ impl Body {
         Flow::Advance(1)
     }
 
-    /// Drops the byte at `pos` from the text and advances by `step`.
     fn skip(&mut self, pos: usize, step: usize) -> Flow {
         self.skips.push(pos);
         Flow::Advance(step)
     }
 }
 
-/// The scanning state: a position in `bytes` and what has been found so far.
 struct Scanner<'src> {
-    /// The bounded input.
     bytes: &'src [u8],
-    /// Issues found so far.
     issues: Vec<Issue>,
-    /// Offset of the next unread byte.
     pos: usize,
-    /// Tokens found so far.
     tokens: Vec<Token<'src>>,
 }
 
 impl<'src> Scanner<'src> {
-    /// Scans one atom starting at the current position.
     fn atom(&mut self) {
         let start = self.pos;
         let rest = self.slice(start, self.bytes.len());
@@ -203,7 +161,6 @@ impl<'src> Scanner<'src> {
         self.push(TokenKind::Atom, start, text);
     }
 
-    /// The decoded text of `body`, borrowed when nothing was dropped.
     fn body_text(&mut self, body: &Body) -> Cow<'src, str> {
         let content = self.slice(body.start, body.end);
         if body.skips.is_empty() {
@@ -221,7 +178,6 @@ impl<'src> Scanner<'src> {
         Cow::Owned(String::from_utf8_lossy(&kept).into_owned())
     }
 
-    /// Scans a quoted string or comment starting at the current position.
     fn delimited(&mut self, delim: Delim) {
         let open = self.pos;
         let body = self.scan_body(open, delim);
@@ -248,12 +204,10 @@ impl<'src> Scanner<'src> {
         self.push(kind, open, text);
     }
 
-    /// Records a token.
     fn push(&mut self, kind: TokenKind, offset: usize, text: Cow<'src, str>) {
         self.tokens.push(Token { kind, offset, text });
     }
 
-    /// Walks the inside of the construct opened at `open`, up to its close or the end.
     fn scan_body(&self, open: usize, delim: Delim) -> Body {
         let mut body = Body::new(open.saturating_add(1));
         let mut pos = body.start;
@@ -267,19 +221,16 @@ impl<'src> Scanner<'src> {
         body
     }
 
-    /// The bytes in `start..end`, through [`slice_checked`].
     fn slice(&mut self, start: usize, end: usize) -> &'src [u8] {
         slice_checked(self.bytes, 0, start..end, &mut self.issues)
     }
 
-    /// Emits a one-byte special token and moves past it.
     fn special(&mut self, byte: u8) {
         let text = String::from_utf8_lossy(self.slice(self.pos, self.pos.saturating_add(1)));
         self.push(TokenKind::Special(byte), self.pos, text);
         self.pos = self.pos.saturating_add(1);
     }
 
-    /// Reads one token or skips one whitespace byte; false once the input is used up.
     fn step(&mut self) -> bool {
         let Some(&byte) = self.bytes.get(self.pos) else {
             return false;
@@ -295,12 +246,10 @@ impl<'src> Scanner<'src> {
     }
 }
 
-/// Whether `byte` is whitespace outside quoted strings and comments.
 const fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-/// Whether `byte` is a delimiter that forms its own [`TokenKind::Special`] token.
 const fn is_special(byte: u8) -> bool {
     matches!(
         byte,
@@ -308,12 +257,10 @@ const fn is_special(byte: u8) -> bool {
     )
 }
 
-/// Whether `byte` ends an atom.
 const fn ends_atom(byte: u8) -> bool {
     is_space(byte) || is_special(byte) || matches!(byte, b'"' | b'(')
 }
 
-/// Truncates `value` to [`MAX_HEADER_BYTES`], reporting the cut.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "shared with sibling parsers; `pub` would trip unreachable_pub"
@@ -330,10 +277,6 @@ pub(crate) fn bound(value: &[u8]) -> (&[u8], Vec<Issue>) {
     }
 }
 
-/// The bytes of `bytes` in `start..end`. Every caller derives both bounds from the input, so a
-/// range outside it means a broken cursor: it is reported as a [`IssueKind::MalformedEntry`] at
-/// `base + start`, where `base` is the offset of `bytes` in the whole value, and read as empty, so
-/// the parse goes on and the fault shows in the issues.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "shared with sibling parsers; `pub` would trip unreachable_pub"
@@ -355,7 +298,6 @@ pub(crate) fn slice_checked<'bytes>(
     slice
 }
 
-/// One [`IssueKind::InvalidUtf8`] issue for each invalid sequence in `bytes`.
 fn invalid_utf8_issues(bytes: &[u8]) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut offset = 0_usize;

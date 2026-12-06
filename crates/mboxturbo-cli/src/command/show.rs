@@ -1,5 +1,3 @@
-//! The `show` subcommand: writes one message's stored bytes to standard output.
-
 use std::borrow::Cow;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::PathBuf;
@@ -27,34 +25,24 @@ pub(crate) struct ShowArgs {
     raw: bool,
 }
 
-/// Where the message bytes go, which decides whether control bytes are made visible.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Target {
-    /// A terminal that would act on control bytes: they are written as visible escapes.
     Terminal,
-    /// A pipe, a file, or any target that was asked for the exact bytes.
     Verbatim,
 }
 
-/// Whether `--raw` was given.
 #[derive(Clone, Copy, Debug)]
 enum Raw {
-    /// The exact bytes were asked for.
     Asked,
-    /// No `--raw` flag.
     Unasked,
 }
 
-/// What standard output is connected to.
 #[derive(Clone, Copy, Debug)]
 enum Stdout {
-    /// A pipe, a file, or anything else that is not a terminal.
     Redirected,
-    /// A terminal.
     Terminal,
 }
 
-/// Escaped output only for a terminal the user has not asked to see raw bytes on.
 const fn target(raw: Raw, stdout: Stdout) -> Target {
     match (raw, stdout) {
         (Raw::Unasked, Stdout::Terminal) => Target::Terminal,
@@ -64,12 +52,6 @@ const fn target(raw: Raw, stdout: Stdout) -> Target {
     }
 }
 
-/// The bytes to write for `raw` on `target`.
-///
-/// A [`Target::Verbatim`] target gets `raw` borrowed unchanged. A [`Target::Terminal`] target gets
-/// ESC, DEL and every C0 control byte except tab, line feed and carriage return, every C1 control
-/// character (U+0080 to U+009F, as its UTF-8 bytes) and every byte that is not part of valid UTF-8
-/// as `\xNN` (lower case hex, one escape per byte); all other text is unchanged.
 fn render(raw: &[u8], target: Target) -> Cow<'_, [u8]> {
     if target == Target::Verbatim {
         return Cow::Borrowed(raw);
@@ -88,7 +70,6 @@ fn render(raw: &[u8], target: Target) -> Cow<'_, [u8]> {
     Cow::Owned(out)
 }
 
-/// Appends `character` to `out`, as one escape per UTF-8 byte when a terminal could act on it.
 fn push_character(out: &mut Vec<u8>, character: char) {
     let mut buffer = [0_u8; 4];
     let bytes = character.encode_utf8(&mut buffer).as_bytes();
@@ -101,8 +82,6 @@ fn push_character(out: &mut Vec<u8>, character: char) {
     }
 }
 
-/// Whether a terminal could act on `character`: DEL, a C0 control other than tab, LF and CR, or a
-/// C1 control.
 const fn is_dangerous(character: char) -> bool {
     matches!(
         character,
@@ -110,18 +89,10 @@ const fn is_dangerous(character: char) -> bool {
     )
 }
 
-/// Appends `byte` to `out` as a `\xNN` escape with lower case hex.
 fn push_escape(out: &mut Vec<u8>, byte: u8) {
     out.extend_from_slice(format!("\\x{byte:02x}").as_bytes());
 }
 
-/// Runs the `show` subcommand: one lookup after the mailbox is open.
-///
-/// # Errors
-///
-/// A [`Failure::Usage`] for `--json`, which cannot share standard output with the message, and a
-/// [`Failure::Core`] for a position at or past the message count, for everything opening the
-/// mailbox refuses, and for a write to standard output that fails.
 pub(crate) fn run(args: &ShowArgs, report: Report, feedback: Feedback) -> Result<(), Failure> {
     if report == Report::Events {
         return Err(Failure::Usage(

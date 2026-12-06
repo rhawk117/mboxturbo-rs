@@ -1,4 +1,3 @@
-//! `Mailbox` and its iterators: wrappers that release the interpreter while Rust works.
 #![expect(
     clippy::multiple_inherent_impl,
     reason = "#[pymethods] must sit alone in its impl block, and the crate-internal helpers \
@@ -31,33 +30,26 @@ use crate::export::{MailboxColumnSelection, select_columns};
 use crate::message::PyMboxMessage;
 use crate::policy::SelectionOptions;
 
-/// Whether dropping an open `Mailbox` warns; cleared for good by `disable_memory_leak_warnings`.
 static LEAK_WARNINGS: AtomicBool = AtomicBool::new(true);
 
-/// The advice every unclosed-mailbox warning ends with.
 const LEAK_ADVICE: &str = concat!(
     "open it with `with Mailbox(...)` or call close(); ",
     "mboxturbo.disable_memory_leak_warnings() silences this",
 );
 
-/// The warning text used when the path cannot be put in a C string (it holds a NUL byte).
 const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)` or call close(); \
     mboxturbo.disable_memory_leak_warnings() silences this";
 
-/// A mailbox mapping shared between a handle and the iterators and messages taken from it.
 type Shared = Arc<mboxturbo::Mailbox>;
 
-/// The mapping a handle owns, emptied by `close`; later readers get `ValueError`.
 #[derive(Debug)]
 struct Slot(RwLock<Option<Shared>>);
 
 impl Slot {
-    /// Drops this handle's reference; clearing twice is harmless.
     fn clear(&self) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    /// A new reference to the mapping, or `ValueError` once the handle is closed.
     fn get(&self) -> PyResult<Shared> {
         self.0
             .read()
@@ -67,7 +59,6 @@ impl Slot {
             .ok_or_else(closed)
     }
 
-    /// Whether the handle still holds its mapping.
     fn is_open(&self) -> bool {
         self.0
             .read()
@@ -76,12 +67,10 @@ impl Slot {
     }
 }
 
-/// A position that threads advance atomically, so each claims a distinct range of messages.
 #[derive(Debug)]
 struct Cursor(AtomicUsize);
 
 impl Cursor {
-    /// Claims `step` positions and returns the first; the position saturates at `usize::MAX`.
     #[expect(
         clippy::disallowed_methods,
         reason = "the update closure always returns Some, so try_update never returns Err and \
@@ -95,12 +84,10 @@ impl Cursor {
             .unwrap_or_else(identity)
     }
 
-    /// A cursor at the first message.
     const fn new() -> Self {
         Self(AtomicUsize::new(0))
     }
 
-    /// The position the next claim starts at.
     fn position(&self) -> usize {
         self.0.load(Ordering::Relaxed)
     }
@@ -120,16 +107,11 @@ impl Cursor {
 #[pyclass(frozen, sequence, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Mailbox {
-    /// The mbox path as the caller gave it, named by the unclosed warning.
     path: PathBuf,
-    /// The mapping, or nothing once closed.
     slot: Slot,
 }
 
 impl Drop for Mailbox {
-    /// Warns with `ResourceWarning` naming the path when the handle is dropped still open and
-    /// warnings are on; a warning filter that turns it into an error reports it as unraisable,
-    /// since a destructor cannot raise.
     fn drop(&mut self) {
         if !LEAK_WARNINGS.load(Ordering::Relaxed) || !self.slot.is_open() {
             return;
@@ -146,8 +128,6 @@ impl Drop for Mailbox {
 }
 
 impl Mailbox {
-    /// The first position in `range` whose raw bytes are `item`'s, or `None` when `item` is no
-    /// message or none matches.
     fn find(&self, item: &Bound<'_, PyAny>, range: Range<usize>) -> PyResult<Option<usize>> {
         let mailbox = self.slot.get()?;
         let Ok(message) = item.cast::<PyMboxMessage>() else {
@@ -324,9 +304,7 @@ impl Mailbox {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct MessageIterator {
-    /// The next message to hand out.
     cursor: Cursor,
-    /// The mapping the messages are read from.
     mailbox: Shared,
 }
 
@@ -355,11 +333,8 @@ impl MessageIterator {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct BatchIterator {
-    /// The first message of the next batch.
     cursor: Cursor,
-    /// The mapping the batches are parsed from.
     mailbox: Shared,
-    /// Messages per batch; always positive.
     size: usize,
 }
 
@@ -390,11 +365,8 @@ impl BatchIterator {
 /// distinct message.
 #[pyclass(frozen, module = "mboxturbo")]
 pub(crate) struct ReversedIterator {
-    /// How many messages have been claimed from the end.
     cursor: Cursor,
-    /// The mapping iterated.
     mailbox: Shared,
-    /// The message count when the iterator was made.
     remaining: usize,
 }
 
@@ -413,7 +385,6 @@ impl ReversedIterator {
     }
 }
 
-/// The messages a slice selects, in slice order.
 #[expect(
     clippy::disallowed_methods,
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
@@ -434,13 +405,10 @@ fn select(
     )
 }
 
-/// The `IndexError` for a position outside the mailbox.
 fn out_of_range() -> PyErr {
     PyIndexError::new_err("mailbox index out of range")
 }
 
-/// Maps a position too large for `isize` to `IndexError`, since no mailbox is that long;
-/// any other conversion error passes through.
 fn overflow_as_out_of_range(py: Python<'_>, error: PyErr) -> PyErr {
     if error.is_instance_of::<PyOverflowError>(py) {
         return out_of_range();
@@ -448,8 +416,6 @@ fn overflow_as_out_of_range(py: Python<'_>, error: PyErr) -> PyErr {
     error
 }
 
-/// The absolute position `position` names in a mailbox of `len` messages, counting negative
-/// positions from the end, or `None` when it falls outside `0..len`.
 #[expect(
     clippy::disallowed_methods,
     reason = "None here means out of range, which the caller raises as IndexError: a len beyond \
@@ -465,7 +431,6 @@ fn resolve(position: isize, len: usize) -> Option<usize> {
         .filter(|&resolved| resolved < len)
 }
 
-/// A Python slice bound `at` (negative counts from the end) clamped to `0..=len`.
 fn clamp(at: isize, len: usize) -> usize {
     if at >= 0 {
         return at.unsigned_abs().min(len);
@@ -503,7 +468,6 @@ pub(crate) fn disable_memory_leak_warnings() {
     LEAK_WARNINGS.store(false, Ordering::Relaxed);
 }
 
-/// The sidecar index beside `mbox`: its path with `.mbxidx` appended.
 fn sidecar(mbox: &Path) -> PathBuf {
     let mut name = mbox.as_os_str().to_owned();
     name.push(".mbxidx");

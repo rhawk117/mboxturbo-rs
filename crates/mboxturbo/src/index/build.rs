@@ -1,5 +1,3 @@
-//! The build path: streaming a mailbox scan into the encoded index file.
-
 use std::io;
 
 use memmap2::Mmap;
@@ -11,31 +9,17 @@ use super::{BlockSize, Fingerprint, date};
 use crate::hint;
 use crate::width::widen;
 
-/// Encodes the messages whose starts arrive window by window, keeping only one block of starts
-/// and dates in memory beside the window in hand.
-///
-/// A window's last message has no successor yet, so it waits in `carry` until the next window
-/// supplies the start its slice runs to.
 struct Streamer<'sink> {
-    /// The start of the newest message, whose end is not known yet.
     carry: Option<usize>,
-    /// The mailbox the starts point into.
     contents: &'sink [u8],
-    /// Dates of the messages in `starts`.
     dates: Vec<Option<i64>>,
-    /// Whether dating a window uses the rayon pool.
     parallelism: Parallelism,
-    /// Messages in a full block.
     per_block: usize,
-    /// Starts of the messages not yet pushed to `writer`.
     starts: Vec<u64>,
-    /// The index file being written.
     writer: Writer<&'sink mut io::Cursor<Vec<u8>>>,
 }
 
 impl Streamer<'_> {
-    /// Takes the next window of ascending starts, dating every message whose successor is now
-    /// known and pushing each block that fills.
     fn feed(&mut self, window: Vec<usize>) -> io::Result<()> {
         let run: Vec<usize> = self.carry.take().into_iter().chain(window).collect();
         let Some((&last, head)) = run.split_last() else {
@@ -48,7 +32,6 @@ impl Streamer<'_> {
         self.flush_full()
     }
 
-    /// Dates the newest message to the end of the mailbox and pushes the final block.
     fn finish(mut self) -> io::Result<()> {
         if let Some(last) = self.carry.take() {
             self.dates
@@ -62,7 +45,6 @@ impl Streamer<'_> {
         self.writer.finish().map(|_count| ())
     }
 
-    /// Pushes every full block of `starts` and `dates` and keeps the remainder.
     fn flush_full(&mut self) -> io::Result<()> {
         let starts = self.starts.chunks_exact(self.per_block);
         let dates = self.dates.chunks_exact(self.per_block);
@@ -76,8 +58,6 @@ impl Streamer<'_> {
     }
 }
 
-/// Dates in unix seconds of every message of `run` but the last, each running to the next start,
-/// `None` for a message without a parsable Date header.
 fn dates_before_last(
     contents: &[u8],
     run: &[usize],
@@ -94,7 +74,6 @@ fn dates_before_last(
     }
 }
 
-/// The index file for `contents` with blocks of `block_size.entries()` messages, with its header.
 #[expect(
     clippy::expect_used,
     reason = "the scanner's starts ascend below the mailbox length and a file the writer \
@@ -116,7 +95,6 @@ pub(super) fn encoded(
     (bytes, layout)
 }
 
-/// Date of the message at `start..end` of `contents`, an error when the range is not inside it.
 fn message_date(contents: &[u8], start: usize, end: usize) -> io::Result<Option<i64>> {
     contents
         .get(start..end)
@@ -124,11 +102,6 @@ fn message_date(contents: &[u8], start: usize, end: usize) -> io::Result<Option<
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a message starts past the end"))
 }
 
-/// The index file for the messages whose starts `windows` yields in order, as bytes.
-///
-/// # Errors
-///
-/// An error when a start lies past the end of `contents`.
 #[expect(
     clippy::too_many_arguments,
     reason = "five inputs against the bound of four: the writer's fingerprint and block shift, \
@@ -175,7 +148,6 @@ mod tests {
     use super::{BlockSize, Fingerprint, stream};
     use crate::width::widen;
 
-    /// `format::encode` over the whole scan, the reference the streaming build must match.
     fn reference(contents: &[u8], fingerprint: Fingerprint, block_size: BlockSize) -> Vec<u8> {
         let starts = scan::find_message_starts(contents);
         let dates: Vec<Option<i64>> = starts

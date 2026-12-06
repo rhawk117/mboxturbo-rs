@@ -1,5 +1,3 @@
-//! The Parquet sink of the export driver.
-
 use std::io;
 
 use arrow_array::RecordBatch;
@@ -15,9 +13,7 @@ use crate::pipeline::Compression;
 use crate::sink::encode::write_stream;
 use crate::sink::staging::{DestinationKind, Staged};
 
-/// Rows per row group: 16 batches of the default 8192.
 const ROW_GROUP_ROWS: usize = 0x0002_0000;
-/// Batches per row group when the row group is sized from the batch size.
 const ROW_GROUP_BATCHES: usize = 16;
 
 /// Writes the exported columns as one Parquet file.
@@ -31,11 +27,8 @@ const ROW_GROUP_BATCHES: usize = 16;
 /// [`Exporter::finish`] returns the footer's size.
 #[derive(Debug)]
 pub struct ParquetExporter {
-    /// Page compression.
     compression: Compression,
-    /// The most rows in one row group.
     row_group_rows: usize,
-    /// The encoder, created by `begin` and holding at most the unwritten tail of the file.
     writer: Option<ArrowWriter<Vec<u8>>>,
 }
 
@@ -47,7 +40,6 @@ impl ParquetExporter {
         self.row_group_rows(batch_size.saturating_mul(ROW_GROUP_BATCHES))
     }
 
-    /// The encoder, or a failure when the driver skipped `begin`.
     fn encoder(&mut self, staged: &Staged) -> Result<&mut ArrowWriter<Vec<u8>>, MboxTurboError> {
         self.writer.as_mut().ok_or_else(|| {
             parquet_failure(
@@ -115,7 +107,6 @@ impl Exporter for ParquetExporter {
     }
 }
 
-/// Moves the bytes the encoder has finished into the staged destination and returns how many.
 fn drain(writer: &mut ArrowWriter<Vec<u8>>, staged: &mut Staged) -> Result<u64, MboxTurboError> {
     let pending = writer.inner_mut();
     let bytes = write_stream(staged, pending)?;
@@ -123,8 +114,6 @@ fn drain(writer: &mut ArrowWriter<Vec<u8>>, staged: &mut Staged) -> Result<u64, 
     Ok(bytes)
 }
 
-/// Maps the public [`Compression`] choice to the Parquet writer's codec (Zstd at its default
-/// level).
 fn parquet_compression(compression: Compression) -> ParquetCompression {
     match compression {
         Compression::Zstd => ParquetCompression::ZSTD(ZstdLevel::default()),
@@ -133,9 +122,6 @@ fn parquet_compression(compression: Compression) -> ParquetCompression {
     }
 }
 
-/// A Parquet failure on the destination `staged` writes to: [`MboxTurboError::Parquet`] naming
-/// the file, or, for a stream, which this sink does not accept and has no path to name, a
-/// [`MboxTurboError::Stream`] carrying the failure.
 fn parquet_failure(staged: &Staged, source: ParquetError) -> MboxTurboError {
     match staged.target() {
         Some(path) => MboxTurboError::Parquet {

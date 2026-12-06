@@ -1,11 +1,3 @@
-//! Parser for the `Received` headers of a message (RFC 5321 section 4.4).
-//!
-//! Each header is tokenized once. The text before the first top-level `;` is cut into words
-//! and comments (touching atoms and delimiters such as `<user@example.com>` or
-//! `[192.0.2.1]` form one word), the words are sorted into the `from`, `by`, `with`, `id` and
-//! `for` clauses, and the text after the `;` is the date. The hops are then put in path
-//! order and each is compared with the one before it.
-
 mod date;
 
 use std::borrow::Cow;
@@ -20,7 +12,6 @@ use crate::shared::{
     Cap, Issue, IssueKind, MAX_RECEIVED_HOPS, Parsed, Token, TokenKind, TrustSet, bound, tokenize,
 };
 
-/// Clause keywords, matched ASCII case-insensitively. `via` names a clause nothing reads.
 static KEYWORDS: [(&str, Clause); 6] = [
     ("by", Clause::By),
     ("for", Clause::For),
@@ -30,49 +21,32 @@ static KEYWORDS: [(&str, Clause); 6] = [
     ("with", Clause::With),
 ];
 
-/// The clause a run of words belongs to.
 #[derive(Debug, Clone, Copy)]
 enum Clause {
-    /// `by`, the receiving host.
     By,
-    /// `for`, the envelope recipient.
     For,
-    /// `from`, the sending host.
     From,
-    /// `id`, the receiver's queue id.
     Id,
-    /// Words before the first keyword and the `via` clause, which nothing reads.
     Other,
-    /// `with`, the protocol.
     With,
 }
 
-/// Whether an [`Item`] is a parenthesised comment or a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemKind {
-    /// A parenthesised comment, text without the outer parentheses.
     Comment,
-    /// An atom, quoted string or run of touching atoms and delimiters.
     Word,
 }
 
-/// Where a hop's client address was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddressSource {
-    /// A `[literal]` word, which Postfix, Sendmail and Exchange fill with the HELO the client
-    /// sent, so the sender chose it.
     Claimed,
-    /// A `from` comment, where the receiving MTA writes the address it accepted the
-    /// connection from. Only this source can make a sender trusted.
     Recorded,
 }
 
 /// The TLS details a receiver wrote in a comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tls<'src> {
-    /// The cipher suite, when the comment names one.
     cipher: Option<Cow<'src, str>>,
-    /// The protocol version, such as `TLSv1.3` or `TLS1_2`.
     version: Cow<'src, str>,
 }
 
@@ -94,29 +68,17 @@ impl Tls<'_> {
 /// carry it; a header with none of them (`(qmail 4242 invoked by uid 1000)`) still makes a hop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hop<'src> {
-    /// The first word after `by`.
     by_host: Option<Cow<'src, str>>,
-    /// The date after the `;`, when it could be read.
     date: Option<Instant>,
-    /// Seconds from the previous hop's date to this one's; set when both dates were read.
     delay_seconds: Option<i64>,
-    /// The first comment after `from`, usually the helo name and reverse lookup.
     from_comment: Option<Cow<'src, str>>,
-    /// The first word after `from`.
     from_host: Option<Cow<'src, str>>,
-    /// Position of this hop's header in the slice given to [`parse_received_hops`].
     header_index: usize,
-    /// The first word after `id`.
     id: Option<Cow<'src, str>>,
-    /// The client address read from the `from` clause, and whether the receiver recorded it.
     ip: Option<(IpAddr, AddressSource)>,
-    /// The words after `with`, joined by single spaces.
     protocol: Option<Cow<'src, str>>,
-    /// The first word after `for`, without angle brackets.
     recipient: Option<Cow<'src, str>>,
-    /// Byte offset of the `;` in the header, or the header length when there is none.
     semicolon: usize,
-    /// The TLS details from the first comment that has a version.
     tls: Option<Tls<'src>>,
 }
 
@@ -209,9 +171,7 @@ impl Hop<'_> {
 /// The hops of a message in path order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedHops<'src> {
-    /// Index into `hops` of the first external hop.
     first_external: Option<usize>,
-    /// The hops, oldest first.
     hops: Vec<Hop<'src>>,
 }
 
@@ -231,36 +191,24 @@ impl<'src> ReceivedHops<'src> {
     }
 }
 
-/// One comment or word of a header, with where it starts.
 #[derive(Debug)]
 struct Item<'src> {
-    /// Whether this is a comment or a word.
     kind: ItemKind,
-    /// Byte offset of the item in the header, at the opening delimiter for comments.
     offset: usize,
-    /// The decoded text.
     text: Cow<'src, str>,
 }
 
-/// The items of each clause, in header order.
 #[derive(Debug, Default)]
 struct Clauses<'item, 'src> {
-    /// Items after `by`.
     by: Vec<&'item Item<'src>>,
-    /// Items after `for`.
     for_clause: Vec<&'item Item<'src>>,
-    /// Items after `from`.
     from: Vec<&'item Item<'src>>,
-    /// Items after `id`.
     id: Vec<&'item Item<'src>>,
-    /// Items nothing reads.
     other: Vec<&'item Item<'src>>,
-    /// Items after `with`.
     with: Vec<&'item Item<'src>>,
 }
 
 impl<'item, 'src> Clauses<'item, 'src> {
-    /// Sorts `items` into clauses; a word that is a keyword starts the next clause.
     fn collect(items: &'item [Item<'src>]) -> Self {
         let mut clauses = Self::default();
         let mut current = Clause::Other;
@@ -273,7 +221,6 @@ impl<'item, 'src> Clauses<'item, 'src> {
         clauses
     }
 
-    /// The list that holds the items of `clause`.
     const fn slot(&mut self, clause: Clause) -> &mut Vec<&'item Item<'src>> {
         match clause {
             Clause::By => &mut self.by,
@@ -286,7 +233,6 @@ impl<'item, 'src> Clauses<'item, 'src> {
     }
 }
 
-/// The clause a keyword word opens, or `None` for any other item.
 fn keyword(item: &Item<'_>) -> Option<Clause> {
     if item.kind != ItemKind::Word {
         return None;
@@ -297,19 +243,16 @@ fn keyword(item: &Item<'_>) -> Option<Clause> {
         .map(|&(_, clause)| clause)
 }
 
-/// Whether `token` is a plain atom or delimiter that can join a neighbour into one word.
 const fn is_plain(token: &Token<'_>) -> bool {
     matches!(token.kind(), TokenKind::Atom | TokenKind::Special(_))
 }
 
-/// Whether `next` starts exactly where `prev` ends and both are plain.
 fn joins(prev: &Token<'_>, next: &Token<'_>) -> bool {
     is_plain(prev)
         && is_plain(next)
         && prev.offset().checked_add(prev.text().len()) == Some(next.offset())
 }
 
-/// Whether the concatenation of `parts` is exactly `raw`.
 fn is_concat<'tok>(raw: &str, parts: impl Iterator<Item = &'tok str>) -> bool {
     let mut rest = raw;
     for part in parts {
@@ -321,8 +264,6 @@ fn is_concat<'tok>(raw: &str, parts: impl Iterator<Item = &'tok str>) -> bool {
     rest.is_empty()
 }
 
-/// The concatenation of `parts`, borrowed from `value` at `start` when the bytes there are
-/// exactly that text and copied when unfolding or lossy decoding changed it.
 fn source_text<'src, 'tok>(
     value: &'src [u8],
     start: usize,
@@ -341,7 +282,6 @@ fn source_text<'src, 'tok>(
     Cow::Owned(parts.collect())
 }
 
-/// Turns a run of touching tokens, or one comment or quoted string, into an item.
 fn item<'src>(value: &'src [u8], run: &[Token<'_>]) -> Option<Item<'src>> {
     let first = run.first()?;
     let (kind, start) = match first.kind() {
@@ -356,7 +296,6 @@ fn item<'src>(value: &'src [u8], run: &[Token<'_>]) -> Option<Item<'src>> {
     })
 }
 
-/// Splits `tokens` at the first top-level `;`: the tokens before it and the offset of the `;`.
 fn split_at_semicolon<'run, 'src>(
     tokens: &'run [Token<'src>],
 ) -> (&'run [Token<'src>], Option<usize>) {
@@ -369,7 +308,6 @@ fn split_at_semicolon<'run, 'src>(
         })
 }
 
-/// The first word among `items`.
 fn first_word<'src>(items: &[&Item<'src>]) -> Option<Cow<'src, str>> {
     items
         .iter()
@@ -377,7 +315,6 @@ fn first_word<'src>(items: &[&Item<'src>]) -> Option<Cow<'src, str>> {
         .map(|item| item.text.clone())
 }
 
-/// The first comment among `items`.
 fn first_comment<'src>(items: &[&Item<'src>]) -> Option<Cow<'src, str>> {
     items
         .iter()
@@ -385,7 +322,6 @@ fn first_comment<'src>(items: &[&Item<'src>]) -> Option<Cow<'src, str>> {
         .map(|item| item.text.clone())
 }
 
-/// All words among `items` joined by single spaces.
 fn joined_words<'src>(items: &[&Item<'src>]) -> Option<Cow<'src, str>> {
     let words: Vec<&Item<'src>> = items
         .iter()
@@ -404,7 +340,6 @@ fn joined_words<'src>(items: &[&Item<'src>]) -> Option<Cow<'src, str>> {
     }
 }
 
-/// `text` without the angle brackets around an address.
 fn unbracket(text: Cow<'_, str>) -> Cow<'_, str> {
     match text {
         Cow::Borrowed(whole) => Cow::Borrowed(whole.trim_matches(['<', '>'])),
@@ -412,7 +347,6 @@ fn unbracket(text: Cow<'_, str>) -> Cow<'_, str> {
     }
 }
 
-/// `text` as an address, after an optional `IPv6:` tag; `None` when it is not one.
 #[expect(
     clippy::disallowed_methods,
     reason = "text that is not an address means the clause carries no address, which is None"
@@ -427,14 +361,12 @@ fn parse_ip(text: &str) -> Option<IpAddr> {
     untagged.parse().ok()
 }
 
-/// Whether `text` is a qmail `HELO name` comment, which repeats the client's claim.
 fn is_helo_comment(text: &str) -> bool {
     text.split_ascii_whitespace()
         .next()
         .is_some_and(|first| first.eq_ignore_ascii_case("HELO"))
 }
 
-/// Whether the text before a `[` ends in an Exim `helo=` tag, so the literal is a claim.
 fn ends_in_helo_tag(before: &str) -> bool {
     before
         .rsplit(|ch: char| ch == ',' || ch.is_ascii_whitespace())
@@ -442,7 +374,6 @@ fn ends_in_helo_tag(before: &str) -> bool {
         .is_some_and(|last| last.eq_ignore_ascii_case("helo="))
 }
 
-/// The first `[bracketed]` address in `text` that is not tagged `helo=`.
 fn bracketed_ip(text: &str) -> Option<IpAddr> {
     let mut rest = text;
     while let Some((before, after)) = rest.split_once('[') {
@@ -457,8 +388,6 @@ fn bracketed_ip(text: &str) -> Option<IpAddr> {
     None
 }
 
-/// The address the receiver recorded in a comment: the first one in `[brackets]` that is not
-/// tagged `helo=`, else the whole text. A qmail `(HELO ...)` comment records none.
 fn comment_ip(text: &str) -> Option<IpAddr> {
     if is_helo_comment(text) {
         return None;
@@ -466,7 +395,6 @@ fn comment_ip(text: &str) -> Option<IpAddr> {
     bracketed_ip(text).or_else(|| parse_ip(text))
 }
 
-/// The address of a `[literal]` word; an unreadable literal is reported at the word.
 fn word_ip(item: &Item<'_>, issues: &mut Vec<Issue>) -> Option<IpAddr> {
     let inner = item.text.strip_prefix('[')?.strip_suffix(']')?;
     let ip = parse_ip(inner);
@@ -476,8 +404,6 @@ fn word_ip(item: &Item<'_>, issues: &mut Vec<Issue>) -> Option<IpAddr> {
     ip
 }
 
-/// The client address of the `from` clause: the first one a comment records, else the first
-/// `[literal]` word. The words are read either way, so an unreadable literal is reported.
 fn from_ip(items: &[&Item<'_>], issues: &mut Vec<Issue>) -> Option<(IpAddr, AddressSource)> {
     let claimed = items
         .iter()
@@ -492,7 +418,6 @@ fn from_ip(items: &[&Item<'_>], issues: &mut Vec<Issue>) -> Option<(IpAddr, Addr
         .or_else(|| claimed.map(|ip| (ip, AddressSource::Claimed)))
 }
 
-/// Byte ranges of the pieces of `text` split at ASCII whitespace and commas.
 fn pieces(text: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut position = 0_usize;
@@ -506,7 +431,6 @@ fn pieces(text: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// The range of the value of the first `prefix`-tagged piece, such as `version=TLS1_2`.
 fn prefixed(text: &str, ranges: &[Range<usize>], prefix: &str) -> Option<Range<usize>> {
     ranges.iter().find_map(|range| {
         let rest = text.get(range.clone())?.strip_prefix(prefix)?;
@@ -515,7 +439,6 @@ fn prefixed(text: &str, ranges: &[Range<usize>], prefix: &str) -> Option<Range<u
     })
 }
 
-/// The range of the piece after the first piece equal to `word`, ignoring ASCII case.
 fn following(text: &str, ranges: &[Range<usize>], word: &str) -> Option<Range<usize>> {
     ranges.windows(2).find_map(|pair| {
         let [head, next] = pair else {
@@ -527,7 +450,6 @@ fn following(text: &str, ranges: &[Range<usize>], word: &str) -> Option<Range<us
     })
 }
 
-/// The part of `text` at `range`, borrowed from the source when `text` is.
 fn sub<'src>(text: &Cow<'src, str>, range: Range<usize>) -> Option<Cow<'src, str>> {
     match text {
         Cow::Borrowed(whole) => (*whole).get(range).map(Cow::Borrowed),
@@ -535,7 +457,6 @@ fn sub<'src>(text: &Cow<'src, str>, range: Range<usize>) -> Option<Cow<'src, str
     }
 }
 
-/// The TLS details in one comment; it needs a version.
 fn comment_tls<'src>(text: &Cow<'src, str>) -> Option<Tls<'src>> {
     let ranges = pieces(text);
     let version =
@@ -547,7 +468,6 @@ fn comment_tls<'src>(text: &Cow<'src, str>) -> Option<Tls<'src>> {
     })
 }
 
-/// The TLS details of the first comment in the header that has them.
 fn header_tls<'src>(items: &[Item<'src>]) -> Option<Tls<'src>> {
     items
         .iter()
@@ -555,8 +475,6 @@ fn header_tls<'src>(items: &[Item<'src>]) -> Option<Tls<'src>> {
         .find_map(|item| comment_tls(&item.text))
 }
 
-/// The date after the `;` at `semicolon` and its issues, offset into the header. A header with
-/// no `;` has no date and is reported at its end.
 fn read_date(value: &[u8], semicolon: Option<usize>) -> (Option<Instant>, Vec<Issue>) {
     let Some(offset) = semicolon else {
         return (
@@ -575,8 +493,6 @@ fn read_date(value: &[u8], semicolon: Option<usize>) -> (Option<Instant>, Vec<Is
     (date, shifted)
 }
 
-/// Reads one header into a hop and the issues found in it. Only the first
-/// [`crate::MAX_HEADER_BYTES`] bytes are read, with one issue for the cut.
 fn parse_hop(index: usize, header: &[u8]) -> (Hop<'_>, Vec<Issue>) {
     let (value, cut) = bound(header);
     let (tokens, mut issues) = tokenize(value).into_parts();
@@ -610,7 +526,6 @@ fn parse_hop(index: usize, header: &[u8]) -> (Hop<'_>, Vec<Issue>) {
     (hop, issues)
 }
 
-/// Sets each hop's delay from the hop before it, and reports a negative one at its `;`.
 fn link_delays(hops: &mut [Hop<'_>]) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut previous = None;
@@ -629,15 +544,10 @@ fn link_delays(hops: &mut [Hop<'_>]) -> Vec<Issue> {
     issues
 }
 
-/// Whether `hop` names a sender, by host or address.
 const fn has_sender(hop: &Hop<'_>) -> bool {
     hop.from_host.is_some() || hop.ip.is_some()
 }
 
-/// Whether `hop` was received by a trusted host from a sender that is not trusted. The sender
-/// is judged only by the address the receiver recorded: the `from` word and a `[literal]` are
-/// what the client sent in its HELO, so they cannot make it trusted, and a hop that records
-/// no address counts as an untrusted sender.
 fn crosses_boundary(hop: &Hop<'_>, trust: &TrustSet) -> bool {
     let received_by_us = hop
         .by_host()
@@ -733,7 +643,6 @@ mod tests {
         " Tue, 03 Nov 2026 01:02:04 -0800 (PST)"
     );
 
-    /// A forged hop the sender wrote below its real boundary hop, claiming a trusted receiver.
     const FORGED_BELOW: &str =
         "from x.example.net ([198.51.100.66]) by mx.example.com; 3 Nov 2026 10:00:00 +0000";
 
@@ -1029,7 +938,6 @@ mod tests {
         );
     }
 
-    /// `first_external` of the real boundary hop `boundary` over [`FORGED_BELOW`].
     fn first_external_over_a_forged_hop(boundary: &str) -> Option<usize> {
         let set = trusting_our_servers();
         parse(&[boundary, FORGED_BELOW], Some(&set))

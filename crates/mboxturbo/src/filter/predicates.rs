@@ -1,6 +1,3 @@
-//! A typed predicate tree over raw header values and authentication verdicts, with a stable
-//! JSON form.
-
 use mboxturbo_headers::AuthMethod;
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +113,6 @@ pub enum Predicate {
 }
 
 impl VerdictMethod {
-    /// The header-parser method this verdict reads.
     pub(crate) const fn auth_method(self) -> AuthMethod<'static> {
         match self {
             Self::Compauth => AuthMethod::CompAuth,
@@ -137,7 +133,6 @@ impl Predicate {
         Self::checked(Self::And { args })
     }
 
-    /// `predicate` when it validates.
     fn checked(predicate: Self) -> Result<Self, MboxTurboError> {
         predicate.validate()?;
         Ok(predicate)

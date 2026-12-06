@@ -1,47 +1,32 @@
-//! Which `Authentication-Results` header a verdict may be read from: the trust decision shared
-//! by the `auth_results` and `verdict_*` columns and the verdict predicates.
-
 use mboxturbo_headers::{
     AuthMethod, AuthenticationResults, Issue, ResInfo, TrustSet, TrustStatus,
     parse_authentication_results, parse_received_hops,
 };
 
-/// The `Authentication-Results` header name, lowercase.
 pub(crate) const AUTHENTICATION_RESULTS: &str = "authentication-results";
 
-/// The `Received` header name, lowercase.
 pub(crate) const RECEIVED: &str = "received";
 
-/// One `Authentication-Results` header with the trust its authserv-id and position earn.
 pub(crate) struct DecidedResults<'mail> {
-    /// The issues the parse reported, in the order the parser found them.
     issues: Vec<Issue>,
-    /// The parsed header, with the trust each of its results earned.
     results: AuthenticationResults<'mail>,
-    /// Whether the header is trusted, from [`decide_status`].
     status: TrustStatus,
 }
 
 impl<'mail> DecidedResults<'mail> {
-    /// The issues the parse reported, in the order the parser found them.
     pub(crate) fn issues(&self) -> &[Issue] {
         &self.issues
     }
 
-    /// The parsed header, with the trust each of its results earned.
     pub(crate) const fn results(&self) -> &AuthenticationResults<'mail> {
         &self.results
     }
 
-    /// Whether the header is trusted.
     pub(crate) const fn status(&self) -> TrustStatus {
         self.status
     }
 }
 
-/// Every `Authentication-Results` header of `mail` in header order, each with its trust.
-///
-/// The one place that decides trust for the `auth_results` flag and the verdict columns.
 pub(crate) fn decide_results<'bytes>(
     headers: impl IntoIterator<Item = (&'bytes [u8], &'bytes [u8])>,
     trust: Option<&TrustSet>,
@@ -74,7 +59,6 @@ pub(crate) fn decide_results<'bytes>(
         .collect()
 }
 
-/// The first `method` entry of the topmost trusted header in `decided` that has one.
 pub(crate) fn trusted_entry<'decided, 'mail>(
     decided: &'decided [DecidedResults<'mail>],
     method: &AuthMethod<'_>,
@@ -91,11 +75,6 @@ pub(crate) fn trusted_entry<'decided, 'mail>(
         })
 }
 
-/// Whether the topmost trusted `Authentication-Results` entry for `method` among `headers`
-/// (name and raw value pairs, in order) reads `word`, as [`VerdictColumn`] would write it.
-///
-/// Only `Authentication-Results` and `Received` headers are read; other pairs are ignored.
-/// Without a trust set nothing is trusted, so the answer is `false`.
 pub(crate) fn verdict_is<'bytes>(
     headers: impl IntoIterator<Item = (&'bytes [u8], &'bytes [u8])>,
     method: &AuthMethod<'_>,
@@ -106,9 +85,6 @@ pub(crate) fn verdict_is<'bytes>(
     trusted_entry(&decided, method).is_some_and(|entry| entry.result().name() == word)
 }
 
-/// The trust of `results`, which sits at header `position`: by authserv-id as the parser says,
-/// except that an id-less header is trusted when the set opts in, a first external hop exists
-/// at header position `boundary` and the header sits above it.
 fn decide_status(
     results: &AuthenticationResults<'_>,
     position: usize,
@@ -127,8 +103,6 @@ fn decide_status(
     }
 }
 
-/// The header position of the `Received` header of the first external hop, when there is one.
-/// `received` holds the position and raw value of every `Received` header in header order.
 fn first_external_position(received: &[(usize, &[u8])], trust: &TrustSet) -> Option<usize> {
     let values: Vec<&[u8]> = received.iter().map(|&(_, value)| value).collect();
     // The hop issues are not lost: they surface through the `received_hops` column.

@@ -1,5 +1,3 @@
-//! The Python exception hierarchy and the mapping from core errors onto it.
-
 use pyo3::exceptions::{PyException, PyFileExistsError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::{create_exception, intern};
@@ -29,11 +27,6 @@ create_exception!(
     "An export was stopped by a cancel token, Ctrl-C or a raising progress callback."
 );
 
-/// The Python exception for a core error: `OSError` (with `filename`) for I/O, the matching
-/// `MboxTurboError` subclass for a damaged or stale index, `Cancelled` for a stopped export,
-/// `FileExistsError` (with `filename`) for an existing export target (or one that overwriting may
-/// not replace), `ValueError` for a column a sink cannot use, the base class otherwise (Arrow,
-/// encoder, Parquet, invalid predicate and out-of-range position errors included).
 pub(crate) fn into_py_err(py: Python<'_>, error: mboxturbo::MboxTurboError) -> PyErr {
     let message = error.to_string();
     match error {
@@ -70,7 +63,6 @@ pub(crate) fn into_py_err(py: Python<'_>, error: mboxturbo::MboxTurboError) -> P
     }
 }
 
-/// The `ValueError` raised when a closed mailbox is used.
 pub(crate) fn closed() -> PyErr {
     PyValueError::new_err("I/O operation on a closed mailbox")
 }
