@@ -9,7 +9,9 @@ use memmap2::Mmap;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FileSpan<'file> {
     bytes: &'file [u8],
+    #[cfg(unix)]
     file: &'file MappedFile,
+    #[cfg(unix)]
     start: usize,
 }
 
@@ -55,15 +57,18 @@ impl MappedFile {
     }
 
     pub(crate) fn span(&self, byte_range: Range<usize>) -> Option<FileSpan<'_>> {
+        #[cfg(unix)]
         let start = byte_range.start;
         let bytes = self
             .mmap
             .get(byte_range)
             .filter(|bytes| !bytes.is_empty())?;
         Some(FileSpan {
-            file: self,
-            start,
             bytes,
+            #[cfg(unix)]
+            file: self,
+            #[cfg(unix)]
+            start,
         })
     }
 }
