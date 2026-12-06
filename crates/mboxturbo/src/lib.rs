@@ -2,7 +2,7 @@
 //!
 //! [`Mailbox`] maps an mbox file read-only, finds every message boundary with a SIMD scan
 //! split across threads, and hands out raw slices or lazily parsed [`MboxMessage`]s that borrow
-//! straight from the mapping. An [`Index`] can be saved and reloaded; a [`Fingerprint`] ties
+//! straight from the mapping. A [`MessageIndex`] can be saved and reloaded; a [`Fingerprint`] ties
 //! it to the exact mailbox it was built from.
 //!
 //! The mailbox file must not be modified or truncated while a [`Mailbox`] or any [`MboxMessage`]
@@ -35,7 +35,7 @@ pub use error::{Corruption, MboxTurboError, PredicateFault};
 pub use export::borrowed::Export;
 pub use export::{CancelToken, Exporter, Progress};
 pub use filter::{DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod};
-pub use index::{BlockSize, Fingerprint, Index, IndexBytes};
+pub use index::{BlockSize, Fingerprint, IndexBytes, MessageIndex, MessageIndexView};
 pub use mailbox::{
     BoundaryCheck, DateRange, IndexOrigin, IndexPolicy, IndexSource, Mailbox, MailboxBuilder,
     ParsedBatch,

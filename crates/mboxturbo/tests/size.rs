@@ -23,7 +23,7 @@ mod size {
         let mailbox =
             open_with(&builder, &path).expect("the fixture opens with an in-memory index");
         let messages = u64::try_from(mailbox.len()).expect("the message count fits in u64");
-        let bytes = mailbox.index().bytes();
+        let bytes = mailbox.message_index().bytes();
         assert!(
             bytes.starts <= BUDGET * messages,
             "starts take {} bytes for {messages} messages, over {BUDGET} per message",

@@ -12,9 +12,9 @@ mod trust;
 use std::io::{self, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::{fmt, iter};
 
 use tempfile::NamedTempFile;
@@ -40,18 +40,21 @@ enum Backing {
 
 /// Start offset and date of every message in one mailbox, tied to it by its [`Fingerprint`].
 ///
+/// The index holds no handle to the mailbox file. Lookups go through the
+/// [`MessageIndexView`] that [`Mailbox::message_index`](crate::Mailbox::message_index) lends,
+/// which supplies the mapped file for the rare rebuild.
+///
 /// Opening a saved index reads only its header. Each block is checked against its checksum the
 /// first time a lookup reaches it. A block that fails that check, or that places a message
 /// outside the mailbox, makes the index rescan the mailbox once; every later lookup is answered
 /// from that rebuild, and the file the index was loaded from is rewritten with it when its
 /// directory allows. Lookups therefore never fail: they answer `None` only past the last message.
-pub struct Index {
+pub struct MessageIndex {
     dates_entries: Box<[Cell]>,
     #[cfg(test)]
     decoded: AtomicUsize,
     fingerprint: Fingerprint,
     layout: Layout,
-    mailbox: Arc<MappedFile>,
     origin: Option<PathBuf>,
     original: Backing,
     replacement: OnceLock<(Vec<u8>, Layout)>,
@@ -59,7 +62,7 @@ pub struct Index {
     starts_entries: Box<[Cell]>,
 }
 
-/// Bytes of an index file by section, as reported by [`Index::bytes`].
+/// Bytes of an index file by section, as reported by [`MessageIndexView::bytes`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct IndexBytes {
@@ -118,14 +121,14 @@ impl Backing {
     }
 }
 
-impl fmt::Debug for Index {
+impl fmt::Debug for MessageIndex {
     #[expect(
         clippy::renamed_function_params,
         reason = "the trait calls it `f`, a one-letter name the min_ident_chars lint bans"
     )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("Index")
+            .debug_struct("MessageIndex")
             .field("fingerprint", &self.fingerprint)
             .field("layout", self.active().1)
             .field("origin", &self.origin)
@@ -134,7 +137,7 @@ impl fmt::Debug for Index {
     }
 }
 
-impl PartialEq for Index {
+impl PartialEq for MessageIndex {
     /// Two indexes are equal when they describe the same mailbox with the same bytes, whether
     /// mapped from a file, built in memory or rebuilt.
     fn eq(&self, other: &Self) -> bool {
@@ -142,7 +145,25 @@ impl PartialEq for Index {
     }
 }
 
-impl Eq for Index {}
+impl Eq for MessageIndex {}
+
+/// A [`MessageIndex`] borrowed together with the mapped mbox it describes, which a lookup needs
+/// only when a block fails its checks and the index rescans the mailbox.
+///
+/// Two views are equal when their indexes are, whatever mailbox file each borrows.
+#[derive(Clone, Copy, Debug)]
+pub struct MessageIndexView<'mbox> {
+    file: &'mbox MappedFile,
+    index: &'mbox MessageIndex,
+}
+
+impl PartialEq for MessageIndexView<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+    }
+}
+
+impl Eq for MessageIndexView<'_> {}
 
 #[derive(Debug)]
 enum Entries {
@@ -219,7 +240,7 @@ impl<'lookup> Reach<'lookup> {
     clippy::multiple_inherent_impl,
     reason = "the loaders live beside the trust check they depend on in `trust`"
 )]
-impl Index {
+impl MessageIndex {
     fn active(&self) -> (&[u8], &Layout) {
         self.replacement.get().map_or_else(
             || (self.original.bytes(), &self.layout),
@@ -227,82 +248,23 @@ impl Index {
         )
     }
 
-    /// Indexes every message in `contents`, scanning it window by window and reading each Date
-    /// header on all rayon threads, in blocks of 256 messages.
-    ///
-    /// A message starts at a line beginning with `From `, matching Python's `mailbox.mbox`; a
-    /// message without a parsable Date header reads back as `None`, not zero; a real date of the
-    /// epoch is `Some(0)`.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn build(contents: Arc<MappedFile>, fingerprint: Fingerprint) -> Self {
+    pub(crate) fn build(contents: &MappedFile, fingerprint: Fingerprint) -> Self {
         Self::build_in_blocks(contents, fingerprint, BlockSize::default())
     }
 
-    /// As `Index::build`, with blocks of `block_size.entries()` messages.
     #[must_use]
     pub(crate) fn build_in_blocks(
-        contents: Arc<MappedFile>,
+        contents: &MappedFile,
         fingerprint: Fingerprint,
         block_size: BlockSize,
     ) -> Self {
-        let (bytes, layout) = encoded(&contents, fingerprint, block_size, Parallelism::Parallel);
-        Self::new(contents, Backing::Owned(bytes), layout, None)
+        let (bytes, layout) = encoded(contents, fingerprint, block_size, Parallelism::Parallel);
+        Self::new(Backing::Owned(bytes), layout, None)
     }
 
-    /// Size of the index by section, over the rebuild once one ran.
-    ///
-    /// Entries are read without checking their blocks, so this rebuilds only when a directory
-    /// entry is refused: a refused entry is never counted as a smaller section.
-    ///
-    /// # Panics
-    ///
-    /// Only if a directory entry of the freshly encoded rebuild were refused. The encoder writes
-    /// every entry and sizes every payload itself, so the rebuild's entries are always within
-    /// its directories and the rebuild always measures.
-    #[must_use]
-    pub fn bytes(&self) -> IndexBytes {
-        #[expect(
-            clippy::expect_used,
-            reason = "a rebuild's entries were just written by the encoder, so none is refused"
-        )]
-        let sections = measured(self.active()).unwrap_or_else(|| {
-            measured(self.rebuilt()).expect("a rebuilt index has no refused directory entry")
-        });
-        sections
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn checked_span(&self, position: usize) -> Option<Range<usize>> {
-        let mailbox = self.mailbox.len();
-        let needed = position..position.saturating_add(2);
-        self.lookup(Section::Starts, needed, |reach| {
-            reach.span(position, mailbox)
-        })
-    }
-
-    pub(crate) const fn cursor(&self) -> Cursor<'_> {
-        Cursor::new(self)
-    }
-
-    /// Date of the message at `position` in unix seconds, or `None` when it has no parsable Date
-    /// header or `position` is past the last message. A Date of exactly the Unix epoch is
-    /// `Some(0)`.
-    #[must_use]
-    pub fn date(&self, position: usize) -> Option<i64> {
-        let needed = position..position.saturating_add(1);
-        let found = self.lookup(Section::Dates, needed, |reach| match reach.date(position) {
-            codec::DateLookup::Refused => None,
-            answer @ (codec::DateLookup::Dated(_) | codec::DateLookup::Undated) => Some(answer),
-        });
-        match found {
-            Some(codec::DateLookup::Dated(date)) => Some(date),
-            Some(codec::DateLookup::Refused | codec::DateLookup::Undated) | None => None,
-        }
-    }
-
-    fn decode(&self, block: usize, bounds: &mut Vec<u64>) -> Option<()> {
+    fn decode(&self, block: usize, bounds: &mut Vec<u64>, mailbox: usize) -> Option<()> {
         #[cfg(test)]
         #[expect(unused_results, reason = "the previous count is not needed")]
         self.decoded.fetch_add(1, Ordering::Relaxed);
@@ -315,9 +277,7 @@ impl Index {
         let inside = bounds
             .first()
             .zip(bounds.last())
-            .and_then(|(&first, &end)| {
-                Layout::bounded(narrow(first)?, narrow(end)?, self.mailbox.len())
-            });
+            .and_then(|(&first, &end)| Layout::bounded(narrow(first)?, narrow(end)?, mailbox));
         if inside.is_none() || !bounds.is_sorted() {
             bounds.clear();
         }
@@ -351,57 +311,13 @@ impl Index {
         cell.load().or_else(|| self.parse(section, block, cell))
     }
 
-    /// Identity of the mailbox this index describes.
-    #[must_use]
-    pub const fn fingerprint(&self) -> Fingerprint {
-        self.fingerprint
-    }
-
-    pub(crate) fn force_rebuild(&self) {
-        let _rebuilt = self.rebuilt();
-    }
-
-    /// Whether the mailbox holds no messages.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Number of messages, as counted by the rebuild once one ran.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.active().1.count
-    }
-
-    #[inline]
-    fn lookup<T, F>(&self, section: Section, needed: Range<usize>, read: F) -> Option<T>
-    where
-        F: Fn(&Reach<'_>) -> Option<T>,
-    {
-        if let Some((bytes, layout)) = self.replacement.get() {
-            return unchecked((bytes, layout), section, &needed, read);
-        }
-        if needed.start >= self.layout.count {
-            return None;
-        }
-        self.reach(section, &needed)
-            .and_then(|reach| read(&reach))
-            .or_else(|| unchecked(self.rebuilt(), section, &needed, read))
-    }
-
-    fn new(
-        mailbox: Arc<MappedFile>,
-        original: Backing,
-        layout: Layout,
-        origin: Option<PathBuf>,
-    ) -> Self {
+    fn new(original: Backing, layout: Layout, origin: Option<PathBuf>) -> Self {
         Self {
             #[cfg(test)]
             decoded: AtomicUsize::new(0),
             dates_entries: cells(layout.blocks()),
             fingerprint: layout.fingerprint,
             layout,
-            mailbox,
             origin,
             original,
             replacement: OnceLock::new(),
@@ -441,14 +357,14 @@ impl Index {
         })
     }
 
-    fn rebuild(&self) -> (Vec<u8>, Layout) {
+    fn rebuild(&self, mailbox: &MappedFile) -> (Vec<u8>, Layout) {
         let parallelism = if rayon::current_thread_index().is_some() {
             Parallelism::Sequential
         } else {
             Parallelism::Parallel
         };
         let (bytes, layout) = encoded(
-            &self.mailbox,
+            mailbox,
             self.fingerprint,
             self.layout.block_size,
             parallelism,
@@ -465,8 +381,8 @@ impl Index {
         (bytes, layout)
     }
 
-    fn rebuilt(&self) -> (&[u8], &Layout) {
-        let (bytes, layout) = self.replacement.get_or_init(|| self.rebuild());
+    fn rebuilt(&self, mailbox: &MappedFile) -> (&[u8], &Layout) {
+        let (bytes, layout) = self.replacement.get_or_init(|| self.rebuild(mailbox));
         (bytes, layout)
     }
 
@@ -474,36 +390,8 @@ impl Index {
         self.rewrite.get().map(|outcome| outcome.as_ref().copied())
     }
 
-    /// Writes the index to `path` atomically, staging a temporary file beside it and renaming
-    /// it into place, so readers and existing mappings see the old file or the new one, never a
-    /// partial write. After a rebuild the rebuilt bytes are written.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::Io`] when the temporary file cannot be created, written, synced, or
-    /// renamed into place.
-    pub fn save(&self, path: &Path) -> Result<(), MboxTurboError> {
+    pub(crate) fn save(&self, path: &Path) -> Result<(), MboxTurboError> {
         write_atomically(path, self.active().0).map_err(|source| MboxTurboError::io(path, source))
-    }
-
-    /// Byte range of the message at `position`, from its start to the next message's start or
-    /// to the end of the mailbox for the last message, or `None` past the last message.
-    #[must_use]
-    #[inline]
-    pub fn span(&self, position: usize) -> Option<Range<usize>> {
-        self.verified_span(position)
-            .or_else(|| self.checked_span(position))
-    }
-
-    /// Byte range covering the messages at `positions`, clamped to the messages that exist.
-    #[must_use]
-    pub fn span_of(&self, positions: Range<usize>) -> Option<Range<usize>> {
-        let first = self.span(positions.start)?;
-        let last = positions
-            .end
-            .checked_sub(1)
-            .and_then(|end| self.span(end.min(self.len().checked_sub(1)?)))?;
-        (first.start < last.end).then_some(first.start..last.end)
     }
 
     #[cfg(test)]
@@ -528,7 +416,7 @@ impl Index {
     }
 
     #[inline]
-    fn verified_span(&self, position: usize) -> Option<Range<usize>> {
+    fn verified_span(&self, position: usize, mailbox: usize) -> Option<Range<usize>> {
         let count = self.layout.count;
         if self.replacement.get().is_some() || position >= count {
             return None;
@@ -536,7 +424,7 @@ impl Index {
         let (block, within) = self.layout.place(position)?;
         let entry = self.starts_entries.get(block)?.load()?;
         let (first, next) = self.verified_starts(entry, position, within)?;
-        Layout::bounded(narrow(first)?, narrow(next)?, self.mailbox.len())
+        Layout::bounded(narrow(first)?, narrow(next)?, mailbox)
     }
 
     #[inline]
@@ -547,6 +435,143 @@ impl Index {
         } else {
             entry.start_pair(self.original.bytes(), within)
         }
+    }
+}
+
+impl<'mbox> MessageIndexView<'mbox> {
+    /// Size of the index by section, over the rebuild once one ran.
+    ///
+    /// Entries are read without checking their blocks, so this rebuilds only when a directory
+    /// entry is refused: a refused entry is never counted as a smaller section.
+    ///
+    /// # Panics
+    ///
+    /// Only if a directory entry of the freshly encoded rebuild were refused. The encoder writes
+    /// every entry and sizes every payload itself, so the rebuild's entries are always within
+    /// its directories and the rebuild always measures.
+    #[must_use]
+    pub fn bytes(&self) -> IndexBytes {
+        #[expect(
+            clippy::expect_used,
+            reason = "a rebuild's entries were just written by the encoder, so none is refused"
+        )]
+        let sections = measured(self.index.active()).unwrap_or_else(|| {
+            measured(self.index.rebuilt(self.file))
+                .expect("a rebuilt index has no refused directory entry")
+        });
+        sections
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn checked_span(&self, position: usize) -> Option<Range<usize>> {
+        let mailbox = self.file.len();
+        let needed = position..position.saturating_add(2);
+        self.lookup(Section::Starts, needed, |reach| {
+            reach.span(position, mailbox)
+        })
+    }
+
+    pub(crate) const fn cursor(self) -> Cursor<'mbox> {
+        Cursor::new(self)
+    }
+
+    /// Date of the message at `position` in unix seconds, or `None` when it has no parsable Date
+    /// header or `position` is past the last message. A Date of exactly the Unix epoch is
+    /// `Some(0)`.
+    #[must_use]
+    pub fn date(&self, position: usize) -> Option<i64> {
+        let needed = position..position.saturating_add(1);
+        let found = self.lookup(Section::Dates, needed, |reach| match reach.date(position) {
+            codec::DateLookup::Refused => None,
+            answer @ (codec::DateLookup::Dated(_) | codec::DateLookup::Undated) => Some(answer),
+        });
+        match found {
+            Some(codec::DateLookup::Dated(date)) => Some(date),
+            Some(codec::DateLookup::Refused | codec::DateLookup::Undated) | None => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decoded_blocks(&self) -> usize {
+        self.index.decoded.load(Ordering::Relaxed)
+    }
+
+    /// Identity of the mailbox this index describes.
+    #[must_use]
+    pub const fn fingerprint(&self) -> Fingerprint {
+        self.index.fingerprint
+    }
+
+    pub(crate) fn force_rebuild(&self) {
+        let _rebuilt = self.index.rebuilt(self.file);
+    }
+
+    /// Whether the mailbox holds no messages.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Number of messages, as counted by the rebuild once one ran.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.index.active().1.count
+    }
+
+    #[inline]
+    fn lookup<T, F>(&self, section: Section, needed: Range<usize>, read: F) -> Option<T>
+    where
+        F: Fn(&Reach<'_>) -> Option<T>,
+    {
+        let index = self.index;
+        if let Some((bytes, layout)) = index.replacement.get() {
+            return unchecked((bytes, layout), section, &needed, read);
+        }
+        if needed.start >= index.layout.count {
+            return None;
+        }
+        index
+            .reach(section, &needed)
+            .and_then(|reach| read(&reach))
+            .or_else(|| unchecked(index.rebuilt(self.file), section, &needed, read))
+    }
+
+    pub(crate) const fn new(index: &'mbox MessageIndex, file: &'mbox MappedFile) -> Self {
+        Self { file, index }
+    }
+
+    /// Writes the index to `path` atomically, staging a temporary file beside it and renaming
+    /// it into place, so readers and existing mappings see the old file or the new one, never a
+    /// partial write. After a rebuild the rebuilt bytes are written.
+    ///
+    /// # Errors
+    ///
+    /// [`MboxTurboError::Io`] when the temporary file cannot be created, written, synced, or
+    /// renamed into place.
+    pub fn save(&self, path: &Path) -> Result<(), MboxTurboError> {
+        self.index.save(path)
+    }
+
+    /// Byte range of the message at `position`, from its start to the next message's start or
+    /// to the end of the mailbox for the last message, or `None` past the last message.
+    #[must_use]
+    #[inline]
+    pub fn span(&self, position: usize) -> Option<Range<usize>> {
+        self.index
+            .verified_span(position, self.file.len())
+            .or_else(|| self.checked_span(position))
+    }
+
+    /// Byte range covering the messages at `positions`, clamped to the messages that exist.
+    #[must_use]
+    pub fn span_of(&self, positions: Range<usize>) -> Option<Range<usize>> {
+        let first = self.span(positions.start)?;
+        let last = positions
+            .end
+            .checked_sub(1)
+            .and_then(|end| self.span(end.min(self.len().checked_sub(1)?)))?;
+        (first.start < last.end).then_some(first.start..last.end)
     }
 }
 
@@ -627,7 +652,7 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File};
-    use std::ops::Range;
+    use std::ops::{Deref, Range};
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::thread;
@@ -636,13 +661,62 @@ mod tests {
     use proptest::prelude::*;
     use tempfile::TempDir;
 
-    use super::{BlockSize, Fingerprint, Index, Section, format, scan};
+    use super::{
+        BlockSize, Cursor, Fingerprint, IndexBytes, MessageIndex, MessageIndexView, Section,
+        format, scan,
+    };
     use crate::error::MboxTurboError;
     use crate::mapped_file::MappedFile;
     use crate::test_open;
     use crate::width::{narrow, widen};
 
     const MESSAGES: usize = 600;
+
+    #[derive(Debug)]
+    struct Index {
+        file: Arc<MappedFile>,
+        index: MessageIndex,
+    }
+
+    impl Index {
+        fn bytes(&self) -> IndexBytes {
+            self.view().bytes()
+        }
+
+        fn cursor(&self) -> Cursor<'_> {
+            self.view().cursor()
+        }
+
+        fn date(&self, position: usize) -> Option<i64> {
+            self.view().date(position)
+        }
+
+        fn span(&self, position: usize) -> Option<Range<usize>> {
+            self.view().span(position)
+        }
+
+        fn span_of(&self, positions: Range<usize>) -> Option<Range<usize>> {
+            self.view().span_of(positions)
+        }
+
+        fn view(&self) -> MessageIndexView<'_> {
+            MessageIndexView::new(&self.index, &self.file)
+        }
+    }
+
+    impl PartialEq for Index {
+        fn eq(&self, other: &Self) -> bool {
+            self.index == other.index
+        }
+    }
+
+    impl Deref for Index {
+        type Target = MessageIndex;
+
+        fn deref(&self) -> &MessageIndex {
+            &self.index
+        }
+    }
 
     struct Fixture {
         contents: Vec<u8>,
@@ -653,7 +727,10 @@ mod tests {
 
     impl Fixture {
         fn built(&self) -> Index {
-            Index::build(Arc::clone(&self.mailbox), self.fingerprint)
+            Index {
+                file: Arc::clone(&self.mailbox),
+                index: MessageIndex::build(&self.mailbox, self.fingerprint),
+            }
         }
 
         fn damage(&self, byte: usize) {
@@ -690,12 +767,11 @@ mod tests {
         }
 
         fn loaded(&self) -> Index {
-            Index::load(
-                &self.index_path(),
-                Arc::clone(&self.mailbox),
-                self.fingerprint,
-            )
-            .expect("the saved index loads")
+            Index {
+                file: Arc::clone(&self.mailbox),
+                index: MessageIndex::load(&self.index_path(), self.fingerprint)
+                    .expect("the saved index loads"),
+            }
         }
 
         fn new() -> Self {
@@ -754,8 +830,10 @@ mod tests {
         fn load(&self, bytes: &[u8]) -> Index {
             let path = self.dir.path().join("mbox.idx");
             fs::write(&path, bytes).expect("the index file is written");
-            Index::load(&path, Arc::clone(&self.mailbox), self.fingerprint)
-                .expect("the index loads")
+            Index {
+                file: Arc::clone(&self.mailbox),
+                index: MessageIndex::load(&path, self.fingerprint).expect("the index loads"),
+            }
         }
 
         fn new(contents: &[u8], shift: u8) -> Self {
@@ -766,7 +844,7 @@ mod tests {
             let mailbox = test_open::map(&file);
             let fingerprint = Fingerprint::new(contents, None);
             let block_size = BlockSize::from_shift(shift).expect("the shift is within the range");
-            let good = Index::build_in_blocks(Arc::clone(&mailbox), fingerprint, block_size)
+            let good = MessageIndex::build_in_blocks(&mailbox, fingerprint, block_size)
                 .active()
                 .0
                 .to_vec();
@@ -1023,7 +1101,7 @@ mod tests {
         let fixture = Fixture::new();
         let _bytes = fixture.saved();
         let other = Fingerprint::new(b"From z\n", None);
-        let result = Index::load(&fixture.index_path(), Arc::clone(&fixture.mailbox), other);
+        let result = MessageIndex::load(&fixture.index_path(), other);
         assert!(
             matches!(result, Err(MboxTurboError::StaleIndex { .. })),
             "a fingerprint mismatch is stale"
@@ -1229,11 +1307,14 @@ mod tests {
         fs::write(&path, &contents).expect("the dated mailbox is written");
         let file = File::open(&path).expect("the dated mailbox reopens");
         let mailbox = test_open::map(&file);
-        let index = Index::build_in_blocks(
-            mailbox,
-            fingerprint,
-            BlockSize::from_shift(5).expect("5 is within the range"),
-        );
+        let index = Index {
+            index: MessageIndex::build_in_blocks(
+                &mailbox,
+                fingerprint,
+                BlockSize::from_shift(5).expect("5 is within the range"),
+            ),
+            file: mailbox,
+        };
         let sections = index.bytes();
         let served = index.active().0.len();
         let blocks = index.active().1.blocks();

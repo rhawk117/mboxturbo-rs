@@ -151,7 +151,8 @@ impl MailboxBuilder {
     /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
     /// file in place, so a concurrent change is undefined behavior.
     ///
-    /// The same holds for the index file under [`IndexPolicy::Path`].
+    /// The same holds for the index sidecar the open maps: the default `<path>.mbxidx` or the
+    /// file under [`IndexPolicy::Path`].
     #[expect(
         unsafe_code,
         reason = "the caller promises the files stay unchanged while the mailbox lives"

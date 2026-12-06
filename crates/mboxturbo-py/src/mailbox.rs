@@ -265,7 +265,7 @@ impl Mailbox {
     /// Writes the message index to ``path`` atomically.
     fn save_index(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
         let mailbox = self.slot.get()?;
-        py.detach(move || mailbox.index().save(&path).map_err(Box::new))
+        py.detach(move || mailbox.message_index().save(&path).map_err(Box::new))
             .map_err(|error| into_py_err(py, *error))
     }
 
@@ -479,7 +479,7 @@ pub(crate) fn index_mbox_file(
     py.detach(move || {
         let builder = MailboxBuilder::new().index(IndexPolicy::Memory);
         let mailbox = open_builder(&builder, &path)?;
-        mailbox.index().save(&target).map_err(Box::new)?;
+        mailbox.message_index().save(&target).map_err(Box::new)?;
         Ok(target)
     })
     .map_err(|error: Box<mboxturbo::MboxTurboError>| into_py_err(py, *error))

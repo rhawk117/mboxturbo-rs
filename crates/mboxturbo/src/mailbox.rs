@@ -13,7 +13,7 @@ pub use self::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, Ma
 pub use self::date_bounds::DateBounds;
 pub use self::selection::Selection;
 use crate::error::MboxTurboError;
-use crate::index::{BlockSize, Cursor, Fingerprint, Index};
+use crate::index::{BlockSize, Cursor, Fingerprint, MessageIndex, MessageIndexView};
 use crate::mapped_file::MappedFile;
 use crate::message::MboxMessage;
 
@@ -45,7 +45,7 @@ impl<'index> Walk<'index> {
 pub struct Mailbox {
     check: BoundaryCheck,
     contents: Arc<MappedFile>,
-    index: Index,
+    index: MessageIndex,
     origin: IndexOrigin,
     source: IndexSource,
 }
@@ -87,20 +87,20 @@ pub(crate) struct Mapped {
 }
 
 impl Mapped {
-    pub(crate) fn build(&self, block_size: BlockSize) -> Index {
-        Index::build_in_blocks(Arc::clone(&self.contents), self.fingerprint, block_size)
+    pub(crate) fn build(&self, block_size: BlockSize) -> MessageIndex {
+        MessageIndex::build_in_blocks(&self.contents, self.fingerprint, block_size)
     }
 
-    pub(crate) fn load(&self, index_path: &Path) -> Result<Index, MboxTurboError> {
-        Index::load(index_path, Arc::clone(&self.contents), self.fingerprint)
+    pub(crate) fn load(&self, index_path: &Path) -> Result<MessageIndex, MboxTurboError> {
+        MessageIndex::load(index_path, self.fingerprint)
     }
 
     pub(crate) fn load_sidecar(
         &self,
         sidecar: &Path,
         mbox: &Path,
-    ) -> Result<Index, MboxTurboError> {
-        Index::load_trusted(sidecar, mbox, Arc::clone(&self.contents), self.fingerprint)
+    ) -> Result<MessageIndex, MboxTurboError> {
+        MessageIndex::load_trusted(sidecar, mbox, self.fingerprint)
     }
 
     #[expect(
@@ -131,7 +131,7 @@ impl Mapped {
 
     pub(crate) fn with_index(
         self,
-        index: Index,
+        index: MessageIndex,
         source: IndexSource,
         origin: IndexOrigin,
     ) -> Mailbox {
@@ -157,7 +157,7 @@ impl Mailbox {
     }
 
     fn checked_span(&self, position: usize) -> Option<Range<usize>> {
-        self.confirmed(position, self.index.span(position), None)
+        self.confirmed(position, self.message_index().span(position), None)
     }
 
     pub(crate) const fn checking(mut self, check: BoundaryCheck) -> Self {
@@ -181,15 +181,16 @@ impl Mailbox {
         if self.check == BoundaryCheck::Trusted || self.on_boundaries(&inside, checked) {
             return Some(inside);
         }
-        self.index.force_rebuild();
-        self.index.span(position)
+        let index = self.message_index();
+        index.force_rebuild();
+        index.span(position)
     }
 
     /// Unix seconds of the Date header of the message at `position`, as the index recorded it,
     /// or `None` when the message has no parsable Date or `position` is past the last message.
     #[must_use]
     pub fn date(&self, position: usize) -> Option<i64> {
-        self.index.date(position)
+        self.message_index().date(position)
     }
 
     /// The positions of the messages whose index date `d` satisfies `since <= d < until`, in
@@ -230,12 +231,6 @@ impl Mailbox {
         range
     }
 
-    /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
-    #[must_use]
-    pub const fn index(&self) -> &Index {
-        &self.index
-    }
-
     /// Whether opening this mailbox loaded its index from a file or rebuilt it. A block rebuilt
     /// later by a lookup does not change the answer.
     #[must_use]
@@ -260,7 +255,7 @@ impl Mailbox {
     /// Whether the mailbox holds no messages.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
+        self.message_index().is_empty()
     }
 
     #[inline]
@@ -277,7 +272,7 @@ impl Mailbox {
 
     /// Raw bytes of every message, in file order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> + DoubleEndedIterator {
-        let mut walk = Walk::new(self.index.cursor());
+        let mut walk = Walk::new(self.message_index().cursor());
         (0..self.len()).map(move |position| self.walk_row(&mut walk, position).1)
     }
 
@@ -285,7 +280,7 @@ impl Mailbox {
     /// once a rebuild ran.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.index.len()
+        self.message_index().len()
     }
 
     /// The message at `position`, parsed lazily on first field access.
@@ -293,6 +288,12 @@ impl Mailbox {
     pub fn message(&self, position: usize) -> Option<MboxMessage> {
         let span = self.checked_span(position)?;
         Some(MboxMessage::new(Arc::clone(&self.contents), span))
+    }
+
+    /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
+    #[must_use]
+    pub fn message_index(&self) -> MessageIndexView<'_> {
+        MessageIndexView::new(&self.index, &self.contents)
     }
 
     #[inline]
@@ -323,6 +324,9 @@ impl Mailbox {
     /// The file at `path` must not be written to or truncated by this or any other process
     /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
     /// file in place, so a concurrent change is undefined behavior.
+    ///
+    /// The same holds for the index sidecar `<path>.mbxidx`, which the mailbox maps too and which
+    /// this crate only ever replaces by renaming a new file over it.
     #[expect(
         unsafe_code,
         reason = "the caller promises the file stays unchanged while the mailbox lives"
@@ -352,7 +356,7 @@ impl Mailbox {
     /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
     /// file in place, so a concurrent change is undefined behavior.
     ///
-    /// The same holds for the file at `index_path`.
+    /// The same holds for the index file at `index_path`, which the mailbox maps too.
     #[expect(
         unsafe_code,
         reason = "the caller promises the files stay unchanged while the mailbox lives"
@@ -372,7 +376,7 @@ impl Mailbox {
     #[must_use]
     pub fn par_iter(&self) -> impl IndexedParallelIterator<Item = &[u8]> {
         (0..self.len()).into_par_iter().map_init(
-            || Walk::new(self.index.cursor()),
+            || Walk::new(self.message_index().cursor()),
             |walk, position| self.walk_row(walk, position).1,
         )
     }
@@ -409,7 +413,7 @@ impl Mailbox {
     /// Asks the kernel to start reading the messages at `positions` in the background.
     pub fn prefetch(&self, positions: Range<usize>) {
         if let Some(span) = self
-            .index
+            .message_index()
             .span_of(positions)
             .and_then(|range| self.contents.span(range))
         {
@@ -431,7 +435,7 @@ impl Mailbox {
         &self,
         positions: Range<usize>,
     ) -> impl Iterator<Item = (usize, Range<usize>, &[u8])> {
-        let mut walk = Walk::new(self.index.cursor());
+        let mut walk = Walk::new(self.message_index().cursor());
         self.clamped(positions).map(move |position| {
             let (span, raw) = self.walk_row(&mut walk, position);
             (position, span, raw)
@@ -479,7 +483,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         assert_eq!(positions, [0, 1, 2], "one row per position, in order");
         let spans: Vec<_> = rows.iter().map(|(_, span, _)| span.clone()).collect();
         let indexed: Vec<_> = (0..3)
-            .filter_map(|position| mailbox.index().span(position))
+            .filter_map(|position| mailbox.message_index().span(position))
             .collect();
         assert_eq!(
             spans, indexed,
@@ -609,15 +613,15 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         move_message_sixty(&mbox, original);
         let mailbox = test_open::open_cached(&mbox, &cache).expect("the stale index loads");
         let stale = mailbox
-            .index()
+            .message_index()
             .span(60)
             .expect("the stale index holds position 60");
         assert!(
             !mailbox.on_boundaries(&stale, None),
             "the stored span of position 60 fails the check",
         );
-        mailbox.index().force_rebuild();
-        let rebuilt = mailbox.index().span(60);
+        mailbox.message_index().force_rebuild();
+        let rebuilt = mailbox.message_index().span(60);
         assert_ne!(rebuilt, Some(stale.clone()), "the rescan moved position 60");
         assert_eq!(
             mailbox.confirmed(60, Some(stale), None),
@@ -674,7 +678,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         assert_eq!(mailbox.iter().count(), messages, "one item per message");
         assert_eq!(
-            mailbox.index().decoded_blocks(),
+            mailbox.message_index().decoded_blocks(),
             messages.div_ceil(BlockSize::default().entries()),
             "a cursor pass decodes each block's starts once, not once per message"
         );

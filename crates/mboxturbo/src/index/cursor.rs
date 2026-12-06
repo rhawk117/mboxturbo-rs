@@ -1,7 +1,7 @@
 use std::mem;
 use std::ops::Range;
 
-use super::Index;
+use super::MessageIndexView;
 use crate::width::narrow;
 
 #[derive(Debug, Default)]
@@ -22,14 +22,14 @@ impl Slot {
 
 #[derive(Debug)]
 pub(crate) struct Cursor<'index> {
-    index: &'index Index,
     slots: (Slot, Slot),
+    view: MessageIndexView<'index>,
 }
 
-impl Cursor<'_> {
+impl<'index> Cursor<'index> {
     #[inline]
     fn cached(&mut self, position: usize) -> Option<Range<usize>> {
-        if self.index.replacement.get().is_some() {
+        if self.view.index.replacement.get().is_some() {
             return None;
         }
         self.slots
@@ -38,9 +38,8 @@ impl Cursor<'_> {
             .or_else(|| self.refill(position))
     }
 
-    pub(super) const fn new(index: &Index) -> Cursor<'_> {
-        Cursor {
-            index,
+    pub(super) const fn new(view: MessageIndexView<'index>) -> Self {
+        Self {
             slots: (
                 Slot {
                     block: None,
@@ -53,12 +52,13 @@ impl Cursor<'_> {
                     first: 0,
                 },
             ),
+            view,
         }
     }
 
     #[inline(never)]
     fn refill(&mut self, position: usize) -> Option<Range<usize>> {
-        let (block, within) = self.index.layout.place(position)?;
+        let (block, within) = self.view.index.layout.place(position)?;
         if self.slots.0.block != Some(block) {
             mem::swap(&mut self.slots.0, &mut self.slots.1);
         }
@@ -67,7 +67,12 @@ impl Cursor<'_> {
             slot.block = None;
             slot.bounds.clear();
             slot.first = position.checked_sub(within)?;
-            if self.index.decode(block, &mut slot.bounds).is_none() {
+            if self
+                .view
+                .index
+                .decode(block, &mut slot.bounds, self.view.file.len())
+                .is_none()
+            {
                 slot.bounds.clear();
                 return None;
             }
@@ -79,6 +84,6 @@ impl Cursor<'_> {
     #[inline]
     pub(crate) fn span(&mut self, position: usize) -> Option<Range<usize>> {
         self.cached(position)
-            .or_else(|| self.index.checked_span(position))
+            .or_else(|| self.view.checked_span(position))
     }
 }

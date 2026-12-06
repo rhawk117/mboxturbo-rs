@@ -201,7 +201,7 @@ fn index_lookup(mailbox: &Mailbox, seed: u64) -> Outcome<Duration> {
             let position =
                 usize::try_from(splitmix64(&mut state).checked_rem(length).unwrap_or(0))?;
             let span = mailbox
-                .index()
+                .message_index()
                 .span(position)
                 .ok_or_else(|| missing_span(position))?;
             sum = sum.wrapping_add(span.len());
@@ -216,7 +216,7 @@ fn index_lookup(mailbox: &Mailbox, seed: u64) -> Outcome<Duration> {
 fn index_sweep(mailbox: &Mailbox) -> Outcome<Duration> {
     let (_, elapsed) = timed(|| {
         let mut sum = 0_usize;
-        let index = mailbox.index();
+        let index = mailbox.message_index();
         for position in 0..mailbox.len() {
             let span = index.span(position).ok_or_else(|| missing_span(position))?;
             sum = sum.wrapping_add(span.len());
@@ -234,10 +234,10 @@ fn measure(spec: &common::Spec) -> Outcome<Report> {
         let builder = MailboxBuilder::new().index(IndexPolicy::Memory);
         Ok(open_with(&builder, &path)?)
     })?;
-    let ((), save) = timed(|| Ok(mailbox.index().save(&index_path)?))?;
+    let ((), save) = timed(|| Ok(mailbox.message_index().save(&index_path)?))?;
     Ok(Report {
         build,
-        index: mailbox.index().bytes(),
+        index: mailbox.message_index().bytes(),
         index_file: fs::metadata(&index_path)?.len(),
         messages: u64::try_from(mailbox.len())?,
         opens: cached_opens(&path, &index_path)?,

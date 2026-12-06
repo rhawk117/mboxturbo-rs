@@ -543,7 +543,7 @@ body\n\n";
         let first = fixture.cached();
         let second = fixture.cached();
         assert_eq!(first.len(), 3, "the cache build indexes every message");
-        assert_eq!(first.index(), second.index(), "same index");
+        assert_eq!(first.message_index(), second.message_index(), "same index");
     }
 
     #[cfg(unix)]
@@ -581,7 +581,11 @@ body\n\n";
             "the stale cache file was rewritten"
         );
         let reloaded = fixture.cached();
-        assert_eq!(reloaded.index(), mailbox.index(), "rewritten cache matches");
+        assert_eq!(
+            reloaded.message_index(),
+            mailbox.message_index(),
+            "rewritten cache matches"
+        );
     }
 
     /// A mailbox of 120 messages, about 24 KiB, so that the middle lies outside the 4 KiB head
