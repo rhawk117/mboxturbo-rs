@@ -11,6 +11,7 @@ mod stream;
 
 use std::fmt::Debug;
 use std::ops::Range;
+#[cfg(test)]
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
@@ -21,6 +22,7 @@ use mboxturbo_headers::TrustSet;
 pub use owned_reader::OwnedRecordBatchReader;
 pub use scoped::Extraction;
 
+use crate::arrow_handle;
 use crate::columns::Column;
 use crate::error::MboxTurboError;
 use crate::mailbox::Mailbox;
@@ -119,7 +121,7 @@ impl Pipeline {
         let fields: Vec<_> = columns.iter().map(Column::field).collect();
         Self {
             depth: depth_for(&columns),
-            schema: Arc::new(Schema::new(fields)),
+            schema: arrow_handle::schema(Schema::new(fields)),
             columns: columns.into_boxed_slice(),
             batch_size: batch_size.max(1),
             #[cfg(test)]
@@ -152,7 +154,7 @@ impl Pipeline {
     /// The Arrow schema of every batch this pipeline produces.
     #[must_use]
     pub fn schema(&self) -> SchemaRef {
-        Arc::clone(&self.schema)
+        arrow_handle::share_schema(&self.schema)
     }
 
     /// Sets the trust set that decides the `trusted` flag of the `auth_results` and `arc_sets`

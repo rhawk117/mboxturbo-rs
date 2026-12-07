@@ -18,6 +18,7 @@
               uses syn 3"
 )]
 
+mod arrow_handle;
 mod columns;
 mod error;
 mod export;
