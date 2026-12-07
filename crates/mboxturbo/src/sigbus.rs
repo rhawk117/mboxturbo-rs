@@ -1,5 +1,5 @@
 use std::ffi::{c_int, c_void};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Error, ErrorKind};
 use std::os::fd::AsRawFd as _;
 use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
@@ -421,6 +421,8 @@ fn message(file: &File) -> Box<[u8]> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn file_name(file: &File) -> String {
+    use std::fs;
+
     fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
         .map_or_else(|_| unnamed(file), |path| path.display().to_string())
 }
