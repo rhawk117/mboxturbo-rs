@@ -1,6 +1,5 @@
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use mboxturbo::{IndexPolicy, LockState, Mailbox, MailboxBuilder, MboxTurboError};
 
@@ -9,13 +8,7 @@ use crate::process::failure::Failure;
 use crate::report::events::Report;
 use crate::report::stdio;
 
-static WARN: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn warn_in(report: Report) {
-    WARN.store(report == Report::Text, Ordering::Relaxed);
-}
-
-pub(crate) fn open(path: &Path, index: Option<&Path>) -> Result<Mailbox, Failure> {
+pub(crate) fn open(path: &Path, index: Option<&Path>, report: Report) -> Result<Mailbox, Failure> {
     let policy = index.map_or(IndexPolicy::Sidecar, |index_path| {
         IndexPolicy::Path(index_path.to_path_buf())
     });
@@ -39,12 +32,12 @@ pub(crate) fn open(path: &Path, index: Option<&Path>) -> Result<Mailbox, Failure
             stage,
         }
     })?;
-    warn_when_unlocked(&mailbox, path)?;
+    warn_when_unlocked(&mailbox, path, report)?;
     Ok(mailbox)
 }
 
-fn warn_when_unlocked(mailbox: &Mailbox, path: &Path) -> Result<(), Failure> {
-    if mailbox.lock_state() != LockState::Unsupported || !WARN.load(Ordering::Relaxed) {
+fn warn_when_unlocked(mailbox: &Mailbox, path: &Path, report: Report) -> Result<(), Failure> {
+    if mailbox.lock_state() != LockState::Unsupported || report != Report::Text {
         return Ok(());
     }
     let line = format!(

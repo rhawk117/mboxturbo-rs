@@ -20,7 +20,7 @@ pub(crate) struct InfoArgs {
 }
 
 pub(crate) fn run(args: &InfoArgs, report: Report, feedback: Feedback) -> Result<(), Failure> {
-    let mailbox = open(&args.mailbox, args.index.as_deref())?;
+    let mailbox = open(&args.mailbox, args.index.as_deref(), report)?;
     progress::note_origin(feedback, mailbox.index_origin())?;
     let dates: Vec<i64> = (0..mailbox.len())
         .filter_map(|position| mailbox.date(position))

@@ -241,7 +241,7 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
     let columns = columns(args.format, args.columns.as_deref())?;
     let destination = destination(args.format, &args.output)?;
     let restrictions = restrictions(args)?;
-    let mailbox = open(&args.mailbox, args.index.as_deref())?;
+    let mailbox = open(&args.mailbox, args.index.as_deref(), report)?;
     let selected = restrictions
         .narrowing(args, &mailbox)?
         .select(&mailbox, Some(&watch.cancel))
