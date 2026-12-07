@@ -111,7 +111,7 @@ impl PyMboxMessage {
 
     pub(crate) fn parsed_at(mailbox: Shared, position: usize) -> Option<Self> {
         let message = Self::at(mailbox, position)?;
-        // a message with no MIME part still belongs to the batch, as the core parse_batch keeps it
+        // Batches are built with the interpreter released, so the parse cost lands there.
         let _has_parts = message.inner.with_dependent(|_, parsed| parsed.parse());
         Some(message)
     }

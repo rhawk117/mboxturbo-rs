@@ -1,6 +1,5 @@
 """Changed and locked mailboxes surface as their own exceptions."""
 
-import fcntl
 import struct
 import sys
 import warnings
@@ -19,9 +18,14 @@ from mboxturbo import (
     header,
 )
 
+if sys.platform != 'win32':
+    import fcntl
+
 pytestmark = pytest.mark.integration
 
 F_OFD_SETLK = 37  # Linux; the fcntl module does not export it
+
+needs_flock = pytest.mark.skipif(sys.platform == 'win32', reason='flock is POSIX')
 
 MESSAGES = 4
 
@@ -76,6 +80,7 @@ def test_a_changed_mailbox_error_from_a_filter_is_caught_as_the_base_error(
             filter_subjects(mailbox)
 
 
+@needs_flock
 def test_opening_a_flock_locked_mailbox_raises_mailbox_locked(mbox_path: Path) -> None:
     with mbox_path.open('rb') as holder:
         fcntl.flock(holder, fcntl.LOCK_EX)
@@ -84,6 +89,7 @@ def test_opening_a_flock_locked_mailbox_raises_mailbox_locked(mbox_path: Path) -
     assert str(raised.value.filename) == str(mbox_path), 'filename names the mailbox'
 
 
+@needs_flock
 def test_a_locked_mailbox_error_is_caught_as_the_base_error(mbox_path: Path) -> None:
     with mbox_path.open('rb') as holder:
         fcntl.flock(holder, fcntl.LOCK_EX)
@@ -92,7 +98,8 @@ def test_a_locked_mailbox_error_is_caught_as_the_base_error(mbox_path: Path) -> 
 
 
 @pytest.mark.skipif(
-    not sys.platform.startswith('linux'), reason='open file description locks'
+    not sys.platform.startswith('linux') or sys.maxsize <= 2**32,
+    reason='F_OFD_SETLK=37 and the hhqqi flock layout hold on 64-bit Linux',
 )
 def test_opening_an_ofd_write_locked_mailbox_raises_mailbox_locked(
     mbox_path: Path,

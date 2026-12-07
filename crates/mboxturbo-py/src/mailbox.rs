@@ -26,7 +26,7 @@ use pyo3::types::{PySlice, PyTuple};
 use rayon::prelude::*;
 
 use crate::columns::requested_name;
-use crate::errors::{MailboxLockWarning, closed, into_py_err};
+use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
 use crate::export::{MailboxColumnSelection, select_columns};
 use crate::message::PyMboxMessage;
 use crate::policy::SelectionOptions;
@@ -37,8 +37,6 @@ const LEAK_ADVICE: &str = concat!(
     "open it with `with Mailbox(...)` or call close(); ",
     "mboxturbo.disable_memory_leak_warnings() silences this",
 );
-
-const UNLOCKED_WARNING: &CStr = c"mailbox could not be locked: a writer is not kept out";
 
 const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)` or call close(); \
     mboxturbo.disable_memory_leak_warnings() silences this";
@@ -170,7 +168,7 @@ impl Mailbox {
     fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let mailbox = self.slot.get()?;
         if let Ok(slice) = key.cast::<PySlice>() {
-            return select(py, &mailbox, slice)?.into_py_any(py);
+            return select(&mailbox, slice)?.into_py_any(py);
         }
         let position = key
             .extract::<isize>()
@@ -327,8 +325,14 @@ impl MessageIterator {
     }
 
     /// The next unclaimed message, or ``None`` (ending iteration) after the last.
-    fn __next__(&self) -> Option<PyMboxMessage> {
-        PyMboxMessage::at(Arc::clone(&self.mailbox), self.cursor.advance(1))
+    fn __next__(&self) -> PyResult<Option<PyMboxMessage>> {
+        let position = self.cursor.advance(1);
+        if position >= self.mailbox.len() {
+            return Ok(None);
+        }
+        PyMboxMessage::at(Arc::clone(&self.mailbox), position)
+            .map(Some)
+            .ok_or_else(|| lookup_failed(&self.mailbox, position))
     }
 }
 
@@ -357,14 +361,14 @@ impl BatchIterator {
             return Ok(None);
         }
         let end = start.saturating_add(self.size);
-        let batch: Result<Vec<PyMboxMessage>, Box<mboxturbo::MboxTurboError>> = py.detach(|| {
+        let batch: PyResult<Vec<PyMboxMessage>> = py.detach(|| {
             self.mailbox.prefetch(end..end.saturating_add(self.size));
             (start..end.min(self.mailbox.len()))
                 .into_par_iter()
                 .map(|position| parsed(&self.mailbox, position))
                 .collect()
         });
-        batch.map(Some).map_err(|error| into_py_err(py, *error))
+        batch.map(Some)
     }
 }
 
@@ -385,10 +389,18 @@ impl ReversedIterator {
     }
 
     /// The previous message, or ``StopIteration`` past the first.
-    fn __next__(&self) -> Option<PyMboxMessage> {
+    fn __next__(&self) -> PyResult<Option<PyMboxMessage>> {
         let claimed = self.cursor.advance(1);
-        let position = self.remaining.checked_sub(claimed)?.checked_sub(1)?;
+        let Some(position) = self
+            .remaining
+            .checked_sub(claimed)
+            .and_then(|past| past.checked_sub(1))
+        else {
+            return Ok(None);
+        };
         PyMboxMessage::at(Arc::clone(&self.mailbox), position)
+            .map(Some)
+            .ok_or_else(|| lookup_failed(&self.mailbox, position))
     }
 }
 
@@ -397,36 +409,28 @@ impl ReversedIterator {
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
               index, so every index is non-negative and below len and none is dropped"
 )]
-fn select(
-    py: Python<'_>,
-    mailbox: &Shared,
-    slice: &Bound<'_, PySlice>,
-) -> PyResult<Vec<PyMboxMessage>> {
+fn select(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<PyMboxMessage>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
     successors(Some(selection.start), |at| at.checked_add(selection.step))
         .take(selection.slicelength)
         .filter_map(|at| usize::try_from(at).ok())
         .map(|at| {
-            PyMboxMessage::at(Arc::clone(mailbox), at)
-                .ok_or_else(|| Box::new(lookup_failed(mailbox, at)))
+            PyMboxMessage::at(Arc::clone(mailbox), at).ok_or_else(|| lookup_failed(mailbox, at))
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| into_py_err(py, *error))
+        .collect()
 }
 
-fn parsed(
-    mailbox: &Shared,
-    position: usize,
-) -> Result<PyMboxMessage, Box<mboxturbo::MboxTurboError>> {
+fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {
     PyMboxMessage::parsed_at(Arc::clone(mailbox), position)
-        .ok_or_else(|| Box::new(lookup_failed(mailbox, position)))
+        .ok_or_else(|| lookup_failed(mailbox, position))
 }
 
-fn lookup_failed(mailbox: &Shared, position: usize) -> mboxturbo::MboxTurboError {
-    mboxturbo::MboxTurboError::PositionOutOfRange {
-        position,
-        len: mailbox.len(),
-    }
+/// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
+fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
+    MboxTurboError::new_err(format!(
+        "message {position} of {} could not be read from the mailbox",
+        mailbox.len()
+    ))
 }
 
 fn warn_if_unlocked(py: Python<'_>, path: &Path, mailbox: &mboxturbo::Mailbox) -> PyResult<()> {
@@ -438,9 +442,11 @@ fn warn_if_unlocked(py: Python<'_>, path: &Path, mailbox: &mboxturbo::Mailbox) -
          is not kept out",
         path.display()
     );
-    let message = CString::new(text).unwrap_or_else(|_| UNLOCKED_WARNING.to_owned());
+    // Warned through Python so a path that cannot become a C string is still named.
     let category = py.get_type::<MailboxLockWarning>();
-    PyErr::warn(py, &category, &message, 1)
+    py.import("warnings")?
+        .call_method1("warn", (text, category, 1))
+        .map(drop)
 }
 
 fn out_of_range() -> PyErr {

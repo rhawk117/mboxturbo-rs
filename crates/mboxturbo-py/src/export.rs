@@ -260,10 +260,12 @@ impl MailboxColumnSelection {
     /// A new selection reading ``rows`` rows per batch, keeping these rows; ``ValueError`` when
     /// ``rows`` is zero.
     fn batch_size(&self, rows: usize) -> PyResult<Self> {
+        // with_batch_size consumes its receiver, and this selection keeps its own options.
         let options = self.options.clone().with_batch_size(rows)?;
         Ok(Self {
             columns: Arc::clone(&self.columns),
             excluded_undated: self.excluded_undated,
+            // Only the vector is cloned: its Arc handles stay shared with this selection.
             filters: self.filters.clone(),
             mailbox: Arc::clone(&self.mailbox),
             messages: self.messages,
@@ -441,8 +443,7 @@ fn sorted_positions(
         // Core Narrowing::positions takes ownership, and the caller keeps its slice.
         .positions(given.to_vec())
         .select(mailbox, None)?;
-    // A whole-mailbox narrowing carries no positions, so every row index is listed for the
-    // intersection.
+    // A whole-mailbox narrowing carries no positions, so list every row for the intersection.
     Ok(kept_rows(checked.selection, mailbox.len()).unwrap_or_else(|| (0..mailbox.len()).collect()))
 }
 
@@ -583,7 +584,7 @@ pub(crate) fn select_columns(
 ) -> PyResult<MailboxColumnSelection> {
     Ok(unfiltered(
         mailbox,
-        // First construction from Python arguments: the parsed columns move into a shared slice.
+        // Derived selections share this one slice instead of each copying the columns.
         Arc::from(checked_columns(requested)?),
         options,
     ))
