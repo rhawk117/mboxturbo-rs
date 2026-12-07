@@ -18,14 +18,18 @@ from mboxturbo import (
     header,
 )
 
-if sys.platform != 'win32':
+try:
     import fcntl
+
+    HAS_FCNTL = True
+except ImportError:
+    HAS_FCNTL = False
 
 pytestmark = pytest.mark.integration
 
 F_OFD_SETLK = 37  # Linux; the fcntl module does not export it
 
-needs_flock = pytest.mark.skipif(sys.platform == 'win32', reason='flock is POSIX')
+needs_flock = pytest.mark.skipif(not HAS_FCNTL, reason='no fcntl module')
 
 MESSAGES = 4
 
@@ -98,7 +102,7 @@ def test_a_locked_mailbox_error_is_caught_as_the_base_error(mbox_path: Path) -> 
 
 
 @pytest.mark.skipif(
-    not sys.platform.startswith('linux') or sys.maxsize <= 2**32,
+    not HAS_FCNTL or not sys.platform.startswith('linux') or sys.maxsize <= 2**32,
     reason='F_OFD_SETLK=37 and the hhqqi flock layout hold on 64-bit Linux',
 )
 def test_opening_an_ofd_write_locked_mailbox_raises_mailbox_locked(
