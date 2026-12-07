@@ -74,15 +74,15 @@ impl CancelToken {
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct MailboxColumnSelection {
-    columns: Vec<Column>,
+    columns: Arc<[Column]>,
     excluded_undated: usize,
     filters: Vec<Arc<Wanted>>,
     mailbox: Arc<mboxturbo::Mailbox>,
     messages: usize,
-    names: Vec<String>,
+    names: Arc<[String]>,
     options: SelectionOptions,
     pipeline: Arc<Pipeline>,
-    rows: Option<Vec<usize>>,
+    rows: Option<Arc<[usize]>>,
 }
 
 #[derive(Debug, Default)]
@@ -139,21 +139,25 @@ impl MailboxColumnSelection {
         &self,
         positions: &[Vec<usize>],
     ) -> Result<Option<Vec<usize>>, Box<MboxTurboError>> {
-        let mut kept = self.rows.clone();
+        let mut kept: Option<Vec<usize>> = None;
         for given in positions {
             let checked = sorted_positions(&self.mailbox, given)?;
-            kept = Some(match kept {
-                Some(rows) => intersect_sorted(&rows, &checked),
+            kept = Some(match kept.as_deref().or(self.rows.as_deref()) {
+                Some(rows) => intersect_sorted(rows, &checked),
                 None => checked,
             });
         }
-        Ok(kept)
+        // Narrowing owns its start positions, and the selection may be read again.
+        Ok(kept.or_else(|| self.rows.as_deref().map(<[usize]>::to_vec)))
     }
 
     fn core_rows(&self) -> mboxturbo::Selection {
+        // Core Selection owns its positions, and a selection can be read more than once.
         self.rows
-            .clone()
-            .map_or(mboxturbo::Selection::All, mboxturbo::Selection::Positions)
+            .as_deref()
+            .map_or(mboxturbo::Selection::All, |rows| {
+                mboxturbo::Selection::Positions(rows.to_vec())
+            })
     }
 
     fn narrowed(&self, wanted: &Wanted) -> Result<mboxturbo::Narrowed, Box<MboxTurboError>> {
@@ -172,18 +176,22 @@ impl MailboxColumnSelection {
         let narrowed = self.narrowed(&wanted)?;
         let mut filters = self.filters.clone();
         filters.push(wanted);
+        let rows = match kept_rows(narrowed.selection, self.mailbox.len()) {
+            Some(kept) if self.rows.as_deref() == Some(kept.as_slice()) => self.rows.clone(),
+            other => other.map(Arc::from),
+        };
         Ok(Self {
-            columns: self.columns.clone(),
+            columns: Arc::clone(&self.columns),
             excluded_undated: self
                 .excluded_undated
                 .saturating_add(narrowed.excluded_undated.unwrap_or(0)),
             filters,
             mailbox: Arc::clone(&self.mailbox),
             messages: narrowed.count,
-            names: self.names.clone(),
+            names: Arc::clone(&self.names),
             options: self.options.clone(),
             pipeline: Arc::clone(&self.pipeline),
-            rows: kept_rows(narrowed.selection, self.mailbox.len()),
+            rows,
         })
     }
 
@@ -194,7 +202,11 @@ impl MailboxColumnSelection {
     }
 
     fn reread(&self, options: SelectionOptions) -> Result<Self, Box<MboxTurboError>> {
-        let start = unfiltered(Arc::clone(&self.mailbox), self.columns.clone(), options);
+        let start = unfiltered(
+            Arc::clone(&self.mailbox),
+            Arc::clone(&self.columns),
+            options,
+        );
         self.filters.iter().try_fold(start, |selection, wanted| {
             selection.narrowed_by(Arc::clone(wanted))
         })
@@ -248,13 +260,13 @@ impl MailboxColumnSelection {
     fn batch_size(&self, rows: usize) -> PyResult<Self> {
         let options = self.options.clone().with_batch_size(rows)?;
         Ok(Self {
-            columns: self.columns.clone(),
+            columns: Arc::clone(&self.columns),
             excluded_undated: self.excluded_undated,
             filters: self.filters.clone(),
             mailbox: Arc::clone(&self.mailbox),
             messages: self.messages,
-            names: self.names.clone(),
-            pipeline: Arc::new(pipeline_for(self.columns.clone(), &options)),
+            names: Arc::clone(&self.names),
+            pipeline: Arc::new(pipeline_for(&self.columns, &options)),
             options,
             rows: self.rows.clone(),
         })
@@ -263,7 +275,7 @@ impl MailboxColumnSelection {
     /// Names of the selected columns, in order.
     #[getter]
     fn columns(&self) -> Vec<String> {
-        self.names.clone()
+        self.names.to_vec()
     }
 
     /// The undated messages the date filters excluded from the rows they looked at, summed over
@@ -560,12 +572,16 @@ pub(crate) fn select_columns(
     requested: Option<Vec<String>>,
     options: SelectionOptions,
 ) -> PyResult<MailboxColumnSelection> {
-    Ok(unfiltered(mailbox, checked_columns(requested)?, options))
+    Ok(unfiltered(
+        mailbox,
+        Arc::from(checked_columns(requested)?),
+        options,
+    ))
 }
 
 fn unfiltered(
     mailbox: Arc<mboxturbo::Mailbox>,
-    columns: Vec<Column>,
+    columns: Arc<[Column]>,
     options: SelectionOptions,
 ) -> MailboxColumnSelection {
     MailboxColumnSelection {
@@ -574,21 +590,22 @@ fn unfiltered(
         messages: mailbox.len(),
         mailbox,
         names: names_of(&columns),
-        pipeline: Arc::new(pipeline_for(columns.clone(), &options)),
+        pipeline: Arc::new(pipeline_for(&columns, &options)),
         columns,
         options,
         rows: None,
     }
 }
 
-fn pipeline_for(columns: Vec<Column>, options: &SelectionOptions) -> Pipeline {
+fn pipeline_for(columns: &[Column], options: &SelectionOptions) -> Pipeline {
     options.trust_set().cloned().into_iter().fold(
-        Pipeline::new(columns, options.rows_per_batch()),
+        // Pipeline owns its column list.
+        Pipeline::new(columns.to_vec(), options.rows_per_batch()),
         Pipeline::trust,
     )
 }
 
-fn names_of(columns: &[Column]) -> Vec<String> {
+fn names_of(columns: &[Column]) -> Arc<[String]> {
     columns
         .iter()
         .map(|column| column.name().into_owned())
