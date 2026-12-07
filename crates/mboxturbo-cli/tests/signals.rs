@@ -14,17 +14,13 @@ mod signals {
     use serde_json::Value;
     use tempfile::TempDir;
 
-    /// Enough messages for an export to span many batches of 4096 and run for a while.
     const LONG_MAILBOX: usize = 200_000;
-    /// Enough csv text that standard output fills the pipe buffer when nobody reads it.
     const WIDE_MAILBOX: usize = 20_000;
-    /// Every position of the mailbox, so the date step outlasts the signal watcher's 20 ms poll
-    /// and a cancel that arrives during it is still found.
+    // Every position of the mailbox, so the date step outlasts the signal watcher's 20 ms poll
+    // and a cancel that arrives during it is still found.
     const SELECT_ALL: &str = "0..200000\n";
-    /// How long the tests wait for something that should happen at once.
     const PATIENCE: Duration = Duration::from_secs(30);
 
-    /// A mailbox and an empty directory for the output, in one temporary directory.
     struct Fixture {
         dir: TempDir,
         mbox: PathBuf,
@@ -48,12 +44,10 @@ mod signals {
             Self { dir, mbox }
         }
 
-        /// The directory that holds the output and nothing else.
         fn out_dir(&self) -> PathBuf {
             self.dir.path().join("out")
         }
 
-        /// Spawns `mboxturbo export <mailbox> -o <target> <args>` with standard output piped.
         fn spawn(&self, args: &[&str]) -> Child {
             let mbox = self.mbox.to_str().expect("the fixture path is UTF-8");
             Command::new(env!("CARGO_BIN_EXE_mboxturbo"))
@@ -66,14 +60,11 @@ mod signals {
                 .expect("the built mboxturbo binary starts")
         }
 
-        /// The path the export writes, which does not exist before it runs.
         fn target(&self) -> PathBuf {
             self.out_dir().join("out.parquet")
         }
     }
 
-    /// A `--json` parquet export that reads a FIFO. `flags` are its arguments before the FIFO path,
-    /// the last being the flag that reads it.
     struct FifoRun {
         child: Child,
         events: BufReader<ChildStdout>,
@@ -81,7 +72,6 @@ mod signals {
     }
 
     impl FifoRun {
-        /// Sends `signal` once the CLI has the FIFO open, then writes `contents` to it.
         fn signal_then_write(&self, signal: &str, contents: &str) {
             let mut writer = fs::OpenOptions::new()
                 .write(true)
@@ -93,7 +83,6 @@ mod signals {
                 .expect("the FIFO takes the text");
         }
 
-        /// Starts the export; it blocks reading the FIFO.
         fn start(fixture: &Fixture, flags: &[&str]) -> Self {
             let fifo = make_fifo(fixture);
             let target = fixture.target();
@@ -112,7 +101,6 @@ mod signals {
         }
     }
 
-    /// Creates the FIFO the CLI reads, so the test controls when its input arrives.
     fn make_fifo(fixture: &Fixture) -> PathBuf {
         let fifo = fixture.dir.path().join("fifo");
         let made = Command::new("mkfifo")
@@ -123,7 +111,6 @@ mod signals {
         fifo
     }
 
-    /// Sends `signal` (a `kill -s` name) to `child`.
     fn send(child: &Child, signal: &str) {
         let status = Command::new("kill")
             .args(["-s", signal, &child.id().to_string()])
@@ -132,7 +119,6 @@ mod signals {
         assert!(status.success(), "kill -s {signal} reaches the export");
     }
 
-    /// Parses the remaining lines of `lines` as events.
     fn events(lines: impl Iterator<Item = io::Result<String>>) -> Vec<Value> {
         lines
             .map(|line| {
@@ -142,7 +128,6 @@ mod signals {
             .collect()
     }
 
-    /// Reads events until the first `progress`, so the export is known to be mid-run.
     fn wait_for_progress(reader: &mut BufReader<ChildStdout>) {
         let mut line = String::new();
         loop {
@@ -156,7 +141,6 @@ mod signals {
         }
     }
 
-    /// Waits for `child` to exit and returns its exit code.
     fn exit_code(child: &mut Child) -> i32 {
         let started = Instant::now();
         loop {
@@ -170,7 +154,6 @@ mod signals {
         }
     }
 
-    /// Whether `dir` holds no file at all, staged or committed.
     fn is_empty(dir: &Path) -> bool {
         fs::read_dir(dir)
             .expect("the output directory is listed")
@@ -178,7 +161,6 @@ mod signals {
             .is_none()
     }
 
-    /// Waits until the export has staged a file in `dir`.
     fn wait_until_staged(dir: &Path) {
         let started = Instant::now();
         while is_empty(dir) {
@@ -187,7 +169,6 @@ mod signals {
         }
     }
 
-    /// Everything `child` writes to standard error, read to its end.
     fn read_stderr(child: &mut Child) -> String {
         let mut text = String::new();
         let read = child
@@ -200,7 +181,6 @@ mod signals {
         text
     }
 
-    /// Checks that the last event is the error naming the interruption and the exit code.
     fn assert_interrupted(events: &[Value], expected: i32) {
         let last = events.last().expect("the stream ends with an event");
         assert_eq!(last["event"], "error", "the last event is the error");
@@ -216,8 +196,6 @@ mod signals {
         );
     }
 
-    /// Interrupts a `--json` export with `signal` once it reports progress, and checks that it
-    /// exits with `expected`, leaves no file and ends on the error event.
     fn interrupt_json_export(signal: &str, expected: i32) {
         let fixture = Fixture::new(LONG_MAILBOX);
         let target = fixture.target();
@@ -366,8 +344,6 @@ mod signals {
         assert_eq!(last["code"], 1_i32, "the event carries the exit code");
     }
 
-    /// Interrupts a run that is still reading its last flag from a FIFO, and checks that it exits
-    /// with `expected`, writes nothing and ends on the error event.
     fn interrupt_before_the_scan(flags: &[&str], signal: &str, contents: &str) {
         let expected = if signal == "TERM" { 143_i32 } else { 130_i32 };
         let fixture = Fixture::new(LONG_MAILBOX);
@@ -405,8 +381,6 @@ mod signals {
         );
     }
 
-    /// Interrupts a text run that writes `format` to `output` while it scans a `--since`
-    /// selection, and returns what it printed on standard error.
     fn interrupted_scan_message(fixture: &Fixture, output: &str, format: &str) -> String {
         let fifo = make_fifo(fixture);
         let fifo_text = fifo.to_str().expect("the fixture path is UTF-8");

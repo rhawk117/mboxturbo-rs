@@ -32,12 +32,9 @@ const FIRST_UNIX_SECONDS: u64 = 1_422_958_272;
 const LINE_BYTES: usize = 72;
 const JITTER_SECONDS: u64 = 120;
 
-/// What to generate: `messages` messages from the PRNG stream started by `seed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Spec {
-    /// Number of messages written.
     pub messages: u64,
-    /// Seed of the splitmix64 stream; equal specs produce byte-identical files.
     pub seed: u64,
 }
 
@@ -50,20 +47,14 @@ impl Default for Spec {
     }
 }
 
-/// What [`generate`] wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Summary {
-    /// File length in bytes.
     pub bytes: u64,
-    /// Messages that carry a `Date:` header.
     pub dated: u64,
-    /// Positions of the messages that carry a `Date:` header, in file order.
     pub dated_positions: Vec<u64>,
-    /// Messages written, equal to the separator count a scan finds.
     pub messages: u64,
 }
 
-/// Calendar fields of a Unix timestamp, with English day and month abbreviations.
 struct Civil {
     day: u64,
     hour: u64,
@@ -75,7 +66,6 @@ struct Civil {
 }
 
 impl Civil {
-    /// Splits Unix seconds into proleptic Gregorian fields.
     fn from_unix(seconds: u64) -> Self {
         let days = seconds / 86_400;
         let (year, month, day) = mboxturbo_headers::civil_from_days(days.cast_signed());
@@ -91,7 +81,6 @@ impl Civil {
     }
 }
 
-/// Splitmix64 pseudo-random stream; equal seeds give equal draws.
 struct Rng {
     state: u64,
 }
@@ -113,27 +102,23 @@ impl Rng {
         mixed ^ (mixed >> 31)
     }
 
-    /// A standard normal draw by the Box-Muller transform.
     fn normal(&mut self) -> f64 {
         let radius = (-2.0 * self.unit().ln()).sqrt();
         radius * (TAU * self.unit()).cos()
     }
 
-    /// A uniform draw in (0, 1].
     fn unit(&mut self) -> f64 {
         let [first, second, third, fourth, ..] = self.next_u64().to_le_bytes();
         (f64::from(u32::from_le_bytes([first, second, third, fourth])) + 1.0) / 4_294_967_297.0
     }
 }
 
-/// The random stream and the reusable message buffer one mailbox generation threads through.
 struct Generator {
     message: Vec<u8>,
     rng: Rng,
 }
 
 impl Generator {
-    /// Replaces the buffer with message `number`, dated `utc` when it carries a `Date:` header.
     fn build_message(&mut self, number: u64, utc: Option<u64>) -> io::Result<()> {
         let Self { message: out, rng } = self;
         out.clear();
@@ -168,17 +153,10 @@ impl Generator {
     }
 }
 
-/// A file name that encodes the spec, such as `synthetic-10000-1.mbox`.
-/// A file name that encodes the spec, such as `synthetic-10000-1.mbox`.
 pub(crate) fn file_name(spec: &Spec) -> String {
     format!("synthetic-{}-{}.mbox", spec.messages, spec.seed)
 }
 
-/// Writes the mailbox for `spec` to `path`, one message at a time through a buffered writer.
-///
-/// # Errors
-///
-/// Returns the I/O error from creating, writing or flushing the file.
 pub(crate) fn generate(path: &Path, spec: &Spec) -> io::Result<Summary> {
     let mut out = BufWriter::new(File::create(path)?);
     let mut generator = Generator::new(spec.seed);
@@ -219,7 +197,6 @@ const fn zone(rng: &mut Rng) -> i64 {
     }
 }
 
-/// Appends about `bytes` bytes of lowercase filler lines, none of which can start with `From `.
 fn push_body(out: &mut Vec<u8>, rng: &mut Rng, bytes: usize) {
     let end = out.len().saturating_add(bytes);
     while out.len() < end {
@@ -239,7 +216,6 @@ const fn filler(byte: u8) -> u8 {
     if value < 26 { b'a' + value } else { b' ' }
 }
 
-/// Draws a message size in bytes: log-normal, with the occasional 256 KB to 4 MB outlier.
 fn sample_size(rng: &mut Rng) -> u64 {
     if rng.below(OUTLIER_ONE_IN) == 0 {
         return OUTLIER_MIN_BYTES.saturating_add(rng.below(OUTLIER_SPAN_BYTES));
@@ -252,7 +228,6 @@ const fn to_bytes(size: f64) -> u64 {
     size as u64
 }
 
-/// `Tue Feb  3 10:11:12 2015`-style text for the separator line; undated messages get the epoch.
 fn asctime(utc: Option<u64>) -> String {
     let civil = Civil::from_unix(utc.unwrap_or(0));
     format!(
@@ -261,7 +236,6 @@ fn asctime(utc: Option<u64>) -> String {
     )
 }
 
-/// `Tue, 03 Feb 2015 10:11:12 +0000`-style header value for `utc` shown at `offset_minutes`.
 fn rfc2822(utc: u64, offset_minutes: i64) -> String {
     let local = utc.saturating_add_signed(offset_minutes * 60);
     let civil = Civil::from_unix(local);

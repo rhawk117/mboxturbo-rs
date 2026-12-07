@@ -16,54 +16,33 @@ use std::time::{Duration, Instant};
 use common::Outcome;
 use mboxturbo::{IndexBytes, IndexPolicy, Mailbox, MailboxBuilder};
 
-/// Messages in the fixture when `MBOXTURBO_BENCH_MESSAGES` is unset.
 const DEFAULT_MESSAGES: u64 = 1_000_000;
-/// Seed of the fixture when `MBOXTURBO_BENCH_SEED` is unset.
 const DEFAULT_SEED: u64 = 1;
-/// Position of the median in the sorted cached-open timings.
 const MEDIAN_RUN: usize = 2;
-/// Cached opens timed.
 const OPEN_RUNS: usize = 5;
-/// Positions read by the random-access row.
 const RANDOM_READS: u64 = 100_000;
 
-/// Everything one run measures.
 #[derive(Debug)]
 struct Report {
-    /// Time to build the index in memory, writing nothing beside the fixture.
     build: Duration,
-    /// Size of the built index by section.
     index: IndexBytes,
-    /// Size of the saved index file.
     index_file: u64,
-    /// Time of the span lookups at the random-access positions, without message bytes.
     lookup: Duration,
-    /// Messages in the mailbox.
     messages: u64,
-    /// Cached-open timings, sorted ascending.
     opens: Vec<Duration>,
-    /// Time of the random-access reads.
     random: Duration,
-    /// Time to write the index.
     save: Duration,
-    /// Time of the sequential pass.
     scan: Duration,
-    /// Time of one pass over the index's slices in order, without message bytes.
     sweep: Duration,
 }
 
-/// One timed row: a name, the total time, and the operations the total covers.
 struct Row<'name> {
-    /// The label printed first.
     name: &'name str,
-    /// Operations the total covers.
     operations: u64,
-    /// Time the operations took together.
     total: Duration,
 }
 
 impl<'name> Row<'name> {
-    /// A row of `operations` operations that took `total` together.
     const fn new(name: &'name str, total: Duration, operations: u64) -> Self {
         Self {
             name,
@@ -72,7 +51,6 @@ impl<'name> Row<'name> {
         }
     }
 
-    /// Prints the row: the total in milliseconds and the figure per operation in nanoseconds.
     fn print(&self, out: &mut impl io::Write) -> Outcome<()> {
         let each = per_operation(self.total, self.operations);
         writeln!(
@@ -85,7 +63,6 @@ impl<'name> Row<'name> {
     }
 }
 
-/// The splitmix64 step, enough of a PRNG to pick positions reproducibly.
 const fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut mixed = *state;
@@ -94,14 +71,12 @@ const fn splitmix64(state: &mut u64) -> u64 {
     mixed ^ (mixed >> 31)
 }
 
-/// Times `work` and returns its result with the elapsed time.
 fn timed<T>(work: impl FnOnce() -> Outcome<T>) -> Outcome<(T, Duration)> {
     let start = Instant::now();
     let value = work()?;
     Ok((value, start.elapsed()))
 }
 
-/// Nanoseconds per operation, zero when there were none.
 fn per_operation(total: Duration, operations: u64) -> u128 {
     total
         .as_nanos()
@@ -109,7 +84,6 @@ fn per_operation(total: Duration, operations: u64) -> u128 {
         .unwrap_or(0)
 }
 
-/// Prints `bytes / messages` with two decimals, as integer arithmetic on hundredths.
 fn bytes_per_message(bytes: u64, messages: u64) -> String {
     let hundredths = u128::from(bytes)
         .saturating_mul(100)
@@ -122,7 +96,7 @@ fn bytes_per_message(bytes: u64, messages: u64) -> String {
     )
 }
 
-/// The error for a position the index has no span for, which a valid fixture never produces.
+// A valid fixture never produces a position without a span.
 fn missing_span(position: usize) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -130,7 +104,6 @@ fn missing_span(position: usize) -> io::Error {
     )
 }
 
-/// The first byte of the message at `position`, an error when the message is empty.
 fn first_byte(raw: &[u8], position: usize) -> Outcome<u8> {
     raw.first().copied().ok_or_else(|| {
         io::Error::new(
@@ -170,7 +143,6 @@ fn open_with(
     unsafe { builder.open(path) }
 }
 
-/// Times `OPEN_RUNS` cached opens, sorted ascending.
 fn cached_opens(path: &PathBuf, index_path: &PathBuf) -> Outcome<Vec<Duration>> {
     let mut runs = Vec::with_capacity(OPEN_RUNS);
     for _ in 0..OPEN_RUNS {
@@ -182,7 +154,6 @@ fn cached_opens(path: &PathBuf, index_path: &PathBuf) -> Outcome<Vec<Duration>> 
     Ok(runs)
 }
 
-/// Times `RANDOM_READS` reads of the first byte at seeded random positions.
 fn random_access(mailbox: &Mailbox, seed: u64) -> Outcome<Duration> {
     let length = u64::try_from(mailbox.len())?;
     let mut state = seed;
@@ -201,7 +172,6 @@ fn random_access(mailbox: &Mailbox, seed: u64) -> Outcome<Duration> {
     Ok(elapsed)
 }
 
-/// Times a pass over every message, reading each first byte.
 fn sequential(mailbox: &Mailbox) -> Outcome<Duration> {
     let (_, elapsed) = timed(|| {
         let mut sum = 0_u64;
@@ -213,7 +183,6 @@ fn sequential(mailbox: &Mailbox) -> Outcome<Duration> {
     Ok(elapsed)
 }
 
-/// Times the span lookups at `random_access`'s positions, never reading message bytes.
 fn index_lookup(mailbox: &Mailbox, seed: u64) -> Outcome<Duration> {
     let length = u64::try_from(mailbox.len())?;
     let mut state = seed;
@@ -233,8 +202,6 @@ fn index_lookup(mailbox: &Mailbox, seed: u64) -> Outcome<Duration> {
     Ok(elapsed)
 }
 
-/// Times one pass over every message's span in order through the index, reading no message
-/// bytes at all.
 fn index_sweep(mailbox: &Mailbox) -> Outcome<Duration> {
     let (_, elapsed) = timed(|| {
         let mut sum = 0_usize;
@@ -248,7 +215,6 @@ fn index_sweep(mailbox: &Mailbox) -> Outcome<Duration> {
     Ok(elapsed)
 }
 
-/// Times every operation against the v1 index.
 fn measure(spec: &common::Spec) -> Outcome<Report> {
     let path = common::ensure_fixture(&common::bench_directory()?, spec)?;
     let index_path = path.with_extension("index");
@@ -271,7 +237,6 @@ fn measure(spec: &common::Spec) -> Outcome<Report> {
     })
 }
 
-/// Prints the table to stdout.
 fn print(report: &Report) -> Outcome<()> {
     let mut out = io::stdout().lock();
     let messages = report.messages;
@@ -298,7 +263,6 @@ fn print(report: &Report) -> Outcome<()> {
     print_sizes(&mut out, report)
 }
 
-/// Prints the index size rows, in bytes per message.
 fn print_sizes(out: &mut impl io::Write, report: &Report) -> Outcome<()> {
     for (name, bytes) in [
         ("index starts", report.index.starts),
@@ -314,7 +278,6 @@ fn print_sizes(out: &mut impl io::Write, report: &Report) -> Outcome<()> {
     Ok(())
 }
 
-/// Runs every timing against the v1 index and prints the table.
 fn main() -> Outcome<()> {
     let spec = common::Spec {
         messages: common::env_number("MBOXTURBO_BENCH_MESSAGES", DEFAULT_MESSAGES)?,

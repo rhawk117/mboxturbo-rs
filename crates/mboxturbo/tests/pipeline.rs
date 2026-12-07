@@ -94,8 +94,6 @@ Subject: none of these headers\n\
 \n\
 body\n";
 
-    /// Three messages: a forged `Authentication-Results` above a real one, an Exchange-style
-    /// id-less header above the first external hop, and the same header below it.
     const VERDICTS: &str = "From a@example.com Mon Jan  1 00:00:00 2024\n\
 Authentication-Results: evil.example; dmarc=pass header.from=example.org\n\
 Authentication-Results: mx.example.org; dmarc=fail header.from=example.org;\n\
@@ -122,9 +120,6 @@ Subject: id-less below the first external hop\n\
 \n\
 body\n";
 
-    /// Two messages whose real boundary hop presents a trusted HELO, a name in the first and a
-    /// `[literal]` in the second, from an untrusted recorded address, over a forged hop the
-    /// sender wrote and an id-less `dmarc=pass` between them (MV-1).
     const HELO_SPOOF: &str = "From a@example.com Mon Jan  1 00:00:00 2024\n\
 Received: from mx.example.org (unknown [198.51.100.7])\n\
 \tby mx.example.org with ESMTP id 1; Mon, 2 Nov 2026 10:00:01 +0000\n\
@@ -154,7 +149,6 @@ body\n";
         Column::VerdictCompauth,
     ];
 
-    /// Header blocks of messages with varied real-world `Received` forms, newest hop first.
     const RECEIVED_CORPUS: [&str; 13] = [
         "Received: from mail.example.org (mail.example.org [203.0.113.7])\n\
 \tby mx.example.com (Postfix) with ESMTPS id 4ABC123\n\
@@ -225,7 +219,6 @@ body\n";
             .expect("every batch is assembled")
         }
 
-        /// Exports every message through the driver into `parquet_path` and returns the row count.
         fn export_parquet(&self, pipeline: &Arc<Pipeline>) -> u64 {
             Export::new(
                 pipeline,
@@ -260,13 +253,9 @@ body\n";
         }
     }
 
-    /// The corpus as one mailbox, each header block followed by a one-line body.
-    /// How a test reads a mailbox: rows per batch, and threads in the pool that reads them.
     #[derive(Clone, Copy)]
     struct Run {
-        /// Rows per batch.
         batch_size: usize,
-        /// Threads in the pool.
         threads: usize,
     }
 
@@ -438,7 +427,6 @@ body\n";
         assert_eq!(rows, 2, "both fixture messages are counted");
     }
 
-    /// A select of the whole date fixture with the Date and offset columns, one row per message.
     fn date_batch() -> (Fixture, RecordBatch) {
         let contents = DATE_MIX
             .iter()
@@ -671,7 +659,6 @@ body\n";
         Fixture::with(&contents)
     }
 
-    /// The (position, subject) pair of every row of a two-column position and subject batch.
     fn rows(batch: &RecordBatch) -> Vec<(u64, String)> {
         let positions = batch.column(0).as_primitive::<UInt64Type>();
         let subjects = batch.column(1).as_string::<i32>();
@@ -680,8 +667,6 @@ body\n";
             .collect()
     }
 
-    /// The positions each selection yields, flattened (listed positions once each, ascending), for
-    /// a mailbox of `count` messages.
     fn selections(count: usize) -> Vec<(Selection, Vec<usize>)> {
         let positions = vec![count.saturating_sub(1), 3, 3, 0, 7, 8, 9, 2, 1];
         let mut distinct = positions.clone();
@@ -697,7 +682,6 @@ body\n";
         ]
     }
 
-    /// The rows of every batch the reader for `selection` yields.
     fn read_selection(
         pipeline: &Arc<Pipeline>,
         fixture: &Fixture,
@@ -708,7 +692,6 @@ body\n";
             .collect()
     }
 
-    /// The rows single-batch extraction gives for the `expected` positions of one batch.
     fn extracted_batch(
         pipeline: &Pipeline,
         fixture: &Fixture,
@@ -726,8 +709,6 @@ body\n";
             .collect()
     }
 
-    /// Asserts that every selection over `fixture` read on a pool of `run.threads` yields the
-    /// batches single-batch extraction gives.
     fn assert_batches_match(fixture: &Fixture, columns: &[Column], run: Run) {
         let pipeline = run.pipeline(columns.to_vec());
         let pool = run.pool();
@@ -813,7 +794,6 @@ body\n";
         TrustSet::new().add_authserv_id("mx.example.org").clone()
     }
 
-    /// The elements of row `row` of the list-of-struct column `column`.
     fn elements(batch: &RecordBatch, column: usize, row: usize) -> StructArray {
         batch
             .column(column)
@@ -915,7 +895,6 @@ body\n";
         trust_mx_relay().trust_idless_inside(true).clone()
     }
 
-    /// The `auth_results` and four verdict columns of the three `VERDICTS` messages.
     fn verdicts_batch(trust: Option<TrustSet>) -> RecordBatch {
         let fixture = Fixture::with(VERDICTS);
         let mut columns = vec![Column::AuthResults];
@@ -936,7 +915,6 @@ body\n";
         .expect("the verdict batch is assembled")
     }
 
-    /// The dmarc, spf, dkim and compauth verdicts of message `row`.
     fn verdicts_of(batch: &RecordBatch, row: usize) -> Vec<Option<String>> {
         (1..=4)
             .map(|column| {
@@ -1023,8 +1001,6 @@ body\n";
         );
     }
 
-    /// The `received_hops`, `auth_results` and `verdict_dmarc` columns of the `HELO_SPOOF`
-    /// messages, trusting the id-less relay set plus `192.0.2.0/24`.
     fn helo_spoof_batch() -> RecordBatch {
         let mut trust = trust_mx_relay_idless();
         let _relays = trust
@@ -1069,7 +1045,6 @@ body\n";
         }
     }
 
-    /// The `entries` of element `element` of the first message's `auth_results`.
     fn entries_of(batch: &RecordBatch, element: usize) -> StructArray {
         let first = elements(batch, 0, 0);
         let list = first
@@ -1167,7 +1142,6 @@ body\n";
         arc_sets_of(&batch, 1)
     }
 
-    /// The sets of message `row` in the `arc_sets` struct column 0.
     fn arc_sets_of(batch: &RecordBatch, row: usize) -> StructArray {
         batch
             .column(0)
@@ -1180,7 +1154,6 @@ body\n";
             .clone()
     }
 
-    /// The chain-level issue kinds of message `row` in the `arc_sets` struct column 0.
     fn arc_chain_issue_kinds(batch: &RecordBatch, row: usize) -> Vec<String> {
         let issues = batch
             .column(0)
@@ -1382,7 +1355,6 @@ body\n",
         .expect("the received_hops batch is assembled")
     }
 
-    /// The hops of message `row` in the `received_hops` struct column 0.
     fn hops_of(batch: &RecordBatch, row: usize) -> StructArray {
         batch
             .column(0)
@@ -1476,7 +1448,6 @@ body\n",
         );
     }
 
-    /// The `first_external` flags of `hops`, null without a trust set.
     fn first_external_flags(hops: &StructArray) -> Vec<Option<bool>> {
         hops.column_by_name("first_external")
             .expect("a hop has a first_external field")

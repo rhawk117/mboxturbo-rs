@@ -93,37 +93,22 @@ use std::{fs, thread};
 use common::Outcome;
 use mboxturbo::{Column, Compression, Mailbox, Pipeline};
 
-/// Messages in the fixture when `MBOXTURBO_BENCH_MESSAGES` is unset.
 const DEFAULT_MESSAGES: u64 = 1_000_000;
-/// Seed of the fixture when `MBOXTURBO_BENCH_SEED` is unset.
 const DEFAULT_SEED: u64 = 1;
-/// Rows per batch.
 const BATCH_SIZE: usize = 8192;
-/// Position of the median in the sorted timings.
 const MEDIAN_RUN: usize = 2;
-/// Passes timed per row.
 const RUNS: usize = 5;
 
-/// A row to time: its printed name and the row count every pass must report.
 struct Row<'name> {
-    /// Rows each pass must report.
     expected: u64,
-    /// The label printed first and named in a failure.
     name: &'name str,
 }
 
 impl Row<'_> {
-    /// Times `RUNS` calls of `pass` and returns the median.
-    ///
-    /// # Errors
-    ///
-    /// Fails when a pass fails or reports a row count other than `expected`, so a pass that drops
-    /// batches cannot time faster unnoticed.
     fn median(&self, pass: impl FnMut() -> Outcome<u64>) -> Outcome<Duration> {
         self.median_prepared(|| Ok(()), pass)
     }
 
-    /// Like [`Row::median`], but calls `prepare` before each pass, outside its timing.
     fn median_prepared(
         &self,
         mut prepare: impl FnMut() -> Outcome<()>,
@@ -145,7 +130,6 @@ impl Row<'_> {
     }
 }
 
-/// Prints one row: the median pass in milliseconds, to 0.01 ms.
 fn row(name: &str, elapsed: Duration) -> Outcome<()> {
     let micros = elapsed.as_micros();
     let text = format!(
@@ -157,13 +141,10 @@ fn row(name: &str, elapsed: Duration) -> Outcome<()> {
     Ok(())
 }
 
-/// Times `pass` as `name` and prints its row.
 fn report(name: &str, expected: u64, pass: impl FnMut() -> Outcome<u64>) -> Outcome<()> {
     row(name, Row { expected, name }.median(pass)?)
 }
 
-/// Times the mbox, EML, EML floor, JSONL, CSV and IPC exports into `scratch` and prints their
-/// rows; the body is the block `REF` lacks the sinks for, so `REF` times nothing here.
 #[expect(
     clippy::too_many_lines,
     reason = "the passes share one scratch directory and two selections"
@@ -180,10 +161,8 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         Ok(summary.messages)
     }
 
-    /// A file's name and bytes.
     type Named = (String, Vec<u8>);
 
-    /// The files of the EML directory `directory` but its manifest, sorted by name.
     fn read_eml_files(directory: &Path) -> Outcome<Vec<Named>> {
         let mut files = Vec::new();
         for entry in fs::read_dir(directory)? {
@@ -199,8 +178,6 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         Ok(files)
     }
 
-    /// Writes `files` into `directory` from the worker count and contiguous chunks that
-    /// `EmlExporter` uses for one batch, and returns the first error by chunk order.
     fn write_batch(directory: &Path, files: &[Named]) -> io::Result<()> {
         const MAX_WORKERS: usize = 8;
         const MIN_FILES_PER_WORKER: usize = 64;
@@ -231,8 +208,6 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         })
     }
 
-    /// Creates `directory`, writes `files` into it a batch of `BATCH_SIZE` files at a time, and
-    /// returns the files written.
     fn write_floor(directory: &Path, files: &[Named]) -> Outcome<u64> {
         fs::create_dir_all(directory)?;
         for batch in files.chunks(BATCH_SIZE) {
@@ -241,7 +216,6 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         Ok(u64::try_from(files.len())?)
     }
 
-    /// Removes `directory` and what it holds, when it exists.
     fn remove_previous(directory: &Path) -> Outcome<()> {
         match fs::remove_dir_all(directory) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
@@ -249,7 +223,6 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         }
     }
 
-    /// The names of the files in `directory` but its manifest, in name order.
     fn file_names(directory: &Path) -> Outcome<Vec<String>> {
         Ok(read_eml_files(directory)?
             .into_iter()
@@ -312,8 +285,6 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
     Ok(())
 }
 
-/// Times the select, the Parquet exports, the copy and the sink exports over the fixture and
-/// prints their rows.
 #[expect(
     unsafe_code,
     reason = "the benchmark owns its fixture file and never writes it while the mailbox lives"

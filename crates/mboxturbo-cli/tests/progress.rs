@@ -22,10 +22,8 @@ mod progress {
         "Subject: three\nFrom: d@example.com\n\nbody three\n\n",
     );
 
-    /// Event fields that differ between runs: timings and the per-run paths.
     const VOLATILE: [&str; 4] = ["elapsed_ms", "path", "output", "mailbox"];
 
-    /// The byte that starts every terminal escape sequence.
     const ESCAPE: u8 = 0x1B;
 
     const UNSET: Colors = Colors {
@@ -45,21 +43,18 @@ mod progress {
         no_color: None,
     };
 
-    /// The colour variables of one run: `None` leaves the variable unset.
     #[derive(Clone, Copy)]
     struct Colors {
         clicolor_force: Option<&'static str>,
         no_color: Option<&'static str>,
     }
 
-    /// A temporary directory holding a four-message mailbox.
     struct Fixture {
         dir: TempDir,
         mbox: PathBuf,
     }
 
     impl Fixture {
-        /// The arguments of `mboxturbo export <mailbox> --format csv -o <name> <args>`.
         fn export_args(&self, name: &str, args: &[&str]) -> Vec<String> {
             let mbox = self.mbox.to_str().expect("the fixture path is UTF-8");
             let path = self.dir.path().join(name);
@@ -103,7 +98,6 @@ mod progress {
         bytes.contains(&ESCAPE)
     }
 
-    /// The `--json` events with the run-dependent `elapsed_ms` removed.
     fn events(output: &Output) -> Vec<Value> {
         String::from_utf8_lossy(&output.stdout)
             .lines()

@@ -26,7 +26,6 @@ impl Drop for StopOnDrop<'_> {
     }
 }
 
-/// The mailbox a scan or an extraction reads and the token that can stop it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Run<'run> {
     cancel: Option<&'run CancelToken>,
@@ -53,8 +52,6 @@ struct Settings<'run> {
     run: Run<'run>,
 }
 
-/// A plan to run: how it is cut into chunks and the run whose mailbox it reads and whose token
-/// stops it.
 #[derive(Debug)]
 pub(crate) struct Schedule<'run> {
     chunk: usize,
@@ -271,10 +268,6 @@ fn in_flight_window() -> usize {
     rayon::current_num_threads().saturating_mul(2)
 }
 
-/// Runs `job` over `schedule.plan` cut into `schedule.chunk`-sized pieces on the rayon pool, with
-/// at most twice the pool's thread count of pieces planned or running, and hands each result to
-/// `deliver` on the calling thread in plan order. `deliver` returns how many rows it consumed,
-/// which a [`MboxTurboError::Cancelled`] reports as `written`.
 pub(crate) fn run_ordered<Out, Job, Deliver>(
     schedule: Schedule<'_>,
     job: &Job,
