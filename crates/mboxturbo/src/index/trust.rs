@@ -80,28 +80,18 @@ impl MessageIndex {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Sidecar<'path> {
-    mbox: &'path Path,
-    path: &'path Path,
-}
-
 #[cfg(unix)]
 fn check_opened(
-    file: &File,
     inspected: &fs::Metadata,
-    sidecar: Sidecar<'_>,
-) -> Result<(), MboxTurboError> {
+    opened: &fs::Metadata,
+    mbox: &Path,
+) -> Result<Option<Refusal>, MboxTurboError> {
     use std::os::unix::fs::MetadataExt as _;
 
-    let opened = file
-        .metadata()
-        .map_err(|source| MboxTurboError::io(sidecar.path, source))?;
-    let owner = fs::metadata(sidecar.mbox)
-        .map_err(|source| MboxTurboError::io(sidecar.mbox, source))?
+    let owner = fs::metadata(mbox)
+        .map_err(|source| MboxTurboError::io(mbox, source))?
         .uid();
-    judge(Identity::of(inspected), Identity::of(&opened), owner)
-        .map_err(|refusal| refused(sidecar.path, refusal))
+    Ok(judge(Identity::of(inspected), Identity::of(opened), owner).err())
 }
 
 #[cfg(not(unix))]
@@ -110,11 +100,11 @@ fn check_opened(
     reason = "shares its signature with the Unix check"
 )]
 fn check_opened(
-    _file: &File,
     _inspected: &fs::Metadata,
-    _sidecar: Sidecar<'_>,
-) -> Result<(), MboxTurboError> {
-    Ok(())
+    _opened: &fs::Metadata,
+    _mbox: &Path,
+) -> Result<Option<Refusal>, MboxTurboError> {
+    Ok(None)
 }
 
 #[cfg(unix)]
@@ -140,12 +130,11 @@ fn open_trusted(sidecar: &Path, mbox: &Path) -> Result<File, MboxTurboError> {
         return Err(refused(sidecar, Refusal::NotRegularFile));
     }
     let file = File::open(sidecar).map_err(|source| MboxTurboError::io(sidecar, source))?;
-    let pair = Sidecar {
-        mbox,
-        path: sidecar,
-    };
-    check_opened(&file, &inspected, pair)?;
-    Ok(file)
+    let opened = file
+        .metadata()
+        .map_err(|source| MboxTurboError::io(sidecar, source))?;
+    check_opened(&inspected, &opened, mbox)?
+        .map_or_else(|| Ok(file), |refusal| Err(refused(sidecar, refusal)))
 }
 
 #[cfg(test)]
