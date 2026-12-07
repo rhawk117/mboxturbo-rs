@@ -17,7 +17,7 @@ pub use crate::mailbox::{DateBounds, Selection};
 use crate::mailbox::{DateRange, Mailbox};
 use crate::message::fields::{raw_headers, unfold};
 use crate::pipeline::scoped::{Run, Schedule, run_ordered};
-use crate::structured::verdict::{AUTHENTICATION_RESULTS, RECEIVED, verdict_is};
+use crate::structured::verdict::{AUTHENTICATION_RESULTS, RECEIVED, decide_results, verdict_is};
 #[cfg(feature = "test-probes")]
 use crate::width::widen;
 
@@ -104,7 +104,12 @@ impl Compiled {
                 values(headers, header).any(|text| regex.is_match(&text))
             },
             Self::Verdict { method, word } => {
-                trust.is_some() && verdict_is(headers.iter().copied(), method, trust, word)
+                trust.is_some()
+                    && verdict_is(
+                        &decide_results(headers.iter().copied(), trust),
+                        method,
+                        word,
+                    )
             },
         }
     }

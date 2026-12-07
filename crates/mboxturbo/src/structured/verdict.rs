@@ -27,6 +27,35 @@ impl<'mail> DecidedResults<'mail> {
     }
 }
 
+enum IdlessTrust {
+    Header,
+    InsideBoundary(Option<usize>),
+}
+
+impl IdlessTrust {
+    fn decide(&self, results: &AuthenticationResults<'_>, position: usize) -> TrustStatus {
+        match self {
+            Self::InsideBoundary(boundary) if results.authserv_id().is_empty() => {
+                if boundary.is_some_and(|external| position < external) {
+                    TrustStatus::Trusted
+                } else {
+                    TrustStatus::Untrusted
+                }
+            },
+            Self::InsideBoundary(_) | Self::Header => results.trust(),
+        }
+    }
+
+    fn new(trust: Option<&TrustSet>, received: &[(usize, &[u8])]) -> Self {
+        match trust {
+            Some(set) if set.trusts_idless_inside() => {
+                Self::InsideBoundary(first_external_position(received, set))
+            },
+            _ => Self::Header,
+        }
+    }
+}
+
 pub(crate) fn decide_results<'bytes>(
     headers: impl IntoIterator<Item = (&'bytes [u8], &'bytes [u8])>,
     trust: Option<&TrustSet>,
@@ -46,17 +75,29 @@ pub(crate) fn decide_results<'bytes>(
     let any_idless = parsed
         .iter()
         .any(|(_, results, _)| results.authserv_id().is_empty());
-    let boundary = trust
-        .filter(|set| any_idless && set.trusts_idless_inside())
-        .and_then(|set| first_external_position(&received, set));
+    let idless = if any_idless {
+        IdlessTrust::new(trust, &received)
+    } else {
+        IdlessTrust::Header
+    };
     parsed
         .into_iter()
         .map(|(position, results, issues)| DecidedResults {
-            status: decide_status(&results, position, trust, boundary),
+            status: idless.decide(&results, position),
             issues,
             results,
         })
         .collect()
+}
+
+fn first_external_position(received: &[(usize, &[u8])], trust: &TrustSet) -> Option<usize> {
+    let values: Vec<&[u8]> = received.iter().map(|&(_, value)| value).collect();
+    // The hop issues are not lost: they surface through the `received_hops` column.
+    let (chain, _issues) = parse_received_hops(&values, Some(trust)).into_parts();
+    let hop = chain.hops().get(chain.first_external()?)?;
+    received
+        .get(hop.header_index())
+        .map(|&(position, _)| position)
 }
 
 pub(crate) fn trusted_entry<'decided, 'mail>(
@@ -75,40 +116,10 @@ pub(crate) fn trusted_entry<'decided, 'mail>(
         })
 }
 
-pub(crate) fn verdict_is<'bytes>(
-    headers: impl IntoIterator<Item = (&'bytes [u8], &'bytes [u8])>,
+pub(crate) fn verdict_is(
+    decided: &[DecidedResults<'_>],
     method: &AuthMethod<'_>,
-    trust: Option<&TrustSet>,
     word: &str,
 ) -> bool {
-    let decided = decide_results(headers, trust);
-    trusted_entry(&decided, method).is_some_and(|entry| entry.result().name() == word)
-}
-
-fn decide_status(
-    results: &AuthenticationResults<'_>,
-    position: usize,
-    trust: Option<&TrustSet>,
-    boundary: Option<usize>,
-) -> TrustStatus {
-    match trust {
-        Some(set) if results.authserv_id().is_empty() && set.trusts_idless_inside() => {
-            if boundary.is_some_and(|external| position < external) {
-                TrustStatus::Trusted
-            } else {
-                TrustStatus::Untrusted
-            }
-        },
-        _ => results.trust(),
-    }
-}
-
-fn first_external_position(received: &[(usize, &[u8])], trust: &TrustSet) -> Option<usize> {
-    let values: Vec<&[u8]> = received.iter().map(|&(_, value)| value).collect();
-    // The hop issues are not lost: they surface through the `received_hops` column.
-    let (chain, _issues) = parse_received_hops(&values, Some(trust)).into_parts();
-    let hop = chain.hops().get(chain.first_external()?)?;
-    received
-        .get(hop.header_index())
-        .map(|&(position, _)| position)
+    trusted_entry(decided, method).is_some_and(|entry| entry.result().name() == word)
 }
