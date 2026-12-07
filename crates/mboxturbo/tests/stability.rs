@@ -147,7 +147,11 @@ mod stability {
         use std::os::unix::fs::PermissionsExt as _;
 
         let fixture = fixture();
-        fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o600))
+        let mode = fs::metadata(&fixture.path)
+            .expect("metadata is read")
+            .permissions()
+            .mode();
+        fs::set_permissions(&fixture.path, fs::Permissions::from_mode(mode ^ 0o100))
             .expect("permissions are changed");
         let outcome = fixture.mailbox.verify_unchanged();
         assert!(

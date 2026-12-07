@@ -490,7 +490,6 @@ impl Mailbox {
         (self.check == BoundaryCheck::Trusted || self.on_boundaries(&span, checked)).then_some(span)
     }
 
-    #[inline]
     /// Compares the mailbox file with the state it had when this mailbox was opened.
     ///
     /// Reads the metadata of the held file descriptor and of the mailbox path, never the mapped
@@ -506,6 +505,7 @@ impl Mailbox {
         self.contents.verify_unchanged()
     }
 
+    #[inline]
     fn walk_row(&self, walk: &mut Walk<'_>, position: usize) -> (Range<usize>, &[u8]) {
         let span = walk.cursor.span(position).and_then(|inside| {
             self.trusted(inside, walk.checked.as_ref())

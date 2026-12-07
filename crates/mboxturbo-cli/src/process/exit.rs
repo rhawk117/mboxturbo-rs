@@ -37,7 +37,7 @@ pub(crate) fn error_code(stage: Stage, error: &MboxTurboError) -> u8 {
         MboxTurboError::TargetExists { .. } | MboxTurboError::TargetNotReplaceable { .. } => {
             TARGET_EXISTS
         },
-        // Placeholder: the proper exit code for MailboxChanged arrives in T25.
+        // Placeholder: a dedicated exit code comes with the mailbox-change handling.
         MboxTurboError::MailboxChanged { .. } => OTHER,
         // `MboxTurboError` is `#[non_exhaustive]`: a variant added later is "other" until named
         // above.
