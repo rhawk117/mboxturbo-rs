@@ -1,4 +1,8 @@
 //! The export borrows `&Pipeline` and `&Mailbox` and runs a progress hook that borrows locals.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod export_borrowed {

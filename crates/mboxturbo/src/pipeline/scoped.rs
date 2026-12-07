@@ -318,6 +318,10 @@ fn wait_for<Out>(receiver: &Receiver<JobOutcome<Out>>) -> Result<JobOutcome<Out>
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::io::{self, Write as _};
     use std::panic::panic_any;

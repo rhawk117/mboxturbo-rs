@@ -155,6 +155,10 @@ mod tests {
         starts
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "tests: proptest's prop_oneof! wraps strategies in Arc"
+    )]
     fn mbox_fragments() -> impl Strategy<Value = Vec<u8>> {
         let fragment = prop_oneof![
             Just(b"From ".to_vec()),

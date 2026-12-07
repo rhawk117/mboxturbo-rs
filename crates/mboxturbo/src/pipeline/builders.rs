@@ -355,6 +355,10 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::borrow::Cow;
     use std::iter;

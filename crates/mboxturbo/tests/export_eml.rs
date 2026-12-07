@@ -1,5 +1,9 @@
 //! The EML sink names each file by the message's position and never by its content, and lists
 //! the exported messages in a manifest.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod export_eml {

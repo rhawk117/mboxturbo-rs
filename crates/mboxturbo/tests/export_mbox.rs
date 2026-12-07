@@ -1,5 +1,9 @@
 //! The mbox sink writes the selected messages' stored bytes, so the exported file opens as a
 //! mailbox of the same messages in mailbox order.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod export_mbox {

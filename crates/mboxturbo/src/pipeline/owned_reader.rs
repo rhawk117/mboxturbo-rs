@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_types,
+    reason = "detached execution: worker jobs and the Arrow C stream outlive the caller"
+)]
+
 use std::sync::Arc;
 
 use arrow_array::{RecordBatch, RecordBatchReader};

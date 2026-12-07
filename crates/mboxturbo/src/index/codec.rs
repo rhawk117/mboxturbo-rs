@@ -663,6 +663,10 @@ mod tests {
         }
 
         #[test]
+        #[expect(
+            clippy::disallowed_types,
+            reason = "tests: proptest's prop_oneof! wraps strategies in Arc"
+        )]
         fn dates_roundtrip_for_any_block(
             values in vec(
                 prop_oneof![

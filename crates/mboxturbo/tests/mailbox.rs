@@ -1,4 +1,8 @@
 //! End-to-end behaviour of `Mailbox` and `MboxMessage` against a small hand-written mbox.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod mailbox {

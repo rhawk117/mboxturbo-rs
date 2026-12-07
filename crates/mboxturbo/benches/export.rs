@@ -13,6 +13,10 @@
 //! The fixture is the index bench's: `MBOXTURBO_BENCH_DIR` moves it, and
 //! `MBOXTURBO_BENCH_MESSAGES` and `MBOXTURBO_BENCH_SEED` override its defaults of one million
 //! messages and seed 1. Each row is the median of `RUNS` passes, in milliseconds per pass.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: the bench shares one mailbox and pipeline across its timed passes through Arc"
+)]
 
 mod common;
 

@@ -1,5 +1,9 @@
 //! The Arrow IPC sink writes a stream that reads back to the batches of a select of the same
 //! columns and positions, and leaves nothing behind when an export stops early.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 mod exporters;
 

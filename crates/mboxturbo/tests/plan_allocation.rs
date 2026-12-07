@@ -2,6 +2,10 @@
 //! costs follows the batch size and not the number of positions (OWN-08). Borrowed export and
 //! filtering schedule their ranges the same way, so their temporary memory follows the in-flight
 //! window at every pool size, not the selection size.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod plan_allocation {

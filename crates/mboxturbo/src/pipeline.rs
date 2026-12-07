@@ -12,6 +12,10 @@ mod stream;
 use std::fmt::Debug;
 use std::ops::Range;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: the probe hook is shared with the test that observes it"
+)]
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
@@ -58,6 +62,10 @@ pub struct Pipeline {
     columns: Box<[Column]>,
     depth: Depth,
     #[cfg(test)]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "tests: the probe hook is shared with the test that observes it"
+    )]
     probe: Option<Arc<dyn Probe>>,
     schema: SchemaRef,
     trust: Option<TrustSet>,
@@ -193,6 +201,10 @@ fn header_form(column: &Column) -> Option<(HeaderName<'static>, HeaderForm)> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::io::{Write as _, sink};
     use std::ops::Range;

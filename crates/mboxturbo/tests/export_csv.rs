@@ -1,5 +1,9 @@
 //! The CSV sink writes a header and one RFC 4180 row per selected message, defuses spreadsheet
 //! formulas by default, and leaves nothing behind when an export stops early.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 mod exporters;
 

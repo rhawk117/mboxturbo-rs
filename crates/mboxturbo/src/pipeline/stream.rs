@@ -1,6 +1,10 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+#[expect(
+    clippy::disallowed_types,
+    reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
+)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, TryRecvError, sync_channel};
@@ -8,6 +12,10 @@ use std::thread;
 
 #[derive(Debug)]
 pub(crate) struct OrderedJobQueue<T> {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
+    )]
     cancelled: Arc<AtomicBool>,
     pending: VecDeque<PendingJob<T>>,
     submitted: usize,
@@ -22,6 +30,10 @@ impl<T: Send + 'static> OrderedJobQueue<T> {
         self.pending.len()
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
+    )]
     pub(crate) fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -43,6 +55,10 @@ impl<T: Send + 'static> OrderedJobQueue<T> {
         }
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
+    )]
     pub(crate) fn submit<F>(&mut self, job: F)
     where
         F: FnOnce() -> T + Send + 'static,
@@ -91,6 +107,10 @@ fn wait_for<T>(receiver: &Receiver<JobOutcome<T>>) -> Result<JobOutcome<T>, Recv
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::panic::panic_any;
     use std::sync::Mutex;

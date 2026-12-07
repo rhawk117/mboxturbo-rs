@@ -1407,6 +1407,10 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
         #[test]
+        #[expect(
+            clippy::disallowed_types,
+            reason = "tests: proptest's prop_oneof! wraps strategies in Arc"
+        )]
         fn every_reader_answers_the_scanned_span(
             bodies in vec(0_usize..80, 1..=48),
             shift in prop_oneof![1_u8..=4, Just(BlockSize::default().shift())],
@@ -1428,6 +1432,10 @@ mod tests {
         }
 
         #[test]
+        #[expect(
+            clippy::disallowed_types,
+            reason = "tests: proptest's prop_oneof! wraps strategies in Arc"
+        )]
         fn every_reader_answers_the_scanned_span_after_a_rebuild(
             bodies in vec(0_usize..80, 1..=48),
             shift in prop_oneof![1_u8..=4, Just(BlockSize::default().shift())],

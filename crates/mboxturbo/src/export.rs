@@ -1,5 +1,9 @@
 pub(crate) mod borrowed;
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "shared cancellation: every clone of the token sees the same flag, across threads"
+)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,6 +16,10 @@ use crate::sink::{DestinationKind, Staged};
 /// A flag that asks a running export to stop, shared between clones and threads.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "shared cancellation: every clone of the token sees the same flag, across threads"
+    )]
     flag: Arc<AtomicBool>,
 }
 

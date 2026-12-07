@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_types,
+    reason = "the mapping module: this is the only file that maps memory"
+)]
+
 use std::fs::File;
 use std::io;
 use std::ops::{Deref, Range};

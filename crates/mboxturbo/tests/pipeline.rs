@@ -1,5 +1,9 @@
 //! The column pipeline agrees with the `MboxMessage` API, keeps every row in order, and round-trips
 //! through Parquet.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod pipeline {

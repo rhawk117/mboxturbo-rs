@@ -1,5 +1,9 @@
 //! The export driver runs any `Exporter` against any destination it accepts, and leaves
 //! nothing behind when the export is cancelled or a sink fails.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 mod exporters;
 

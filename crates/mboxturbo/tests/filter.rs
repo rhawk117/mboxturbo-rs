@@ -1,5 +1,9 @@
 //! A predicate filter keeps the right messages in order, reads only the headers it names, and
 //! the predicate round-trips through its documented JSON form.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod filter {
