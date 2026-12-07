@@ -72,7 +72,8 @@ mod signals {
         }
     }
 
-    /// A `--json` parquet export that reads `flag` from a FIFO, with `extra` arguments.
+    /// A `--json` parquet export that reads a FIFO. `flags` are its arguments before the FIFO path,
+    /// the last being the flag that reads it.
     struct FifoRun {
         child: Child,
         events: BufReader<ChildStdout>,
@@ -93,21 +94,14 @@ mod signals {
         }
 
         /// Starts the export; it blocks reading the FIFO.
-        fn start(fixture: &Fixture, flag: &str, extra: &[&str]) -> Self {
+        fn start(fixture: &Fixture, flags: &[&str]) -> Self {
             let fifo = make_fifo(fixture);
             let target = fixture.target();
             let target_text = target.to_str().expect("the fixture path is UTF-8");
             let fifo_text = fifo.to_str().expect("the fixture path is UTF-8");
-            let mut args = vec![
-                flag,
-                fifo_text,
-                "-o",
-                target_text,
-                "--format",
-                "parquet",
-                "--json",
-            ];
-            args.extend_from_slice(extra);
+            let mut args = flags.to_vec();
+            args.push(fifo_text);
+            args.extend(["-o", target_text, "--format", "parquet", "--json"]);
             let mut child = fixture.spawn(&args);
             let events = BufReader::new(child.stdout.take().expect("standard output is piped"));
             Self {
@@ -372,12 +366,12 @@ mod signals {
         assert_eq!(last["code"], 1_i32, "the event carries the exit code");
     }
 
-    /// Interrupts a run that is still reading `flag` from a FIFO, and checks that it exits with
-    /// `expected`, writes nothing and ends on the error event.
-    fn interrupt_before_the_scan(flag: &str, extra: &[&str], signal: &str, contents: &str) {
+    /// Interrupts a run that is still reading its last flag from a FIFO, and checks that it exits
+    /// with `expected`, writes nothing and ends on the error event.
+    fn interrupt_before_the_scan(flags: &[&str], signal: &str, contents: &str) {
         let expected = if signal == "TERM" { 143_i32 } else { 130_i32 };
         let fixture = Fixture::new(LONG_MAILBOX);
-        let mut run = FifoRun::start(&fixture, flag, extra);
+        let mut run = FifoRun::start(&fixture, flags);
         run.signal_then_write(signal, contents);
         let events = events(run.events.lines());
         assert_eq!(
@@ -399,14 +393,13 @@ mod signals {
     #[test]
     fn sigterm_while_the_where_file_is_read_exits_143() {
         let predicate = r#"{"op":"contains","header":"subject","value":"o"}"#;
-        interrupt_before_the_scan("--where-file", &[], "TERM", predicate);
+        interrupt_before_the_scan(&["--where-file"], "TERM", predicate);
     }
 
     #[test]
     fn sigint_before_a_since_scan_exits_130() {
         interrupt_before_the_scan(
-            "--select-file",
-            &["--since", "2024-01-01"],
+            &["--since", "2024-01-01", "--select-file"],
             "INT",
             SELECT_ALL,
         );

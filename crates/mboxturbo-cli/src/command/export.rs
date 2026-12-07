@@ -8,8 +8,8 @@ use clap::{Args, ValueEnum};
 use mboxturbo::{
     CancelToken, Column, Compression, CsvExporter, DateBounds, Destination, DestinationKind,
     EmlExporter, Export, ExportSummary, Exporter, Filter, FormulaEscaping, IndexOrigin,
-    IpcExporter, JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowed, Narrowing,
-    Overwrite, ParquetExporter, Pipeline, Predicate, Progress,
+    IpcExporter, JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowing, Overwrite,
+    ParquetExporter, Pipeline, Predicate, Progress,
 };
 
 use crate::input::open::open;
@@ -133,6 +133,22 @@ struct Restrictions {
     ranges: Vec<Range<usize>>,
 }
 
+impl Restrictions {
+    fn narrowing(&self, args: &ExportArgs, mailbox: &Mailbox) -> Result<Narrowing<'_>, Failure> {
+        let mut narrowing = Narrowing::new();
+        if !self.bounds.is_unbounded() {
+            narrowing = narrowing.dates(self.bounds);
+        }
+        if let Some(positions) = chosen_positions(args, &self.ranges, mailbox)? {
+            narrowing = narrowing.positions(positions);
+        }
+        if let Some(filter) = &self.filter {
+            narrowing = narrowing.filter(filter);
+        }
+        Ok(narrowing)
+    }
+}
+
 struct Reported<'run> {
     args: &'run ExportArgs,
     count: usize,
@@ -148,6 +164,12 @@ struct Watch {
     interrupts: Interrupts,
 }
 
+#[derive(Clone, Copy)]
+struct Tick {
+    counts: Counts,
+    now: Instant,
+}
+
 struct Observer<'run> {
     bar: Option<Bar<StderrWriter>>,
     cancel: CancelToken,
@@ -156,32 +178,27 @@ struct Observer<'run> {
 }
 
 impl<'run> Observer<'run> {
-    fn draw(&mut self, counts: Counts, now: Instant) {
+    fn draw(&mut self, tick: Tick) {
         if let Some(bar) = &mut self.bar
-            && bar.update(counts, now).is_err()
+            && bar.update(tick.counts, tick.now).is_err()
         {
             self.bar = None;
         }
     }
 
-    fn emit(&mut self, counts: Counts, now: Instant) {
-        self.emit_with(counts, now, events::progress);
+    fn emit(&mut self, tick: Tick) {
+        self.emit_with(tick, events::progress);
     }
 
-    fn emit_with(
-        &mut self,
-        counts: Counts,
-        now: Instant,
-        write: impl FnOnce(Counts) -> Result<(), WriteError>,
-    ) {
+    fn emit_with(&mut self, tick: Tick, write: impl FnOnce(Counts) -> Result<(), WriteError>) {
         let Some(throttle) = &mut self.throttle else {
             return;
         };
-        if !throttle.admit(now) {
+        if !throttle.admit(tick.now) {
             return;
         }
         // An event only ever goes to standard output, so the stream need not be kept.
-        if let Err(error) = write(counts)
+        if let Err(error) = write(tick.counts)
             && self.failure.set(error.source).is_ok()
         {
             self.cancel.cancel();
@@ -207,10 +224,12 @@ impl<'run> Observer<'run> {
     }
 
     fn observe(&mut self, progress: Progress) {
-        let now = Instant::now();
-        let counts = Counts::from(progress);
-        self.draw(counts, now);
-        self.emit(counts, now);
+        let tick = Tick {
+            counts: Counts::from(progress),
+            now: Instant::now(),
+        };
+        self.draw(tick);
+        self.emit(tick);
     }
 }
 
@@ -223,7 +242,10 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
     let destination = destination(args.format, &args.output)?;
     let restrictions = restrictions(args)?;
     let mailbox = open(&args.mailbox, args.index.as_deref())?;
-    let selected = kept(args, restrictions, &mailbox, &watch)?;
+    let selected = restrictions
+        .narrowing(args, &mailbox)?
+        .select(&mailbox, Some(&watch.cancel))
+        .map_err(|error| scan_failure(error, args, &watch))?;
     let pipeline = Pipeline::new(columns, BATCH_SIZE);
     let mut exporter = args.format.exporter(mailbox.len());
     let origin = mailbox.index_origin();
@@ -321,8 +343,8 @@ fn finish(reported: &Reported<'_>, summary: &ExportSummary) -> Result<(), Failur
     if reported.report == Report::Events {
         finish_events(reported, summary, path)?;
     }
-    progress::print_summary(reported.feedback, summary, path, reported.undated)
-        .map_err(Failure::from)
+    let line = progress::summary_line(summary, path, reported.undated);
+    progress::print_summary(reported.feedback, &line).map_err(Failure::from)
 }
 
 fn finish_events(
@@ -400,28 +422,6 @@ fn destination(format: Format, output: &Path) -> Result<Destination, Failure> {
     )))
 }
 
-fn kept(
-    args: &ExportArgs,
-    restrictions: Restrictions,
-    mailbox: &Mailbox,
-    watch: &Watch,
-) -> Result<Narrowed, Failure> {
-    let bounds = restrictions.bounds;
-    let mut narrowing = Narrowing::new();
-    if !bounds.is_unbounded() {
-        narrowing = narrowing.dates(bounds);
-    }
-    if let Some(positions) = chosen_positions(args, restrictions.ranges, mailbox)? {
-        narrowing = narrowing.positions(positions);
-    }
-    if let Some(filter) = &restrictions.filter {
-        narrowing = narrowing.filter(filter);
-    }
-    narrowing
-        .select(mailbox, Some(&watch.cancel))
-        .map_err(|error| scan_failure(error, args, watch))
-}
-
 fn scan_failure(error: MboxTurboError, args: &ExportArgs, watch: &Watch) -> Failure {
     let named = if let MboxTurboError::Cancelled { written, .. } = error {
         MboxTurboError::Cancelled {
@@ -453,12 +453,13 @@ fn filter(args: &ExportArgs) -> Result<Option<Filter>, Failure> {
 
 fn chosen_positions(
     args: &ExportArgs,
-    mut ranges: Vec<Range<usize>>,
+    chosen: &[Range<usize>],
     mailbox: &Mailbox,
 ) -> Result<Option<Vec<usize>>, Failure> {
     if args.select.is_empty() && args.select_file.is_none() {
         return Ok(None);
     }
+    let mut ranges = chosen.to_vec();
     if let Some(path) = &args.select_file {
         ranges.extend(select_file(path)?);
         if ranges.is_empty() {
@@ -566,7 +567,8 @@ mod tests {
             messages: 0,
             total: 1,
         };
-        observer.emit_with(counts, Instant::now(), |_| {
+        let now = Instant::now();
+        observer.emit_with(Tick { counts, now }, |_| {
             io::Write::write_all(&mut FullDisk, b"{}\n").map_err(|source| WriteError {
                 source,
                 stream: Stream::Stdout,

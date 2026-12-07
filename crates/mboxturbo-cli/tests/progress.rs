@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod progress {
+    use std::ffi::OsStr;
     use std::fs;
     use std::path::PathBuf;
     use std::process::{Command, Output};
@@ -58,13 +59,17 @@ mod progress {
     }
 
     impl Fixture {
-        /// Runs `mboxturbo export <mailbox> --format csv -o <name> <args>`.
-        fn export(&self, colors: Colors, name: &str, args: &[&str]) -> Output {
+        /// The arguments of `mboxturbo export <mailbox> --format csv -o <name> <args>`.
+        fn export_args(&self, name: &str, args: &[&str]) -> Vec<String> {
             let mbox = self.mbox.to_str().expect("the fixture path is UTF-8");
             let path = self.dir.path().join(name);
             let target = path.to_str().expect("the fixture path is UTF-8");
             let base = ["export", mbox, "--format", "csv", "-o", target];
-            run(colors, &[&base[..], args].concat())
+            [&base[..], args]
+                .concat()
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
         }
 
         fn new() -> Self {
@@ -75,7 +80,10 @@ mod progress {
         }
     }
 
-    fn run(colors: Colors, args: &[&str]) -> Output {
+    fn run<S>(colors: Colors, args: &[S]) -> Output
+    where
+        S: AsRef<OsStr>,
+    {
         Command::new(env!("CARGO_BIN_EXE_mboxturbo"))
             .args(args)
             .env_remove("NO_COLOR")
@@ -113,7 +121,7 @@ mod progress {
     fn piped_stderr_has_no_escape_code_for_export_help_and_usage_errors() {
         let fixture = Fixture::new();
         for colors in [UNSET, NO_COLOR, FORCE_ZERO] {
-            let export = fixture.export(colors, "out.csv", &["--overwrite"]);
+            let export = run(colors, &fixture.export_args("out.csv", &["--overwrite"]));
             let help = run(colors, &["export", "--help"]);
             let usage = run(colors, &["export", "--bogus"]);
             assert_eq!(export.status.code(), Some(0_i32), "export succeeds");
@@ -136,7 +144,7 @@ mod progress {
     #[test]
     fn forced_styling_reaches_clap_and_the_bar_line() {
         let fixture = Fixture::new();
-        let export = fixture.export(FORCE_ONE, "out.csv", &[]);
+        let export = run(FORCE_ONE, &fixture.export_args("out.csv", &[]));
         let help = run(FORCE_ONE, &["export", "--help"]);
         assert!(
             has_escape(&export.stderr),
@@ -155,7 +163,7 @@ mod progress {
             clicolor_force: Some("1"),
             no_color: Some("1"),
         };
-        let export = fixture.export(colors, "out.csv", &[]);
+        let export = run(colors, &fixture.export_args("out.csv", &[]));
         assert!(
             !has_escape(&export.stderr),
             "NO_COLOR wins over CLICOLOR_FORCE"
@@ -165,7 +173,7 @@ mod progress {
     #[test]
     fn the_first_export_prints_the_rebuild_note_and_the_summary_line() {
         let fixture = Fixture::new();
-        let output = fixture.export(UNSET, "out.csv", &[]);
+        let output = run(UNSET, &fixture.export_args("out.csv", &[]));
         let text = stderr(&output);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
@@ -189,13 +197,13 @@ mod progress {
     #[test]
     fn a_later_export_loads_the_index_and_prints_only_the_summary_line() {
         let fixture = Fixture::new();
-        let first = fixture.export(UNSET, "first.csv", &[]);
+        let first = run(UNSET, &fixture.export_args("first.csv", &[]));
         assert_eq!(
             first.status.code(),
             Some(0_i32),
             "the first export succeeds"
         );
-        let output = fixture.export(UNSET, "second.csv", &[]);
+        let output = run(UNSET, &fixture.export_args("second.csv", &[]));
         let text = stderr(&output);
         assert_eq!(
             text.lines().count(),
@@ -225,7 +233,10 @@ mod progress {
         let fixture = Fixture::new();
         for flag in ["--quiet", "-q"] {
             for colors in [UNSET, FORCE_ONE] {
-                let output = fixture.export(colors, "out.csv", &[flag, "--overwrite"]);
+                let output = run(
+                    colors,
+                    &fixture.export_args("out.csv", &[flag, "--overwrite"]),
+                );
                 assert_eq!(output.status.code(), Some(0_i32), "export succeeds");
                 assert!(output.stderr.is_empty(), "{flag} prints nothing on stderr");
             }
@@ -236,7 +247,10 @@ mod progress {
     fn a_json_export_leaves_stderr_empty_even_when_styling_is_forced() {
         let fixture = Fixture::new();
         for colors in [UNSET, FORCE_ONE] {
-            let output = fixture.export(colors, "out.csv", &["--json", "--overwrite"]);
+            let output = run(
+                colors,
+                &fixture.export_args("out.csv", &["--json", "--overwrite"]),
+            );
             assert_eq!(output.status.code(), Some(0_i32), "the export succeeds");
             assert!(
                 output.stderr.is_empty(),
@@ -249,7 +263,10 @@ mod progress {
     #[test]
     fn quiet_still_prints_error_lines() {
         let fixture = Fixture::new();
-        let output = fixture.export(UNSET, "out.csv", &["--quiet", "--columns", "bogus_column"]);
+        let output = run(
+            UNSET,
+            &fixture.export_args("out.csv", &["--quiet", "--columns", "bogus_column"]),
+        );
         assert_eq!(
             output.status.code(),
             Some(64_i32),
@@ -265,9 +282,12 @@ mod progress {
     #[test]
     fn the_json_stream_is_the_same_plain_quiet_or_styled() {
         let fixture = Fixture::new();
-        let plain = fixture.export(UNSET, "plain.csv", &["--json"]);
-        let quiet = fixture.export(UNSET, "quiet.csv", &["--json", "--quiet"]);
-        let styled = fixture.export(FORCE_ONE, "styled.csv", &["--json"]);
+        let plain = run(UNSET, &fixture.export_args("plain.csv", &["--json"]));
+        let quiet = run(
+            UNSET,
+            &fixture.export_args("quiet.csv", &["--json", "--quiet"]),
+        );
+        let styled = run(FORCE_ONE, &fixture.export_args("styled.csv", &["--json"]));
         let reference = events(&plain);
         assert_eq!(
             reference
