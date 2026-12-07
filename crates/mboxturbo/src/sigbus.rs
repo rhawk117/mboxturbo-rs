@@ -142,15 +142,9 @@ impl Slot {
     }
 
     fn report(&self) {
-        let mut next = self.message.load(Ordering::Relaxed).cast_const();
-        let mut remaining = self.message_len.load(Ordering::Relaxed);
-        while remaining > 0 {
-            let Some(written) = write_stderr(next, remaining) else {
-                return;
-            };
-            remaining = remaining.saturating_sub(written);
-            next = next.wrapping_add(written);
-        }
+        let bytes = self.message.load(Ordering::Relaxed).cast_const();
+        let len = self.message_len.load(Ordering::Relaxed);
+        write_all(bytes, len, write_stderr);
     }
 
     fn watch(&self, file: &File, mapping: &[u8]) {
@@ -160,24 +154,37 @@ impl Slot {
     }
 }
 
-// A write interrupted by a signal before it wrote anything is retried; any other failure, or a
-// write of nothing, gives up on the rest of the line, since there is nowhere left to report to.
+// A write interrupted by a signal before it wrote anything is retried, and a short write is
+// continued from where it stopped; any other failure, or a write of nothing, gives up on the rest
+// of the line, since there is nowhere left to report to. `write` is a parameter so tests can feed
+// it interruptions and short counts; the handler passes `write_stderr`, which allocates nothing.
+fn write_all(
+    mut next: *const u8,
+    mut remaining: usize,
+    mut write: impl FnMut(*const u8, usize) -> Result<usize, Error>,
+) {
+    while remaining > 0 {
+        match write(next, remaining) {
+            Ok(0) => return,
+            Ok(written) => {
+                remaining = remaining.saturating_sub(written);
+                next = next.wrapping_add(written);
+            },
+            Err(error) if error.kind() == ErrorKind::Interrupted => {},
+            Err(_) => return,
+        }
+    }
+}
+
 #[expect(
     unsafe_code,
     reason = "write(2) of the registered message bytes from a signal handler"
 )]
-fn write_stderr(bytes: *const u8, len: usize) -> Option<usize> {
-    loop {
-        // SAFETY: the message is a live allocation holding at least `len` bytes from `bytes`: its
-        // owner frees it only after `release`, which waits until this reader has left the slot.
-        let result = unsafe { libc::write(libc::STDERR_FILENO, bytes.cast(), len) };
-        if let Ok(written) = usize::try_from(result) {
-            return (written > 0).then_some(written);
-        }
-        if Error::last_os_error().kind() != ErrorKind::Interrupted {
-            return None;
-        }
-    }
+fn write_stderr(bytes: *const u8, len: usize) -> Result<usize, Error> {
+    // SAFETY: the message is a live allocation holding at least `len` bytes from `bytes`: its
+    // owner frees it only after `release`, which waits until this reader has left the slot.
+    let result = unsafe { libc::write(libc::STDERR_FILENO, bytes.cast(), len) };
+    usize::try_from(result).map_err(|_ignored| Error::last_os_error())
 }
 
 pub(crate) fn register(file: &File, mapping: &[u8]) -> Registration {
@@ -339,6 +346,7 @@ fn restore_or_terminate(action: &libc::sigaction) {
     if restore(action) || restore(&default_action()) {
         return;
     }
+    // Reached only when sigaction cannot set SIGBUS at all: the process ends by SIGABRT.
     // SAFETY: abort takes no arguments and never returns.
     unsafe { libc::abort() }
 }
@@ -386,6 +394,7 @@ fn install() {
     let installed = unsafe { libc::sigaction(SIGBUS, &raw const action, ptr::null_mut()) } == 0_i32;
     // A failure leaves the handler uninstalled, as with the two failures above; it can only be
     // EINVAL for a bad signal number, so a debug build stops on it.
+    // In release a failed install leaves the previous SIGBUS behaviour and prints no line.
     debug_assert!(installed, "sigaction rejected SIGBUS");
 }
 
@@ -439,4 +448,77 @@ fn file_name(file: &File) -> String {
 
 fn unnamed(file: &File) -> String {
     format!("the file mapped from descriptor {}", file.as_raw_fd())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind};
+    use std::slice;
+
+    use super::write_all;
+
+    #[expect(
+        unsafe_code,
+        reason = "the fake writer reads back the bytes write_all hands it from a live slice"
+    )]
+    fn collect(bytes: &[u8], mut script: Vec<Result<usize, ErrorKind>>) -> (Vec<u8>, usize) {
+        script.reverse();
+        let mut out = Vec::new();
+        let mut calls = 0_usize;
+        write_all(bytes.as_ptr(), bytes.len(), |next, remaining| {
+            calls = calls.saturating_add(1);
+            let step = script
+                .pop()
+                .expect("the script has a step for every write call");
+            let count = step.map_err(Error::from)?.min(remaining);
+            // SAFETY: `next` points into `bytes` with at least `remaining >= count` bytes left.
+            out.extend_from_slice(unsafe { slice::from_raw_parts(next, count) });
+            Ok(count)
+        });
+        (out, calls)
+    }
+
+    #[test]
+    fn a_write_interrupted_before_any_byte_is_retried() {
+        let (out, calls) = collect(
+            b"line\n",
+            vec![
+                Err(ErrorKind::Interrupted),
+                Err(ErrorKind::Interrupted),
+                Ok(5),
+            ],
+        );
+        assert_eq!(
+            out, b"line\n",
+            "the line is written after the interruptions"
+        );
+        assert_eq!(calls, 3, "each interrupted call is retried");
+    }
+
+    #[test]
+    fn a_short_write_continues_with_the_remaining_bytes() {
+        let (out, calls) = collect(b"line\n", vec![Ok(2), Ok(1), Ok(2)]);
+        assert_eq!(
+            out, b"line\n",
+            "every byte is written exactly once, in order"
+        );
+        assert_eq!(calls, 3, "the write continues until the line is complete");
+    }
+
+    #[test]
+    fn a_write_of_nothing_gives_up_on_the_rest_of_the_line() {
+        let (out, calls) = collect(b"line\n", vec![Ok(2), Ok(0)]);
+        assert_eq!(
+            out, b"li",
+            "a zero write stops after the bytes already written"
+        );
+        assert_eq!(calls, 2, "no write is attempted after a zero write");
+    }
+
+    #[test]
+    fn a_failed_write_gives_up_on_the_rest_of_the_line() {
+        let (out, calls) = collect(b"line\n", vec![Err(ErrorKind::BrokenPipe)]);
+        assert!(out.is_empty(), "nothing is written after a hard failure");
+        assert_eq!(calls, 1, "a hard failure is not retried");
+    }
 }

@@ -11,7 +11,7 @@ mod sigbus {
     use std::os::unix::process::ExitStatusExt as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
-    use std::{env, ptr};
+    use std::{env, mem, ptr};
 
     use mboxturbo::Mailbox;
     use tempfile::TempDir;
@@ -20,6 +20,8 @@ mod sigbus {
     const MBOX: &str = "MBOXTURBO_SIGBUS_MBOX";
     const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\nSubject: one\n\nbody\n\n";
     const MESSAGES: usize = 200;
+    const PREVIOUS_HANDLER_EXIT: i32 = 7;
+    const PREVIOUS_HANDLER_LINE: &[u8] = b"previous SIGBUS handler ran\n";
 
     struct Fixture {
         _directory: TempDir,
@@ -112,6 +114,50 @@ mod sigbus {
         u64::from(byte)
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "write and _exit from a signal handler, the previous SIGBUS action"
+    )]
+    extern "C" fn previous_handler(_signal: libc::c_int) {
+        // SAFETY: write is async-signal-safe and the buffer is a live static.
+        let _written = unsafe {
+            libc::write(
+                libc::STDERR_FILENO,
+                PREVIOUS_HANDLER_LINE.as_ptr().cast(),
+                PREVIOUS_HANDLER_LINE.len(),
+            )
+        };
+        // SAFETY: _exit is async-signal-safe and never returns.
+        unsafe { libc::_exit(PREVIOUS_HANDLER_EXIT) }
+    }
+
+    #[expect(
+        clippy::as_conversions,
+        clippy::fn_to_numeric_cast_any,
+        reason = "sigaction stores a handler as an integer; only `as` turns a function into one"
+    )]
+    fn handler_address(handler: extern "C" fn(libc::c_int)) -> libc::sighandler_t {
+        handler as libc::sighandler_t
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "the child installs a SIGBUS handler before mboxturbo does, then raises SIGBUS"
+    )]
+    fn raise_sigbus_with_an_unshrunk_mapping(path: &Path) -> u64 {
+        // SAFETY: an all-zero sigaction is valid plain data.
+        let mut action: libc::sigaction = unsafe { mem::zeroed() };
+        action.sa_sigaction = handler_address(previous_handler);
+        // SAFETY: the handler is a plain `extern "C" fn(c_int)` that outlives the process.
+        let installed =
+            unsafe { libc::sigaction(libc::SIGBUS, &raw const action, ptr::null_mut()) };
+        assert_eq!(installed, 0_i32, "the previous SIGBUS handler is installed");
+        let _mailbox = open(path);
+        // SAFETY: raise sends SIGBUS to this thread; the handler under test runs and chains.
+        let raised = unsafe { libc::raise(libc::SIGBUS) };
+        u64::from(raised.unsigned_abs())
+    }
+
     // Not a test of its own: the entry point the scenarios below run in a child process.
     #[test]
     fn child_process_entry() {
@@ -122,6 +168,7 @@ mod sigbus {
         let read = match scenario.as_str() {
             "truncated" => read_last_message_after_truncation(&path),
             "foreign" => read_foreign_mapping_after_truncation(&path),
+            "unshrunk" => raise_sigbus_with_an_unshrunk_mapping(&path),
             other => panic!("unknown scenario {other}"),
         };
         panic!("scenario {scenario} read {read} instead of dying by SIGBUS");
@@ -158,6 +205,26 @@ mod sigbus {
         assert!(
             !stderr.contains("mboxturbo:"),
             "a fault in a foreign mapping is not reported as a truncated mbox; stderr: {stderr}"
+        );
+    }
+
+    #[test]
+    fn a_sent_sigbus_with_an_unshrunk_mapping_reaches_the_previous_handler_without_the_line() {
+        let fixture = fixture();
+        let output = run_child("unshrunk", &fixture.path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(PREVIOUS_HANDLER_EXIT),
+            "the previously installed handler ends the child; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains(String::from_utf8_lossy(PREVIOUS_HANDLER_LINE).trim_end()),
+            "the previous handler ran; stderr: {stderr}"
+        );
+        assert!(
+            !stderr.contains("mboxturbo:"),
+            "an unshrunk mapping is not reported as truncated; stderr: {stderr}"
         );
     }
 }
