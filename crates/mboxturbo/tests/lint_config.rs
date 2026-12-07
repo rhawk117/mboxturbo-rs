@@ -18,7 +18,6 @@ mod lint_config {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("clippy.toml")
     }
 
-    // Every top-level `key = value` line, comments, blanks and multi-line arrays dropped.
     fn settings(text: &str) -> Vec<&str> {
         let mut inside_array = false;
         let mut found = Vec::new();

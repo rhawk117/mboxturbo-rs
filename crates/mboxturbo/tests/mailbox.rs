@@ -511,7 +511,7 @@ body\n\n";
     }
 
     #[test]
-    fn a_message_reads_its_subject_from_the_mapping_it_borrows() {
+    fn a_message_at_a_position_reports_its_subject() {
         let mailbox = Fixture::new().mailbox();
         let message = message_at(&mailbox, 2);
         assert_eq!(
