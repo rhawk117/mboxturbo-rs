@@ -1,5 +1,6 @@
 use std::ffi::{c_int, c_void};
 use std::fs::{self, File};
+use std::io::{Error, ErrorKind};
 use std::os::fd::AsRawFd as _;
 use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Once, OnceLock};
@@ -140,26 +141,15 @@ impl Slot {
         self.state.store(FREE, Ordering::Release);
     }
 
-    #[expect(
-        unsafe_code,
-        reason = "write(2) of the registered message bytes from a signal handler"
-    )]
     fn report(&self) {
         let mut next = self.message.load(Ordering::Relaxed).cast_const();
         let mut remaining = self.message_len.load(Ordering::Relaxed);
         while remaining > 0 {
-            // SAFETY: the message is a live allocation of `message_len` bytes: its owner frees it
-            // only after `release`, which waits until this reader has left the slot.
-            let result = unsafe { libc::write(libc::STDERR_FILENO, next.cast(), remaining) };
-            let Ok(written) = usize::try_from(result) else {
+            let Some(written) = write_stderr(next, remaining) else {
                 return;
             };
-            if written == 0 {
-                return;
-            }
             remaining = remaining.saturating_sub(written);
-            // SAFETY: `written` is at most `remaining`, so the pointer stays inside the message.
-            next = unsafe { next.add(written) };
+            next = next.wrapping_add(written);
         }
     }
 
@@ -167,6 +157,26 @@ impl Slot {
         self.start.store(mapping.as_ptr().addr(), Ordering::Relaxed);
         self.len.store(mapping.len(), Ordering::Relaxed);
         self.fd.store(file.as_raw_fd(), Ordering::Relaxed);
+    }
+}
+
+// A write interrupted by a signal before it wrote anything is retried; any other failure, or a
+// write of nothing, gives up on the rest of the line, since there is nowhere left to report to.
+#[expect(
+    unsafe_code,
+    reason = "write(2) of the registered message bytes from a signal handler"
+)]
+fn write_stderr(bytes: *const u8, len: usize) -> Option<usize> {
+    loop {
+        // SAFETY: the message is a live allocation holding at least `len` bytes from `bytes`: its
+        // owner frees it only after `release`, which waits until this reader has left the slot.
+        let result = unsafe { libc::write(libc::STDERR_FILENO, bytes.cast(), len) };
+        if let Ok(written) = usize::try_from(result) {
+            return (written > 0).then_some(written);
+        }
+        if Error::last_os_error().kind() != ErrorKind::Interrupted {
+            return None;
+        }
     }
 }
 
@@ -239,9 +249,9 @@ fn die(origin: Origin) {
     match origin {
         // Returning re-executes the faulting load under the previous action, so faulthandler
         // still prints its traceback and, with no other handler, the default kills the process.
-        Origin::Fault(_) => restore(&previous()),
+        Origin::Fault(_) => restore_or_terminate(&previous()),
         Origin::Sent => {
-            restore(&default_action());
+            restore_or_terminate(&default_action());
             raise_pending();
         },
     }
@@ -256,7 +266,7 @@ unsafe fn chain(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
     let sent = origin(info) == Origin::Sent;
     match previous.sa_sigaction {
         SIG_DFL => {
-            restore(&previous);
+            restore_or_terminate(&previous);
             if sent {
                 raise_pending();
             }
@@ -264,7 +274,7 @@ unsafe fn chain(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
         // A sent signal stays ignored; a fault re-executes under SIG_IGN and the kernel kills.
         SIG_IGN => {
             if !sent {
-                restore(&previous);
+                restore_or_terminate(&previous);
             }
         },
         address if previous.sa_flags & SA_SIGINFO != 0_i32 => {
@@ -312,10 +322,25 @@ const fn default_action() -> libc::sigaction {
     unsafe_code,
     reason = "sigaction is async-signal-safe and copies the action it is given"
 )]
-fn restore(action: &libc::sigaction) {
-    // SAFETY: `action` is a sigaction read from the kernel or built by `default_action`. It can
-    // only fail with EINVAL for a bad signal number, and SIGBUS is valid.
-    let _: c_int = unsafe { libc::sigaction(SIGBUS, action, ptr::null_mut()) };
+fn restore(action: &libc::sigaction) -> bool {
+    // SAFETY: `action` is a sigaction read from the kernel or built by `default_action`.
+    unsafe { libc::sigaction(SIGBUS, action, ptr::null_mut()) == 0_i32 }
+}
+
+// sigaction fails here only with EINVAL for a bad signal number, and SIGBUS is valid, so a
+// failure means the process state is broken. The handler then falls back to SIG_DFL so the
+// fault still ends in SIGBUS, and when even that fails it aborts: returning would re-execute
+// the fault under this handler forever.
+#[expect(
+    unsafe_code,
+    reason = "abort is async-signal-safe and ends a process whose signal action cannot be set"
+)]
+fn restore_or_terminate(action: &libc::sigaction) {
+    if restore(action) || restore(&default_action()) {
+        return;
+    }
+    // SAFETY: abort takes no arguments and never returns.
+    unsafe { libc::abort() }
 }
 
 #[expect(
@@ -326,8 +351,12 @@ fn restore(action: &libc::sigaction) {
 fn raise_pending() {
     // SAFETY: SIGBUS is blocked while this handler runs (no SA_NODEFER), so the raised signal
     // stays pending and reaches the action just restored as soon as the handler returns. raise
-    // fails only for an invalid signal number.
-    let _: c_int = unsafe { libc::raise(SIGBUS) };
+    // fails only for an invalid signal number, and SIGBUS is valid; if it fails anyway, returning
+    // would resume the interrupted code, so the process aborts.
+    if unsafe { libc::raise(SIGBUS) } != 0_i32 {
+        // SAFETY: abort takes no arguments and never returns.
+        unsafe { libc::abort() }
+    }
 }
 
 #[expect(
@@ -346,11 +375,18 @@ fn install() {
     action.sa_sigaction = handler_address(on_sigbus);
     // SA_ONSTACK keeps a chained stack-overflow handler (Rust's, on macOS) on the alternate stack.
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    // A failure of either call below leaves the handler uninstalled: SIGBUS then keeps the action
+    // it had, and a truncated mapping dies without the message.
     // SAFETY: sigemptyset initialises the mask it is given.
-    let _: c_int = unsafe { libc::sigemptyset(&raw mut action.sa_mask) };
+    if unsafe { libc::sigemptyset(&raw mut action.sa_mask) } != 0_i32 {
+        return;
+    }
     // SAFETY: sigaction copies `action`, whose handler has the SA_SIGINFO signature and lives for
     // the whole process.
-    let _: c_int = unsafe { libc::sigaction(SIGBUS, &raw const action, ptr::null_mut()) };
+    let installed = unsafe { libc::sigaction(SIGBUS, &raw const action, ptr::null_mut()) } == 0_i32;
+    // A failure leaves the handler uninstalled, as with the two failures above; it can only be
+    // EINVAL for a bad signal number, so a debug build stops on it.
+    debug_assert!(installed, "sigaction rejected SIGBUS");
 }
 
 #[expect(

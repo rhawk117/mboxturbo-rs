@@ -1,7 +1,10 @@
-//! A read of a mailbox mapping after the mbox was truncated prints one line naming the file and
-//! kills the process by SIGBUS; a SIGBUS from anywhere else behaves as if mboxturbo had
-//! installed nothing. Every fault happens in a child process, this test binary run again with
-//! the scenario in its environment, because a SIGBUS in the test process kills every test.
+#![expect(
+    missing_docs,
+    reason = "tests: a test crate has no consumers; the scenario is described by the test names"
+)]
+
+// Every fault happens in a child process, this test binary run again with the scenario in its
+// environment, because a SIGBUS in the test process kills every test.
 
 #[cfg(test)]
 #[cfg(unix)]
