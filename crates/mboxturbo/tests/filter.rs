@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod filter {
+    use std::collections::HashSet;
     use std::fs;
     use std::path::Path;
     use std::sync::Arc;
@@ -649,6 +650,58 @@ Subject: m{index}\n{flag}\nbody\n\n"
         assert_eq!(or_path, "or", "the filter names the or");
         assert!(
             matches!(fault, PredicateFault::EmptyList),
+            "the fault is the empty list"
+        );
+    }
+
+    #[test]
+    fn a_borrowed_conjunction_selects_what_the_and_predicate_selects() {
+        let fixture = Fixture::with(MESSAGES);
+        let parts = vec![
+            exists("x-spam-flag"),
+            negated(equals("x-spam-flag", "NO")),
+            Predicate::or(vec![exists("list-id"), exists("subject")]).expect("or has arguments"),
+        ];
+        let owned = Predicate::and(parts.clone()).expect("and has arguments");
+        let borrowed = Filter::all(&parts).expect("the predicates are valid");
+        let alone: Vec<Vec<usize>> = parts.iter().map(|part| positions(&fixture, part)).collect();
+        assert!(
+            alone.iter().collect::<HashSet<_>>().len() == alone.len(),
+            "each predicate alone matches a different subset: {alone:?}"
+        );
+        assert_eq!(
+            selected(&fixture.mailbox, &borrowed),
+            positions(&fixture, &owned),
+            "the borrowed conjunction selects what the and selects"
+        );
+    }
+
+    #[test]
+    fn a_borrowed_conjunction_refuses_what_the_and_constructor_refuses() {
+        let broken = Predicate::Regex {
+            header: "s".to_owned(),
+            pattern: "(".to_owned(),
+        };
+        let parts = [exists("a"), broken];
+        let (owned_path, owned_fault) = invalid(
+            Predicate::and(parts.to_vec()).expect_err("the second predicate does not compile"),
+        );
+        let (path, fault) =
+            invalid(Filter::all(&parts).expect_err("the second predicate does not compile"));
+        assert_eq!(path, owned_path, "the path is the and constructor's");
+        assert!(
+            matches!(
+                (&fault, &owned_fault),
+                (PredicateFault::Regex { .. }, PredicateFault::Regex { .. })
+            ),
+            "the fault variant is the same"
+        );
+        let (empty_path, empty_fault) = invalid(
+            Filter::all(&[]).expect_err("an empty conjunction has no predicate to select with"),
+        );
+        assert_eq!(empty_path, "and", "an empty conjunction names the and");
+        assert!(
+            matches!(empty_fault, PredicateFault::EmptyList),
             "the fault is the empty list"
         );
     }

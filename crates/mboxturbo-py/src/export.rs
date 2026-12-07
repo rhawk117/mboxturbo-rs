@@ -116,12 +116,10 @@ impl Wanted {
         &self,
         trust: Option<&mboxturbo::TrustSet>,
     ) -> Result<Option<Filter>, Box<MboxTurboError>> {
-        let combined = match self.predicates.as_slice() {
-            [] => return Ok(None),
-            [single] => single.clone(),
-            _ => mboxturbo::Predicate::and(self.predicates.clone())?,
-        };
-        let filter = Filter::new(&combined)?;
+        if self.predicates.is_empty() {
+            return Ok(None);
+        }
+        let filter = Filter::all(&self.predicates)?;
         Ok(Some(trust.cloned().into_iter().fold(filter, Filter::trust)))
     }
 

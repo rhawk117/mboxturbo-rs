@@ -130,6 +130,28 @@ impl Compare {
 }
 
 impl Filter {
+    /// A filter for the conjunction of `predicates`, with no trust set, built without copying them.
+    ///
+    /// It selects what a [`Filter::new`] of [`Predicate::and`] over the same predicates selects.
+    ///
+    /// # Errors
+    ///
+    /// [`MboxTurboError::InvalidPredicate`] when `predicates` is empty or any predicate is
+    /// invalid, with the path [`Predicate::and`] reports.
+    pub fn all(predicates: &[Predicate]) -> Result<Self, MboxTurboError> {
+        let mut names = Vec::new();
+        for predicate in predicates {
+            collect_names(predicate, &mut names);
+        }
+        Ok(Self {
+            #[cfg(feature = "test-probes")]
+            collected: AtomicU64::new(0),
+            compiled: list("and", predicates, "").map(Compiled::All)?,
+            names,
+            trust: None,
+        })
+    }
+
     /// The number of header values handed to the predicate across every pass so far.
     ///
     /// A predicate naming only `Subject` collects one value per message that has the header
