@@ -250,9 +250,10 @@ jobs:
       - name: Run CLI Tests
         run: cargo test -p mboxturbo-cli --locked
 
-      # The core tests run on Linux only; macOS has its own F_OFD_SETLK and flock semantics.
-      - name: Run Mailbox Locking Tests (macOS)
-        if: matrix.os == 'macos-15'
+      # The core tests run on Linux only; macOS has its own F_OFD_SETLK and flock semantics, and
+      # Windows enforces the read-only share mode the mailbox opens with.
+      - name: Run Mailbox Locking Tests (macOS and Windows)
+        if: matrix.os == 'macos-15' || matrix.os == 'windows-2025'
         run: cargo test -p mboxturbo --test locking --locked
 
   workflow-narrator:

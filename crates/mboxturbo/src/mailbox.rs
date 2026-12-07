@@ -4,7 +4,6 @@ mod lock;
 pub(crate) mod selection;
 mod stability;
 
-use std::fs::File;
 use std::ops::{Deref, Range};
 use std::path::Path;
 #[cfg(test)]
@@ -144,7 +143,7 @@ impl Mapped {
         reason = "the caller promises the file stays unchanged while the mapping lives"
     )]
     pub(crate) unsafe fn open(path: &Path) -> Result<Self, MboxTurboError> {
-        let file = File::open(path).map_err(|source| MboxTurboError::io(path, source))?;
+        let file = lock::open(path)?;
         let lock = lock::acquire(&file, path)?;
         let metadata = file
             .metadata()
@@ -324,8 +323,9 @@ impl Mailbox {
 
     /// Whether this mailbox holds shared advisory locks on its mbox file, taken at open and
     /// released when the mailbox is dropped. [`LockState::Unsupported`] means the filesystem
-    /// refused a lock style as unsupported, or the platform is not Unix, so a cooperating writer
-    /// using that style is not kept out; the open still succeeded.
+    /// refused a lock style as unsupported, or the platform is neither Unix nor Windows, so a
+    /// cooperating writer using that style is not kept out; the open still succeeded. On Windows
+    /// the state is always [`LockState::Held`], because the open itself refuses other writers.
     #[must_use]
     pub const fn lock_state(&self) -> LockState {
         self.contents.lock

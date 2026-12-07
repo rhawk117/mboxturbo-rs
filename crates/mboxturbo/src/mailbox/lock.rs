@@ -12,14 +12,19 @@ use crate::error::MboxTurboError;
 /// delivery agent that locks the file exclusively with either call is refused while the mailbox
 /// is open. Advisory locks bind only writers that ask for them; a writer that takes no lock is not
 /// stopped, which is why [`Mailbox::verify_unchanged`](crate::Mailbox::verify_unchanged) exists.
+///
+/// On Windows, the mbox is opened with `FILE_SHARE_READ` only, so no other program can open it for
+/// writing or deleting while the mailbox lives, and a file another program already holds open for
+/// writing fails to open with
+/// [`MboxTurboError::MailboxLocked`](crate::MboxTurboError::MailboxLocked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LockState {
-    /// Both locks are held for as long as the mailbox lives.
+    /// The locks (on Windows, the read-only share mode) are held for as long as the mailbox lives.
     Held,
     /// The filesystem refused at least one of the two lock styles as unsupported (`ENOLCK`,
     /// `EOPNOTSUPP`, `ENOTSUP` or `EINVAL`), so a writer using that style is not kept out. Always
-    /// the state on platforms other than Unix.
+    /// the state on platforms other than Unix and Windows.
     Unsupported,
 }
 
@@ -45,11 +50,50 @@ pub(crate) fn acquire(file: &File, path: &Path) -> Result<LockState, MboxTurboEr
 #[cfg(not(unix))]
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "keeps the signature of the unix build, where another holder refuses the open; \
-              Windows sharing is handled separately"
+    reason = "keeps the signature of the unix build, where another holder refuses the open"
 )]
 pub(crate) const fn acquire(_file: &File, _path: &Path) -> Result<LockState, MboxTurboError> {
-    Ok(LockState::Unsupported)
+    // On Windows the share mode given at open is the lock, so an open file already holds it.
+    if cfg!(windows) {
+        Ok(LockState::Held)
+    } else {
+        Ok(LockState::Unsupported)
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn open(path: &Path) -> Result<File, MboxTurboError> {
+    File::open(path).map_err(|source| MboxTurboError::io(path, source))
+}
+
+/// Opens the mbox for reading while refusing every other handle write or delete access.
+#[cfg(windows)]
+pub(crate) fn open(path: &Path) -> Result<File, MboxTurboError> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    // winnt.h FILE_SHARE_READ: other handles may read, none may write or delete.
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    // winerror.h ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
+    const SHARING_VIOLATIONS: [i32; 2] = [32, 33];
+
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|source| {
+            if source
+                .raw_os_error()
+                .is_some_and(|code| SHARING_VIOLATIONS.contains(&code))
+            {
+                MboxTurboError::MailboxLocked {
+                    path: path.to_path_buf(),
+                    source,
+                }
+            } else {
+                MboxTurboError::io(path, source)
+            }
+        })
 }
 
 #[cfg(unix)]

@@ -1,8 +1,9 @@
 //! An open mailbox holds shared OFD and `flock` locks on its mbox file, so a cooperating writer
-//! that asks for an exclusive lock is refused until the mailbox is dropped.
-#![cfg(unix)]
+//! that asks for an exclusive lock is refused until the mailbox is dropped. On Windows it opens
+//! the file with a read-only share mode, so no other handle can write it meanwhile.
 
 #[cfg(test)]
+#[cfg(unix)]
 mod locking {
     use std::fs::{self, File, OpenOptions};
     use std::io;
@@ -187,6 +188,105 @@ mod locking {
         assert!(
             matches!(&error, MboxTurboError::MailboxLocked { path, .. } if *path == fixture.path),
             "the open fails at once naming the locked mbox: {error:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod windows_locking {
+    use std::fs::{self, File, OpenOptions};
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    use mboxturbo::{LockState, Mailbox, MboxTurboError};
+    use tempfile::TempDir;
+
+    const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\nSubject: one\n\nbody\n";
+    // winerror.h ERROR_SHARING_VIOLATION.
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
+    struct Fixture {
+        _directory: TempDir,
+        path: PathBuf,
+    }
+
+    fn fixture() -> Fixture {
+        let directory = TempDir::new().expect("temporary directory is created");
+        let path = directory.path().join("box.mbox");
+        fs::write(&path, MESSAGE).expect("fixture mbox is written");
+        Fixture {
+            _directory: directory,
+            path,
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "the tests never write the mbox while the mailbox lives; they only probe sharing"
+    )]
+    fn open(path: &Path) -> Mailbox {
+        // SAFETY: no test writes or truncates the mbox while the returned mailbox lives.
+        unsafe { Mailbox::open(path) }.expect("fixture mbox opens")
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "the open is expected to fail on sharing, before anything is mapped"
+    )]
+    fn refused_open(path: &Path) -> MboxTurboError {
+        // SAFETY: no test writes or truncates the mbox, and a refused open maps nothing.
+        unsafe { Mailbox::open(path) }.expect_err("a mbox held for writing does not open")
+    }
+
+    fn write_open(path: &Path) -> io::Result<File> {
+        OpenOptions::new().write(true).open(path)
+    }
+
+    #[test]
+    fn an_open_mailbox_holds_its_share_mode_lock() {
+        let fixture = fixture();
+        let mailbox = open(&fixture.path);
+        assert_eq!(
+            mailbox.lock_state(),
+            LockState::Held,
+            "Windows reports the read-only share mode as held"
+        );
+    }
+
+    #[test]
+    fn an_open_mailbox_refuses_a_writer_with_a_sharing_violation() {
+        let fixture = fixture();
+        let _mailbox = open(&fixture.path);
+        let attempt = write_open(&fixture.path);
+        assert!(
+            matches!(
+                &attempt,
+                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+            ),
+            "the open mailbox keeps writers out: {attempt:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_held_open_for_writing_refuses_the_open() {
+        let fixture = fixture();
+        let _holder = write_open(&fixture.path).expect("the writer opens the mbox");
+        let error = refused_open(&fixture.path);
+        assert!(
+            matches!(&error, MboxTurboError::MailboxLocked { path, .. } if *path == fixture.path),
+            "the open fails naming the locked mbox: {error:?}"
+        );
+    }
+
+    #[test]
+    fn dropping_the_mailbox_lets_a_writer_open() {
+        let fixture = fixture();
+        drop(open(&fixture.path));
+        let attempt = write_open(&fixture.path);
+        assert!(
+            matches!(attempt, Ok(_)),
+            "the share mode is gone with the mailbox: {attempt:?}"
         );
     }
 }
