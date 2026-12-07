@@ -5,7 +5,6 @@ pub(crate) mod selection;
 use std::fs::File;
 use std::ops::{Deref, Range};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use rayon::prelude::*;
@@ -84,7 +83,7 @@ impl From<DateRange> for Selection {
 
 #[derive(Debug)]
 pub(crate) struct Mapped {
-    contents: Arc<MappedFile>,
+    contents: MappedFile,
     fingerprint: Fingerprint,
 }
 
@@ -120,7 +119,7 @@ impl Mapped {
     pub(crate) fn new(mapped: MappedFile, modified: Option<SystemTime>) -> Self {
         let fingerprint = Fingerprint::new(&mapped, modified);
         Self {
-            contents: Arc::new(mapped),
+            contents: mapped,
             fingerprint,
         }
     }
