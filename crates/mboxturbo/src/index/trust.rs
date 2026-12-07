@@ -82,15 +82,13 @@ impl MessageIndex {
 
 #[cfg(unix)]
 fn check_opened(
-    file: &File,
     inspected: &fs::Metadata,
-    (sidecar, mbox): (&Path, &Path),
+    read_opened: impl FnOnce() -> Result<fs::Metadata, MboxTurboError>,
+    mbox: &Path,
 ) -> Result<Option<Refusal>, MboxTurboError> {
     use std::os::unix::fs::MetadataExt as _;
 
-    let opened = file
-        .metadata()
-        .map_err(|source| MboxTurboError::io(sidecar, source))?;
+    let opened = read_opened()?;
     let owner = fs::metadata(mbox)
         .map_err(|source| MboxTurboError::io(mbox, source))?
         .uid();
@@ -103,9 +101,9 @@ fn check_opened(
     reason = "shares its signature with the Unix check"
 )]
 fn check_opened(
-    _file: &File,
     _inspected: &fs::Metadata,
-    _paths: (&Path, &Path),
+    _read_opened: impl FnOnce() -> Result<fs::Metadata, MboxTurboError>,
+    _mbox: &Path,
 ) -> Result<Option<Refusal>, MboxTurboError> {
     Ok(None)
 }
@@ -133,7 +131,11 @@ fn open_trusted(sidecar: &Path, mbox: &Path) -> Result<File, MboxTurboError> {
         return Err(refused(sidecar, Refusal::NotRegularFile));
     }
     let file = File::open(sidecar).map_err(|source| MboxTurboError::io(sidecar, source))?;
-    check_opened(&file, &inspected, (sidecar, mbox))?
+    let read_opened = || {
+        file.metadata()
+            .map_err(|source| MboxTurboError::io(sidecar, source))
+    };
+    check_opened(&inspected, read_opened, mbox)?
         .map_or_else(|| Ok(file), |refusal| Err(refused(sidecar, refusal)))
 }
 
