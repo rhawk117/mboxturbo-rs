@@ -16,6 +16,8 @@ use crate::export::CancelToken;
 pub use crate::mailbox::{DateBounds, Selection};
 use crate::mailbox::{DateRange, Mailbox};
 use crate::message::fields::{raw_headers, unfold};
+#[cfg(test)]
+use crate::pipeline::Probe;
 use crate::pipeline::scoped::{Run, Schedule, run_ordered};
 use crate::structured::verdict::{AUTHENTICATION_RESULTS, RECEIVED, decide_results, verdict_is};
 #[cfg(feature = "test-probes")]
@@ -65,6 +67,8 @@ pub struct Filter {
     collected: AtomicU64,
     compiled: Compiled,
     names: Vec<String>,
+    #[cfg(test)]
+    probe: Option<Box<dyn Probe>>,
     trust: Option<TrustSet>,
 }
 
@@ -148,6 +152,8 @@ impl Filter {
             collected: AtomicU64::new(0),
             compiled: list("and", predicates, "").map(Compiled::All)?,
             names,
+            #[cfg(test)]
+            probe: None,
             trust: None,
         })
     }
@@ -212,18 +218,34 @@ impl Filter {
             collected: AtomicU64::new(0),
             compiled: Compiled::build(predicate, "")?,
             names,
+            #[cfg(test)]
+            probe: None,
             trust: None,
         })
     }
 
+    // The checks bracket every read of mapped bytes, so a window scanned while the file changed
+    // never reaches the result.
     fn scan(&self, run: Run<'_>, ranges: &[Range<usize>]) -> Result<Vec<usize>, MboxTurboError> {
         check_cancelled(run.cancel())?;
-        Ok(ranges
+        #[cfg(test)]
+        if let Some(probe) = &self.probe {
+            probe.started(ranges);
+        }
+        let mailbox = run.mailbox();
+        mailbox.verify_unchanged()?;
+        let found = ranges
             .iter()
-            .flat_map(|range| run.mailbox().rows(range.clone()))
+            .flat_map(|range| mailbox.rows(range.clone()))
             .filter(|&(_, _, raw)| self.matches(raw))
             .map(|(position, ..)| position)
-            .collect())
+            .collect();
+        #[cfg(test)]
+        if let Some(probe) = &self.probe {
+            probe.read(ranges);
+        }
+        mailbox.verify_unchanged()?;
+        Ok(found)
     }
 
     /// This filter deciding verdicts by `trust`.
@@ -318,7 +340,9 @@ impl<'filter> Narrowing<'filter> {
     /// [`MboxTurboError::PositionOutOfRange`] for the first given position at or past the
     /// mailbox length, in the order given and before the bounds are applied;
     /// [`MboxTurboError::Cancelled`], with no target and nothing written, when `cancel` is
-    /// cancelled at the start, after the date step, or between scan chunks.
+    /// cancelled at the start, after the date step, or between scan chunks;
+    /// [`MboxTurboError::MailboxChanged`] when the mailbox file changed since it was opened,
+    /// checked before and after each scan chunk reads the messages.
     pub fn select(
         self,
         mailbox: &Mailbox,
@@ -437,4 +461,184 @@ fn values<'bytes>(
         .iter()
         .filter(move |(candidate, _)| candidate.eq_ignore_ascii_case(name.as_bytes()))
         .map(|&(_, value)| unfold(String::from_utf8_lossy(value)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, OpenOptions};
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    use std::ops::Range;
+    use std::path::{Path, PathBuf};
+    use std::thread;
+    use std::time::Duration;
+
+    use tempfile::NamedTempFile;
+
+    use super::{Filter, Narrowing, Predicate, SCAN_CHUNK};
+    use crate::error::{MailboxChange, MboxTurboError};
+    use crate::mailbox::Mailbox;
+    use crate::pipeline::Probe;
+    use crate::test_open;
+    use crate::width::widen;
+
+    const MESSAGES: usize = SCAN_CHUNK + 100;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        RewriteKeepingTheModificationTime,
+        RewriteWhileRead,
+        TruncateToTheFirstWindow,
+    }
+
+    #[derive(Debug)]
+    struct OnSecondWindow {
+        change: Change,
+        path: PathBuf,
+    }
+
+    impl Probe for OnSecondWindow {
+        fn read(&self, ranges: &[Range<usize>]) {
+            if second_window(ranges) && matches!(self.change, Change::RewriteWhileRead) {
+                drop(overwrite_last_body(&self.path));
+            }
+        }
+
+        fn started(&self, ranges: &[Range<usize>]) {
+            if !second_window(ranges) {
+                return;
+            }
+            match self.change {
+                Change::RewriteKeepingTheModificationTime => {
+                    rewrite_keeping_the_modification_time(&self.path);
+                },
+                Change::RewriteWhileRead => {},
+                Change::TruncateToTheFirstWindow => truncate_to_the_first_window(&self.path),
+            }
+        }
+    }
+
+    fn message(index: usize) -> String {
+        format!("From x Mon Jan  1 00:00:00 2024\nSubject: s{index:04}\n\nb\n")
+    }
+
+    fn fixture() -> (NamedTempFile, Mailbox) {
+        let mut file = NamedTempFile::new().expect("temp file is created");
+        for index in 0..MESSAGES {
+            file.write_all(message(index).as_bytes())
+                .expect("fixture mbox is written");
+        }
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
+        // Coarse filesystem clocks would otherwise stamp the change in the same tick as the open.
+        thread::sleep(Duration::from_millis(50));
+        (file, mailbox)
+    }
+
+    // Same length, so no read can run past the end of the mapping.
+    fn overwrite_last_body(path: &Path) -> fs::File {
+        let body = MESSAGES.saturating_mul(message(0).len()).saturating_sub(2);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("fixture mbox opens for writing");
+        let _position = file
+            .seek(SeekFrom::Start(widen(body)))
+            .expect("the body byte of the last message exists");
+        file.write_all(b"c")
+            .expect("the same-length write lands in place");
+        file
+    }
+
+    fn rewrite_keeping_the_modification_time(path: &Path) {
+        let original = fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .expect("fixture mbox has a modification time");
+        overwrite_last_body(path)
+            .set_modified(original)
+            .expect("the modification time is restored");
+    }
+
+    fn second_window(ranges: &[Range<usize>]) -> bool {
+        ranges.first().map(|range| range.start) == Some(SCAN_CHUNK)
+    }
+
+    fn truncate_to_the_first_window(path: &Path) {
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_len(widen(SCAN_CHUNK.saturating_mul(message(0).len()))))
+            .expect("the mbox is cut after the first scan window");
+    }
+
+    // One pool thread runs the probe and every scan job, so no job reads while the file is
+    // changed, and a job that starts after a truncation is refused before it reads.
+    fn filtered(file: &NamedTempFile, mailbox: &Mailbox, change: Change) -> MboxTurboError {
+        let mut filter = Filter::new(&Predicate::Exists {
+            header: "Subject".to_owned(),
+        })
+        .expect("an exists predicate compiles");
+        filter.probe = Some(Box::new(OnSecondWindow {
+            change,
+            path: file.path().to_path_buf(),
+        }));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("test thread pool builds");
+        // A rewrite during the read targets a lone window, so no other window can fail first
+        // and mask a window result that was kept.
+        let candidates = match change {
+            Change::RewriteWhileRead => {
+                Narrowing::new().positions((SCAN_CHUNK..MESSAGES).collect())
+            },
+            Change::RewriteKeepingTheModificationTime | Change::TruncateToTheFirstWindow => {
+                Narrowing::new()
+            },
+        };
+        pool.install(|| candidates.filter(&filter).select(mailbox, None))
+            .expect_err("a change to the mailbox fails the filter")
+    }
+
+    #[test]
+    fn a_window_rewritten_while_it_is_scanned_fails_the_filter_instead_of_reaching_its_result() {
+        let (file, mailbox) = fixture();
+        let error = filtered(&file, &mailbox, Change::RewriteWhileRead);
+        assert!(
+            matches!(error, MboxTurboError::MailboxChanged { .. }),
+            "the last window was read before the write, yet its positions must not be kept: \
+             {error:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_with_the_modification_time_restored_between_windows_fails_the_filter() {
+        let (file, mailbox) = fixture();
+        let error = filtered(&file, &mailbox, Change::RewriteKeepingTheModificationTime);
+        assert!(
+            matches!(
+                error,
+                MboxTurboError::MailboxChanged {
+                    change: MailboxChange::StatusChanged,
+                    ..
+                }
+            ),
+            "the change time still moved: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_truncation_between_windows_fails_the_filter_before_the_cut_range_is_read() {
+        let (file, mailbox) = fixture();
+        let error = filtered(&file, &mailbox, Change::TruncateToTheFirstWindow);
+        assert!(
+            matches!(
+                error,
+                MboxTurboError::MailboxChanged {
+                    change: MailboxChange::Length { .. },
+                    ..
+                }
+            ),
+            "the second window is refused at its opening check: {error:?}"
+        );
+    }
 }

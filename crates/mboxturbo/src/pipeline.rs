@@ -72,31 +72,18 @@ pub struct Pipeline {
 }
 
 #[cfg(test)]
-trait Probe: Debug + Send + Sync {
-    fn started(&self, runs: &[Range<usize>]);
+pub(crate) trait Probe: Debug + Send + Sync {
+    fn read(&self, _runs: &[Range<usize>]) {}
+
+    fn started(&self, _runs: &[Range<usize>]) {}
 }
 
 impl Pipeline {
-    /// Extracts the messages at `positions` (clamped to those that exist) into one batch.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::Arrow`], naming the clamped positions, if the columns cannot be
-    /// assembled into a batch.
-    pub fn extract(
-        &self,
-        mailbox: &Mailbox,
-        positions: Range<usize>,
-    ) -> Result<RecordBatch, MboxTurboError> {
-        let clamped = mailbox.clamped(positions);
-        self.extract_runs(mailbox, &[clamped])
-    }
-
-    fn extract_runs(
+    fn assemble(
         &self,
         mailbox: &Mailbox,
         runs: &[Range<usize>],
-    ) -> Result<RecordBatch, MboxTurboError> {
+    ) -> Result<RecordBatch, ArrowError> {
         let rows = runs.iter().map(Range::len).fold(0, usize::saturating_add);
         let mut builders: Vec<Box<dyn ColumnBuilder>> = self
             .columns
@@ -112,11 +99,43 @@ impl Pipeline {
                 builder.append(&record);
             }
         }
-        let batch = builders
+        let arrays = builders
             .iter_mut()
             .map(|builder| builder.finish())
-            .collect::<Result<Vec<ArrayRef>, ArrowError>>()
-            .and_then(|arrays| RecordBatch::try_new(self.schema(), arrays));
+            .collect::<Result<Vec<ArrayRef>, ArrowError>>()?;
+        RecordBatch::try_new(self.schema(), arrays)
+    }
+
+    /// Extracts the messages at `positions` (clamped to those that exist) into one batch.
+    ///
+    /// # Errors
+    ///
+    /// [`MboxTurboError::Arrow`], naming the clamped positions, if the columns cannot be
+    /// assembled into a batch; [`MboxTurboError::MailboxChanged`] if the mailbox file changed
+    /// since it was opened, checked before the messages are read and again after.
+    pub fn extract(
+        &self,
+        mailbox: &Mailbox,
+        positions: Range<usize>,
+    ) -> Result<RecordBatch, MboxTurboError> {
+        let clamped = mailbox.clamped(positions);
+        self.extract_runs(mailbox, &[clamped])
+    }
+
+    // The checks bracket every read of mapped bytes, so a batch assembled while the file
+    // changed is never handed on.
+    fn extract_runs(
+        &self,
+        mailbox: &Mailbox,
+        runs: &[Range<usize>],
+    ) -> Result<RecordBatch, MboxTurboError> {
+        mailbox.verify_unchanged()?;
+        let batch = self.assemble(mailbox, runs);
+        #[cfg(test)]
+        if let Some(probe) = &self.probe {
+            probe.read(runs);
+        }
+        mailbox.verify_unchanged()?;
         batch.map_err(|source| MboxTurboError::Arrow {
             positions: covering(runs),
             source,
@@ -206,11 +225,14 @@ fn header_form(column: &Column) -> Option<(HeaderName<'static>, HeaderForm)> {
     reason = "tests: fixtures build Arrow handles and share probes through Arc"
 )]
 mod tests {
-    use std::io::{Write as _, sink};
+    use std::fs::OpenOptions;
+    use std::io::{Seek as _, SeekFrom, Write as _, sink};
     use std::ops::Range;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, channel};
     use std::sync::{Arc, Mutex};
+    use std::thread;
     use std::time::Duration;
 
     use arrow_array::RecordBatch;
@@ -226,7 +248,9 @@ mod tests {
     use crate::mailbox::{Mailbox, Selection};
     use crate::sink::{Destination, DestinationKind, Staged};
     use crate::test_open;
+    use crate::width::widen;
 
+    const MESSAGES: usize = 12;
     const STUCK: Duration = Duration::from_secs(60);
 
     #[derive(Debug)]
@@ -254,6 +278,18 @@ mod tests {
     impl Probe for Started {
         fn started(&self, _runs: &[Range<usize>]) {
             let _previous = self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    // The write lands after the batch read its messages and before the batch is handed on.
+    #[derive(Debug)]
+    struct WriteWhileRead {
+        path: PathBuf,
+    }
+
+    impl Probe for WriteWhileRead {
+        fn read(&self, _runs: &[Range<usize>]) {
+            overwrite_last_body(&self.path);
         }
     }
 
@@ -467,6 +503,79 @@ mod tests {
             started.0.load(Ordering::SeqCst),
             at_drop,
             "no extraction job started after the reader was dropped"
+        );
+    }
+
+    fn fixed_message(index: usize) -> String {
+        format!("From x Mon Jan  1 00:00:00 2024\nSubject: s{index:02}\n\nb\n")
+    }
+
+    fn fixed_mailbox() -> (NamedTempFile, Arc<Mailbox>) {
+        let mut file = NamedTempFile::new().expect("temp file is created");
+        for index in 0..MESSAGES {
+            file.write_all(fixed_message(index).as_bytes())
+                .expect("fixture mbox is written");
+        }
+        let mailbox = Arc::new(test_open::open(file.path()).expect("fixture mbox opens"));
+        // Coarse filesystem clocks would otherwise stamp the change in the same tick as the open.
+        thread::sleep(Duration::from_millis(50));
+        (file, mailbox)
+    }
+
+    // Same length, so no read can run past the end of the mapping.
+    fn overwrite_last_body(path: &Path) {
+        let body = MESSAGES
+            .saturating_mul(fixed_message(0).len())
+            .saturating_sub(2);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("fixture mbox opens for writing");
+        let _position = file
+            .seek(SeekFrom::Start(widen(body)))
+            .expect("the body byte of the last message exists");
+        file.write_all(b"c")
+            .expect("the same-length write lands in place");
+    }
+
+    // One batch holds every message, so the only batch is the one read during the write and no
+    // other batch can deliver its rows or fail first.
+    fn one_batch_altered_while_read(file: &NamedTempFile) -> Pipeline {
+        let mut pipeline = Pipeline::new(vec![Column::Position], MESSAGES);
+        pipeline.probe = Some(Arc::new(WriteWhileRead {
+            path: file.path().to_path_buf(),
+        }));
+        pipeline
+    }
+
+    #[test]
+    fn an_export_refuses_the_batch_whose_messages_were_rewritten_while_it_was_read() {
+        let (file, mailbox) = fixed_mailbox();
+        let pipeline = one_batch_altered_while_read(&file);
+        let mut delivered = 0_u64;
+        let outcome = Export::new(&pipeline, &mailbox, Destination::Stream(Box::new(sink())))
+            .on_progress(|progress| delivered = progress.messages)
+            .commit(&mut Discard);
+        assert!(
+            matches!(outcome, Err(MboxTurboError::MailboxChanged { .. })),
+            "a write landing while the batch is read fails the export: {outcome:?}"
+        );
+        assert_eq!(
+            delivered, 0,
+            "the batch read during the write never reaches the exporter"
+        );
+    }
+
+    #[test]
+    fn a_reader_refuses_the_batch_whose_messages_were_rewritten_while_it_was_read() {
+        let (file, mailbox) = fixed_mailbox();
+        let pipeline = Arc::new(one_batch_altered_while_read(&file));
+        let mut reader = whole_reader(&pipeline, &mailbox);
+        let outcome = reader.next_batch();
+        assert!(
+            matches!(outcome, Some(Err(MboxTurboError::MailboxChanged { .. }))),
+            "the batch read during the write reaches the caller as an error, not as rows: \
+             {outcome:?}"
         );
     }
 }
