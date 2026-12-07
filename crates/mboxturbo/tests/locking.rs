@@ -135,13 +135,14 @@ mod locking {
     fn dropping_the_mailbox_releases_both_locks() {
         let fixture = fixture();
         drop(open(&fixture.path));
-        let probe = writer(&fixture.path);
-        let ofd = exclusive_ofd_lock(&probe);
+        // Separate descriptions: on macOS both lock kinds share one table, so the
+        // probe's own OFD lock would refuse its flock.
+        let ofd = exclusive_ofd_lock(&writer(&fixture.path));
         assert!(
             ofd.is_ok(),
             "the OFD lock is gone with the mailbox: {ofd:?}"
         );
-        let whole_file = exclusive_flock(&probe);
+        let whole_file = exclusive_flock(&writer(&fixture.path));
         assert!(
             whole_file.is_ok(),
             "the flock is gone with the mailbox: {whole_file:?}"
