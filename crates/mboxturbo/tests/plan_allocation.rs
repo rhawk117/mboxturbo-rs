@@ -2,6 +2,12 @@
 //! costs follows the batch size and not the number of positions (OWN-08).
 
 #[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the GlobalAlloc realloc shim that #[global_allocator] generates has the \
+              trait-mandated four-parameter signature (self, ptr, layout, new_size); the lint \
+              fires at the macro call site, so the expectation cannot sit on the static"
+)]
 mod plan_allocation {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;

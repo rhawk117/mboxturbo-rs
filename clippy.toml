@@ -12,7 +12,7 @@ allow-print-in-tests = true
 # Parity with ruff.toml (mccabe 6, max-statements 20, max-args 4, max-nested-blocks 2).
 cognitive-complexity-threshold = 7
 too-many-lines-threshold = 30
-too-many-arguments-threshold = 4
+too-many-arguments-threshold = 3
 excessive-nesting-threshold = 4
 max-fn-params-bools = 0
 max-struct-bools = 1

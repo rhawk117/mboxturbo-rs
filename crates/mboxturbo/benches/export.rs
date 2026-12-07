@@ -57,6 +57,12 @@ mod api {
 
     /// Writes every message's columns of `pipeline` to a Parquet file at `path` compressed with
     /// `compression` and returns the rows written.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "this signature is shared with the ab:api block of every older commit that \
+                  scripts/bench-ab.sh splices into this bench and with scripts/ab/export_main.rs, \
+                  so regrouping it breaks A/B runs against older commits"
+    )]
     pub(crate) fn parquet_pass(
         pipeline: &Arc<Pipeline>,
         mailbox: &Arc<Mailbox>,

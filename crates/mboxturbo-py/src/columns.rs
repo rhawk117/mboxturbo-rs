@@ -3,6 +3,13 @@
     reason = "#[pymethods] must sit alone in its impl block, and the crate-internal helpers \
               cannot join it"
 )]
+#![expect(
+    clippy::too_many_arguments,
+    reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
+              the raw argument arrays as parameters; the lint fires at the macro call site, so an \
+              expectation on the impl block is unfulfilled and it must stay at module scope; no \
+              signature in this module has that many"
+)]
 
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
