@@ -48,9 +48,10 @@ mod stability {
     #[test]
     fn an_untouched_file_reports_no_change() {
         let fixture = fixture();
+        let outcome = fixture.mailbox.verify_unchanged();
         assert!(
-            fixture.mailbox.verify_unchanged().is_ok(),
-            "nothing touched the file"
+            matches!(outcome, Ok(())),
+            "nothing touched the file: {outcome:?}"
         );
     }
 

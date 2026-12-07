@@ -511,13 +511,13 @@ body\n\n";
     }
 
     #[test]
-    fn messages_outlive_the_mailbox_they_came_from() {
+    fn a_message_reads_its_subject_from_the_mapping_it_borrows() {
         let mailbox = Fixture::new().mailbox();
         let message = message_at(&mailbox, 2);
         assert_eq!(
             message.subject(),
             Some("third"),
-            "mapping kept alive by the message"
+            "the message reads through the mailbox mapping"
         );
     }
 

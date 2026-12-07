@@ -18,7 +18,7 @@ mod lint_config {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("clippy.toml")
     }
 
-    /// Every top-level `key = value` line, comments, blanks and multi-line arrays dropped.
+    // Every top-level `key = value` line, comments, blanks and multi-line arrays dropped.
     fn settings(text: &str) -> Vec<&str> {
         let mut inside_array = false;
         let mut found = Vec::new();
@@ -27,7 +27,7 @@ mod lint_config {
                 inside_array = line != "]";
                 continue;
             }
-            inside_array = line.ends_with('[');
+            inside_array = line.contains(" = ") && !line.starts_with('#') && line.ends_with('[');
             if !inside_array && !line.is_empty() && !line.starts_with('#') {
                 found.push(line);
             }
@@ -59,6 +59,17 @@ mod lint_config {
             .copied()
             .filter(|rule| !copy.contains(rule))
             .collect()
+    }
+
+    #[test]
+    fn a_comment_line_ending_in_a_bracket_does_not_open_an_array() {
+        let text =
+            "# see the list [\nthreshold = 4\nmethods = [\n    { path = \"a\" },\n]\nflag = true\n";
+        assert_eq!(
+            settings(text),
+            vec!["threshold = 4", "flag = true"],
+            "the comment is dropped and the settings after it are kept"
+        );
     }
 
     #[test]

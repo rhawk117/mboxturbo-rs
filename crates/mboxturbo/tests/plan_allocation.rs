@@ -136,7 +136,12 @@ mod plan_allocation {
         }
 
         fn metered(delta: isize) {
-            if let Ok(Some(meter)) = ENROLLED.try_with(Cell::get) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a tearing-down thread has no meter left to charge"
+            )]
+            let enrolled = ENROLLED.try_with(Cell::get).ok().flatten();
+            if let Some(meter) = enrolled {
                 meter.add(delta);
             }
         }

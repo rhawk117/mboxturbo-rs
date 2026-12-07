@@ -177,7 +177,7 @@ mod tests {
     use crate::error::MboxTurboError;
 
     #[test]
-    fn a_held_lock_reports_held() {
+    fn a_granted_lock_settles_as_held() {
         let state = settled(Path::new("box.mbox"), Ok(())).expect("a granted lock settles");
         assert_eq!(state, LockState::Held, "a granted lock is held");
     }
@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_lock_lets_the_open_continue() {
+    fn an_unsupported_lock_settles_as_unsupported_not_an_error() {
         let refused = io::Error::from_raw_os_error(libc::ENOLCK);
         let state = settled(Path::new("box.mbox"), Err(refused))
             .expect("an unsupported lock does not fail the open");
@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_lock_fails_with_mailbox_locked_naming_the_file() {
+    fn a_busy_lock_settles_as_mailbox_locked_naming_the_file() {
         let refused = io::Error::from_raw_os_error(libc::EAGAIN);
         let error = settled(Path::new("box.mbox"), Err(refused))
             .expect_err("a lock held by another description fails the open");
