@@ -711,6 +711,21 @@ Subject: m{index}\n{flag}\nbody\n\n"
     }
 
     #[test]
+    fn a_borrowed_single_predicate_reports_its_own_path() {
+        let broken = Predicate::Regex {
+            header: "s".to_owned(),
+            pattern: "(".to_owned(),
+        };
+        let (path, fault) =
+            invalid(Filter::all(&[broken]).expect_err("the only predicate does not compile"));
+        assert_eq!(path, "regex", "a lone predicate has no and[0] prefix");
+        assert!(
+            matches!(fault, PredicateFault::Regex { .. }),
+            "the fault is the pattern's"
+        );
+    }
+
+    #[test]
     fn text_that_is_not_a_predicate_is_a_json_fault() {
         let (path, fault) =
             invalid(Predicate::from_json(r#"{"op":"nope"}"#).expect_err("the operator is unknown"));

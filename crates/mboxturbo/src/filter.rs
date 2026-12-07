@@ -75,7 +75,7 @@ pub struct Filter {
 impl Compiled {
     pub(crate) fn build(predicate: &Predicate, path: &str) -> Result<Self, MboxTurboError> {
         match predicate {
-            Predicate::And { args } => list("and", args, path).map(Self::All),
+            Predicate::And { args } => Self::conjunction(args, path),
             Predicate::Contains { header, value } => Ok(text(Compare::Contains, header, value)),
             Predicate::Equals { header, value } => Ok(text(Compare::Equals, header, value)),
             Predicate::Exists { header } => Ok(Self::Exists(header.clone())),
@@ -91,6 +91,10 @@ impl Compiled {
                 word: equals.clone(),
             }),
         }
+    }
+
+    fn conjunction(args: &[Predicate], path: &str) -> Result<Self, MboxTurboError> {
+        list("and", args, path).map(Self::All)
     }
 
     fn holds(&self, headers: &[Header<'_>], trust: Option<&TrustSet>) -> bool {
@@ -141,7 +145,8 @@ impl Filter {
     /// # Errors
     ///
     /// [`MboxTurboError::InvalidPredicate`] when `predicates` is empty or any predicate is
-    /// invalid, with the path [`Predicate::and`] reports.
+    /// invalid, with the path [`Predicate::and`] reports. A single predicate is compiled on its
+    /// own, so its error path carries no `and[0]` prefix.
     pub fn all(predicates: &[Predicate]) -> Result<Self, MboxTurboError> {
         let mut names = Vec::new();
         for predicate in predicates {
@@ -150,7 +155,10 @@ impl Filter {
         Ok(Self {
             #[cfg(feature = "test-probes")]
             collected: AtomicU64::new(0),
-            compiled: list("and", predicates, "").map(Compiled::All)?,
+            compiled: match predicates {
+                [only] => Compiled::build(only, "")?,
+                _ => Compiled::conjunction(predicates, "")?,
+            },
             names,
             #[cfg(test)]
             probe: None,
