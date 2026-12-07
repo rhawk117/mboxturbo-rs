@@ -200,19 +200,14 @@ impl<'src> ResInfo<'src> {
         });
     }
 
-    fn add_pairs(&mut self, value: &'src [u8], mut rest: &[Item<'_>], issues: &mut Vec<Issue>) {
+    /// Adds every pair in `rest`; the error is the offset where the pairs stopped parsing.
+    fn add_pairs(&mut self, value: &'src [u8], mut rest: &[Item<'_>]) -> Result<(), usize> {
         while !rest.is_empty() {
-            match take_pair(rest) {
-                Ok((pair, next)) => {
-                    self.add_pair(value, &pair);
-                    rest = next;
-                },
-                Err(offset) => {
-                    issues.push(malformed(offset));
-                    return;
-                },
-            }
+            let (pair, next) = take_pair(rest)?;
+            self.add_pair(value, &pair);
+            rest = next;
         }
+        Ok(())
     }
 
     /// The method that ran; a version suffix such as `dkim/1` is dropped.
@@ -314,13 +309,17 @@ pub fn parse_authentication_results<'src>(
     let (authserv_id, version) = if direct {
         (Cow::Borrowed(""), None)
     } else {
-        parse_head(value, head, tail.first(), &mut issues)
+        if head.is_empty() {
+            issues.push(malformed(
+                tail.first().map_or(value.len(), |item| item.offset),
+            ));
+        }
+        parse_head(value, head, &mut issues)
     };
     if !direct && tail.is_empty() && !head.is_empty() {
         issues.push(malformed(value.len()));
     }
-    let skip = usize::from(!direct);
-    let entries = parse_entries(value, if direct { &items } else { tail }, skip, &mut issues);
+    let entries = parse_entries(value, if direct { &items } else { tail }, &mut issues);
     issues.sort_by_key(Issue::offset);
     let status = trust_status(trust, &authserv_id);
     let results = AuthenticationResults {
@@ -361,13 +360,9 @@ fn preceded_by_space(value: &[u8], offset: usize) -> bool {
 fn parse_head<'src>(
     value: &'src [u8],
     head: &[Item<'_>],
-    semicolon: Option<&Item<'_>>,
     issues: &mut Vec<Issue>,
 ) -> (Cow<'src, str>, Option<u32>) {
     let (id, rest) = head.split_at(word_len(head, |_| true));
-    if id.is_empty() {
-        issues.push(malformed(semicolon.map_or(value.len(), |item| item.offset)));
-    }
     let Some((first, after)) = rest.split_first() else {
         return (join(value, id), None);
     };
@@ -384,11 +379,10 @@ fn parse_head<'src>(
 fn parse_entries<'src>(
     value: &'src [u8],
     items: &[Item<'_>],
-    skip: usize,
     issues: &mut Vec<Issue>,
 ) -> Vec<ResInfo<'src>> {
     let mut entries = Vec::new();
-    for segment in items.split(is_semicolon).skip(skip) {
+    for segment in items.split(is_semicolon) {
         let Some(first) = segment.first() else {
             continue;
         };
@@ -428,7 +422,9 @@ fn parse_res_info<'src>(
         reason: None,
         result: AuthResult::from_name(join(value, head.value)),
     };
-    info.add_pairs(value, rest, issues);
+    if let Err(offset) = info.add_pairs(value, rest) {
+        issues.push(malformed(offset));
+    }
     Some(info)
 }
 
