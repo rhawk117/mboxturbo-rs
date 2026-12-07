@@ -139,16 +139,9 @@ impl<'tok> Cursor<'tok> {
         Some(number)
     }
 
-    fn numeric_zone(&mut self, token: &Token<'_>, sign: Sign) -> Option<i16> {
+    fn numeric_zone(&mut self, offset: usize, (sign, digits): (Sign, &[u8])) -> Option<i16> {
         self.bump();
-        let offset = token.offset();
-        let text = token.text().as_bytes();
         let digits_offset = offset.saturating_add(1);
-        let digits = text.get(1..).unwrap_or_else(|| {
-            self.issues
-                .push(Issue::new(IssueKind::MalformedEntry, digits_offset));
-            &[]
-        });
         let pieces = match digits.len() {
             4 => number_of(digits.get(..2)?, digits_offset).zip(Some(number_of(
                 digits.get(2..)?,
@@ -251,9 +244,13 @@ impl<'tok> Cursor<'tok> {
         let Some(token) = self.peek().filter(|word| word.kind() == TokenKind::Atom) else {
             return Some(self.assume_zone(self.end));
         };
-        let first = token.text().bytes().next().and_then(Sign::of);
-        if let Some(sign) = first {
-            return self.numeric_zone(token, sign);
+        let numeric = token
+            .text()
+            .as_bytes()
+            .split_first()
+            .and_then(|(&byte, digits)| Sign::of(byte).zip(Some(digits)));
+        if let Some(signed) = numeric {
+            return self.numeric_zone(token.offset(), signed);
         }
         self.bump();
         let text = token.text();

@@ -1,6 +1,6 @@
 use std::fs::{self, File, Metadata};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::error::{MailboxChange, MboxTurboError};
@@ -48,7 +48,7 @@ impl Stability {
             identity: Identity::of(metadata),
             length: metadata.len(),
             modified: modification_time(metadata),
-            path: path.to_path_buf(),
+            path: path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
         }
     }
 
@@ -126,4 +126,22 @@ impl Stability {
 )]
 fn modification_time(metadata: &Metadata) -> Option<SystemTime> {
     metadata.modified().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_path_is_stored_absolute_without_following_symlinks() {
+        let file = tempfile::tempfile().expect("a scratch file opens");
+        let metadata = file.metadata().expect("the scratch file reports metadata");
+        let stability = Stability::capture(&metadata, Path::new("relative/box.mbox"));
+        assert!(
+            stability.path.is_absolute(),
+            "a later chdir must not change what the path names: {}",
+            stability.path.display()
+        );
+        assert!(stability.path.ends_with("relative/box.mbox"));
+    }
 }

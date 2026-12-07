@@ -539,6 +539,17 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_output_decodes_to_nothing_from_any_payload() {
+        let decoded = decode_starts(&[10, 300, 70_000]);
+        let mut none: [u64; 0] = [];
+        assert_eq!(
+            starts(&decoded.block.frame(), &[], &mut none),
+            Some(()),
+            "zero codes need zero bytes, so an empty output is accepted and written to nowhere"
+        );
+    }
+
+    #[test]
     fn a_one_pass_decode_refuses_a_payload_short_of_its_count() {
         let values = [10, 300, 70_000];
         let decoded = decode_starts(&values);

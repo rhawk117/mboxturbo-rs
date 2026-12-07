@@ -459,6 +459,7 @@ fn chosen_positions(
     if args.select.is_empty() && args.select_file.is_none() {
         return Ok(None);
     }
+    // `select::positions` consumes its ranges while `Restrictions` keeps `chosen` for later calls.
     let mut ranges = chosen.to_vec();
     if let Some(path) = &args.select_file {
         ranges.extend(select_file(path)?);
