@@ -1,5 +1,4 @@
-use std::fs::{self, File, Metadata};
-use std::io::ErrorKind;
+use std::fs::{File, Metadata};
 use std::path::{self, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -98,6 +97,9 @@ impl Stability {
 
     #[cfg(unix)]
     fn verify_path(&self) -> Result<(), MboxTurboError> {
+        use std::fs;
+        use std::io::ErrorKind;
+
         match fs::metadata(&self.path) {
             Ok(on_disk) if Identity::of(&on_disk).same_file(&self.identity) => Ok(()),
             Ok(_) => Err(self.changed(MailboxChange::Replaced)),
