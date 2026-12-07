@@ -15,4 +15,10 @@ with Mailbox('inbox.mbox') as mailbox:
 
 Without `index=`, opening a mailbox saves its index beside it as `<mailbox path>.mbxidx` and reuses it while it matches. The command-line exporter, installed with `pip install "mboxturbo[cli]"`, uses the same sidecar.
 
+## File stability
+
+Opening a mailbox takes shared locks that refuse a cooperating writer: `MailboxLockedError` is raised at open when a writer holds the file locked. When the filesystem cannot lock the file, the open succeeds and emits a `MailboxLockWarning`, because a writer is then not kept out. The locks last until the last message, iterator, selection or stream taken from the mailbox is dropped, not only until `close()`.
+
+`filter_messages`, the exports (`use_exporter`) and the Arrow stream (`__arrow_c_stream__`) compare the file with its state at open and raise `MailboxChangedError` when its length, modification time, change time, permissions or path differ. `mailbox[i]`, iteration, slices and `batches()` do not check; keeping the files unchanged while they are used is the caller's contract. A file truncated while one of those reads it ends the process: it prints `mboxturbo: <path> was truncated while it was being read; the process cannot continue` and dies by SIGBUS, with no exception to catch. The index file is safe to replace by atomic rename but not to modify in place.
+
 The full documentation, including the Arrow and Parquet pipeline, is in the repository README: https://github.com/rhawk117/mboxturbo-rs

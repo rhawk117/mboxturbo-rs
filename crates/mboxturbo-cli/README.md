@@ -56,7 +56,7 @@ These flags are accepted before or after the subcommand.
 | Flag | Meaning |
 |------|---------|
 | `--json` | Write a versioned JSON Lines event stream on standard output instead of human text. See [JSON events](#json-events). |
-| `-q`, `--quiet` | Print no progress bar, summary line or index note on standard error. Errors still print. `--json` implies it. |
+| `-q`, `--quiet` | Print no progress bar, summary line or index note on standard error. Errors and the warning that an input could not be locked still print. `--json` implies it. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the version. |
 
@@ -301,6 +301,8 @@ $ mboxturbo export mail.mbox --format jsonl --columns position,verdict_dmarc -o 
 | 129 | Interrupted by SIGHUP. |
 | 130 | Interrupted by SIGINT (Ctrl-C), or cancelled with no signal. |
 | 143 | Interrupted by SIGTERM. |
+
+An input that changed while it was read exits 74, and an input locked by a writer exits 75. A file truncated in the middle of a read cannot exit with a code: the process prints `mboxturbo: <path> was truncated while it was being read; the process cannot continue` and ends by SIGBUS.
 
 <!-- Source: crates/mboxturbo-cli/src/main.rs (module docs) and crates/mboxturbo-cli/src/process/exit.rs; tests in crates/mboxturbo-cli/tests/export.rs, show_info.rs and json.rs. -->
 

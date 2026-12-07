@@ -8,6 +8,35 @@
 //!
 //! The mailbox file must not be modified or truncated while a [`Mailbox`] is alive: the bytes are
 //! memory-mapped, not copied, and every [`MboxMessage`] borrows them from its mailbox.
+//!
+//! # File stability
+//!
+//! What mboxturbo does when the mbox or its index changes while it reads them:
+//!
+//! - **Locks refuse cooperating writers at open.** On Unix, opening takes a shared
+//!   open-file-description lock and a shared `flock` lock; on Windows the file is opened with the
+//!   read-only share mode. A writer that already holds the file exclusively makes the open fail at
+//!   once with [`MboxTurboError::MailboxLocked`]. The locks are held until the last owner of the
+//!   mapping drops, and they bind only writers that ask for them.
+//! - **Changes are detected, not prevented.** [`Mailbox::verify_unchanged`] and the checks before
+//!   and after each batch in export, the Arrow stream and the filter return
+//!   [`MboxTurboError::MailboxChanged`] when the length, modification time, change time,
+//!   permissions or the file behind the path differ from what was opened. Unix compares all of
+//!   these; Windows compares the length and the modification time.
+//! - **A truncation can still crash the process.** When a read reaches truncated bytes before a
+//!   check does, the process prints `mboxturbo: <path> was truncated while it was being read; the
+//!   process cannot continue` and dies by SIGBUS. On Unix a process-wide SIGBUS handler, installed
+//!   at the first open, prints that line and forwards every other SIGBUS to the handler that was
+//!   installed before it.
+//! - **The index.** This crate replaces an index file only by renaming a new file over it, which is
+//!   safe for a mailbox that has the old one mapped. Modifying either file in place is not safe,
+//!   whichever one it is.
+//! - **Borrows are the caller's contract.** The `&[u8]` slices and [`MboxMessage`] views a mailbox
+//!   hands out are never checked; keeping the files unchanged while they live is the caller's
+//!   promise to keep.
+//!
+//! If live mailboxes become a target, the upgrade path is to map a reflink or copy-on-write
+//! clone of the file instead of the file itself.
 #![expect(
     clippy::redundant_pub_crate,
     reason = "contradicts rustc's unreachable_pub, which is the lint this workspace keeps"

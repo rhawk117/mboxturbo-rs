@@ -172,7 +172,9 @@ pub enum MboxTurboError {
         #[source]
         source: io::Error,
     },
-    /// The mailbox file no longer matches the state it had when it was opened.
+    /// The mailbox file no longer matches the state it had when it was opened. Returned by
+    /// [`Mailbox::verify_unchanged`](crate::Mailbox::verify_unchanged) and by the per-batch
+    /// checks in export, the Arrow stream and the filter.
     #[error("mailbox {} changed since it was opened: {change}", path.display())]
     MailboxChanged {
         /// The mailbox file.
@@ -180,9 +182,10 @@ pub enum MboxTurboError {
         /// What differed.
         change: MailboxChange,
     },
-    /// Another open file description holds an exclusive advisory lock on the mailbox file, as a
-    /// mail delivery agent does while it writes. Opening a mailbox never waits for the lock; try
-    /// again once the writer is done. Unix only.
+    /// A writer holds the mailbox file locked, as a mail delivery agent does while it writes: on
+    /// Unix another open file description holds an exclusive advisory lock, and on Windows the
+    /// file is already open for writing. Opening a mailbox never waits; try again once the writer
+    /// is done.
     #[error("mailbox {} is locked by a writer", path.display())]
     MailboxLocked {
         /// The mailbox file.

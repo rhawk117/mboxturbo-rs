@@ -375,7 +375,9 @@ impl Mailbox {
     /// file in place, so a concurrent change is undefined behavior.
     ///
     /// The same holds for the index sidecar `<path>.mbxidx`, which the mailbox maps too and which
-    /// this crate only ever replaces by renaming a new file over it.
+    /// this crate only ever replaces by renaming a new file over it. What is detected and what
+    /// ends the process with the SIGBUS handler's message is described under "File stability" in
+    /// the [crate documentation](crate).
     #[expect(
         unsafe_code,
         reason = "the caller promises the file stays unchanged while the mailbox lives"
@@ -406,7 +408,9 @@ impl Mailbox {
     /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
     /// file in place, so a concurrent change is undefined behavior.
     ///
-    /// The same holds for the index file at `index_path`, which the mailbox maps too.
+    /// The same holds for the index file at `index_path`, which the mailbox maps too. What is
+    /// detected and what ends the process with the SIGBUS handler's message is described under
+    /// "File stability" in the [crate documentation](crate).
     #[expect(
         unsafe_code,
         reason = "the caller promises the files stay unchanged while the mailbox lives"

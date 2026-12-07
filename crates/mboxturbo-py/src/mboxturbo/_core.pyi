@@ -18,12 +18,18 @@ class CorruptIndexError(MboxTurboError): ...
 class StaleIndexError(MboxTurboError): ...
 
 class MailboxChangedError(MboxTurboError):
+    """The mailbox file no longer matches the state it had when it was opened."""
+
     filename: Path
 
 class MailboxLockedError(MboxTurboError):
+    """A writer holds the mailbox file locked, so it cannot be opened now."""
+
     filename: Path
 
-class MailboxLockWarning(UserWarning): ...
+class MailboxLockWarning(UserWarning):
+    """The filesystem cannot lock the mailbox, so a writer is not kept out."""
+
 class Cancelled(MboxTurboError): ...  # noqa: N818
 
 @final
@@ -960,10 +966,10 @@ class Mailbox(Sequence[MboxMessage]):
         """
 
     def close(self) -> None:
-        """Release this handle's mapping.
+        """Release this handle.
 
-        Messages, iterators and selections already taken keep it alive. Closing twice is
-        harmless.
+        Messages, iterators, selections and Arrow streams already taken keep the mapping
+        and the lock alive until they are dropped. Closing twice is harmless.
         """
 
     def __enter__(self) -> Self: ...

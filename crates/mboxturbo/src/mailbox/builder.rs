@@ -140,10 +140,11 @@ impl MailboxBuilder {
     ///
     /// # Errors
     ///
-    /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped. With
-    /// [`IndexPolicy::Path`], also when the index file cannot be read or the rebuilt index
-    /// cannot be written, and [`MboxTurboError::CorruptIndex`] when its header is damaged. The
-    /// sidecar and memory policies never fail on the index.
+    /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped, and
+    /// [`MboxTurboError::MailboxLocked`] at once, without waiting, when a writer holds an
+    /// exclusive lock on it. With [`IndexPolicy::Path`], also when the index file cannot be read
+    /// or the rebuilt index cannot be written, and [`MboxTurboError::CorruptIndex`] when its
+    /// header is damaged. The sidecar and memory policies never fail on the index.
     ///
     /// # Safety
     ///
@@ -152,7 +153,9 @@ impl MailboxBuilder {
     /// file in place, so a concurrent change is undefined behavior.
     ///
     /// The same holds for the index sidecar the open maps: the default `<path>.mbxidx` or the
-    /// file under [`IndexPolicy::Path`].
+    /// file under [`IndexPolicy::Path`]. What is detected and what ends the process with the
+    /// SIGBUS handler's message is described under "File stability" in the
+    /// [crate documentation](crate).
     #[expect(
         unsafe_code,
         reason = "the caller promises the files stay unchanged while the mailbox lives"

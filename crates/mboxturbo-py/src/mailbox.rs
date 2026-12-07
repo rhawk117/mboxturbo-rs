@@ -226,7 +226,8 @@ impl Mailbox {
         })
     }
 
-    /// Releases this handle's mapping. Messages and iterators already taken keep it alive.
+    /// Releases this handle. Messages, iterators, selections and Arrow streams already taken keep
+    /// the mapping, and with it the lock, alive until they are dropped.
     fn close(&self) {
         self.slot.clear();
     }
