@@ -6,7 +6,7 @@ use super::format::{Layout, Writer};
 use super::scan::{self, Parallelism};
 use super::{BlockSize, date};
 use crate::mailbox::Mapped;
-use crate::mapped_file::ReadAheadPattern;
+use crate::mapped_file::Advice;
 use crate::width::widen;
 
 pub(crate) struct IndexBuild<'map> {
@@ -15,7 +15,7 @@ pub(crate) struct IndexBuild<'map> {
     source: &'map Mapped,
 }
 
-struct SequentialReadAhead<'map>(&'map Mapped);
+struct AdviseNormalOnDrop<'map>(&'map Mapped);
 
 struct Streamer<'sink> {
     carry: Option<usize>,
@@ -27,9 +27,16 @@ struct Streamer<'sink> {
     writer: Writer<&'sink mut io::Cursor<Vec<u8>>>,
 }
 
-impl Drop for SequentialReadAhead<'_> {
+impl Drop for AdviseNormalOnDrop<'_> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "advice is a hint, so a refused request only costs speed and the later reads of \
+                  the mapping are unaffected"
+    )]
     fn drop(&mut self) {
-        self.0.advise(ReadAheadPattern::Normal);
+        self.0
+            .advise(Advice::Normal, 0..self.0.len())
+            .unwrap_or_default();
     }
 }
 
@@ -46,7 +53,6 @@ impl<'map> IndexBuild<'map> {
                   all the writer into a `Vec` refuses"
     )]
     pub(crate) fn encode(&self) -> (Vec<u8>, Layout) {
-        let _read_ahead = SequentialReadAhead::advise(self.source);
         let windows = scan::windows(self.source, self.parallelism);
         let bytes = self.stream(windows).expect("scanned starts encode");
         let layout = Layout::parse(&bytes, self.source.fingerprint())
@@ -77,6 +83,8 @@ impl<'map> IndexBuild<'map> {
     where
         I: IntoIterator<Item = Vec<usize>>,
     {
+        let _advise_normal_when_the_build_ends =
+            AdviseNormalOnDrop::sequential_until_dropped(self.source);
         let mut sink = io::Cursor::new(Vec::new());
         let writer = Writer::new(&mut sink, self.source.fingerprint(), self.block_size)?;
         let mut streamer = Streamer {
@@ -96,9 +104,16 @@ impl<'map> IndexBuild<'map> {
     }
 }
 
-impl<'map> SequentialReadAhead<'map> {
-    fn advise(source: &'map Mapped) -> Self {
-        source.advise(ReadAheadPattern::Sequential);
+impl<'map> AdviseNormalOnDrop<'map> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "advice is a hint, so a refused request only costs speed and the later reads of \
+                  the mapping are unaffected"
+    )]
+    fn sequential_until_dropped(source: &'map Mapped) -> Self {
+        source
+            .advise(Advice::Sequential, 0..source.len())
+            .unwrap_or_default();
         Self(source)
     }
 }
@@ -168,7 +183,7 @@ fn message_date(contents: &[u8], start: usize, end: usize) -> io::Result<Option<
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::{fs, io};
+    use std::{fs, io, iter, thread};
 
     use tempfile::TempDir;
 
@@ -179,6 +194,7 @@ mod tests {
     use super::{BlockSize, IndexBuild};
     use crate::index::Fingerprint;
     use crate::mailbox::Mapped;
+    use crate::mapped_file::Advice;
     use crate::test_open;
     use crate::width::widen;
 
@@ -311,6 +327,40 @@ mod tests {
             error.kind(),
             io::ErrorKind::InvalidData,
             "the out-of-range start is reported as invalid data"
+        );
+    }
+
+    fn panicking_windows() -> impl Iterator<Item = Vec<usize>> {
+        iter::once(vec![0]).chain(iter::from_fn(|| {
+            panic!("the window source fails mid-stream")
+        }))
+    }
+
+    #[test]
+    fn a_build_that_panics_mid_stream_still_ends_with_normal_advice() {
+        let contents = dated_mailbox(10);
+        let dir = TempDir::new().expect("a temporary directory is created");
+        let source = mapped(&dir, &contents);
+        let outcome = thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    IndexBuild::new(&source)
+                        .parallelism(Parallelism::Sequential)
+                        .stream(panicking_windows())
+                })
+                .join()
+        });
+        assert!(outcome.is_err(), "the build thread panicked");
+        let issued = source.issued();
+        assert_eq!(
+            issued.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            [Advice::Sequential, Advice::Normal],
+            "sequential advice is followed by normal advice even after a panic"
+        );
+        assert_eq!(
+            issued.last().map(|(_, range)| range.clone()),
+            Some(0..contents.len()),
+            "the closing advice covers the whole mapping"
         );
     }
 }

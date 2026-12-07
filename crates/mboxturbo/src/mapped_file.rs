@@ -1,48 +1,87 @@
 use std::fs::File;
 use std::io;
 use std::ops::{Deref, Range};
+#[cfg(test)]
+use std::sync::Mutex;
 
-#[cfg(unix)]
-use memmap2::Advice;
 use memmap2::Mmap;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FileSpan<'file> {
     bytes: &'file [u8],
-    #[cfg(unix)]
-    file: &'file MappedFile,
-    #[cfg(unix)]
-    start: usize,
 }
 
 #[derive(Debug)]
 pub(crate) struct MappedFile {
+    #[cfg(test)]
+    issued: Mutex<Vec<IssuedAdvice>>,
     mmap: Mmap,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ReadAheadPattern {
+#[cfg(test)]
+type IssuedAdvice = (Advice, Range<usize>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Advice {
     Normal,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "random advice has no caller yet; only the unit tests issue it"
+        )
+    )]
+    Random,
     Sequential,
+    WillNeed,
 }
 
 impl MappedFile {
+    pub(crate) fn advise(&self, advice: Advice, range: Range<usize>) -> io::Result<()> {
+        if range.is_empty() || range.end > self.mmap.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "advice range {}..{} is empty or outside the {}-byte mapping",
+                    range.start,
+                    range.end,
+                    self.mmap.len()
+                ),
+            ));
+        }
+        #[cfg(test)]
+        self.record(advice, range.clone());
+        self.advise_os(advice, &range)
+    }
+
     #[cfg(unix)]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the advice is advisory, so a refused request only costs speed and the later \
-                  reads of the mapping are unaffected"
-    )]
-    pub(crate) fn advise(&self, pattern: ReadAheadPattern) {
-        let advice = match pattern {
-            ReadAheadPattern::Normal => Advice::Normal,
-            ReadAheadPattern::Sequential => Advice::Sequential,
+    fn advise_os(&self, advice: Advice, range: &Range<usize>) -> io::Result<()> {
+        let os_advice = match advice {
+            Advice::Normal => memmap2::Advice::Normal,
+            Advice::Random => memmap2::Advice::Random,
+            Advice::Sequential => memmap2::Advice::Sequential,
+            Advice::WillNeed => memmap2::Advice::WillNeed,
         };
-        self.mmap.advise(advice).unwrap_or_default();
+        self.mmap.advise_range(os_advice, range.start, range.len())
     }
 
     #[cfg(not(unix))]
-    pub(crate) const fn advise(&self, _pattern: ReadAheadPattern) {}
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "keeps the signature of the unix build, where the request can be refused"
+    )]
+    const fn advise_os(&self, _advice: Advice, _range: &Range<usize>) -> io::Result<()> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn issued(&self) -> Vec<(Advice, Range<usize>)> {
+        self.issued
+            .lock()
+            .expect("the advice record is not poisoned")
+            .clone()
+    }
 
     #[expect(
         unsafe_code,
@@ -53,23 +92,27 @@ impl MappedFile {
         // SAFETY: the caller promises the file is neither written nor truncated while the map
         // and every slice borrowed from it live.
         let mmap = unsafe { Mmap::map(file) }?;
-        Ok(Self { mmap })
+        Ok(Self {
+            mmap,
+            #[cfg(test)]
+            issued: Mutex::new(Vec::new()),
+        })
+    }
+
+    #[cfg(test)]
+    fn record(&self, advice: Advice, range: Range<usize>) {
+        self.issued
+            .lock()
+            .expect("the advice record is not poisoned")
+            .push((advice, range));
     }
 
     pub(crate) fn span(&self, byte_range: Range<usize>) -> Option<FileSpan<'_>> {
-        #[cfg(unix)]
-        let start = byte_range.start;
         let bytes = self
             .mmap
             .get(byte_range)
             .filter(|bytes| !bytes.is_empty())?;
-        Some(FileSpan {
-            bytes,
-            #[cfg(unix)]
-            file: self,
-            #[cfg(unix)]
-            start,
-        })
+        Some(FileSpan { bytes })
     }
 }
 
@@ -85,31 +128,15 @@ impl<'file> FileSpan<'file> {
     pub(crate) const fn bytes(&self) -> &'file [u8] {
         self.bytes
     }
-
-    #[cfg(unix)]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "read-ahead is advisory, so a refused request only costs speed and the later \
-                  reads of the mapping are unaffected"
-    )]
-    pub(crate) fn read_ahead(&self) {
-        self.file
-            .mmap
-            .advise_range(Advice::WillNeed, self.start, self.bytes.len())
-            .unwrap_or_default();
-    }
-
-    #[cfg(not(unix))]
-    pub(crate) const fn read_ahead(&self) {}
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
+    use std::io::{self, Write as _};
 
     use tempfile::NamedTempFile;
 
-    use super::MappedFile;
+    use super::{Advice, MappedFile};
 
     #[expect(
         unsafe_code,
@@ -157,5 +184,56 @@ mod tests {
         let span = file.span(1..4).expect("the range lies inside the file");
         assert_eq!(span.bytes(), b"bcd", "the span covers exactly its range");
         assert!(file.span(0..6).is_some(), "the whole file is a valid span");
+    }
+
+    #[test]
+    fn advice_over_a_range_past_the_end_is_refused() {
+        let error = mapped(b"abcdef")
+            .advise(Advice::WillNeed, 3..7)
+            .expect_err("one byte beyond the mapping is refused, not clamped");
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::InvalidInput,
+            "the refusal names an invalid request"
+        );
+    }
+
+    #[test]
+    fn advice_over_an_empty_or_inverted_range_is_refused() {
+        let file = mapped(b"abcdef");
+        assert!(
+            file.advise(Advice::Normal, 2..2).is_err(),
+            "an empty range is refused"
+        );
+        #[expect(
+            clippy::reversed_empty_ranges,
+            reason = "the inverted range is the input under test"
+        )]
+        let inverted = 4..2;
+        assert!(
+            file.advise(Advice::Normal, inverted).is_err(),
+            "an inverted range is refused"
+        );
+        assert!(
+            file.issued().is_empty(),
+            "a refused range reaches no madvise"
+        );
+    }
+
+    #[test]
+    fn every_advice_kind_is_accepted_over_a_range_inside_the_mapping() {
+        let file = mapped(b"abcdef");
+        let kinds = [
+            Advice::Normal,
+            Advice::Random,
+            Advice::Sequential,
+            Advice::WillNeed,
+        ];
+        for kind in kinds {
+            file.advise(kind, 1..5)
+                .expect("an in-range advice request succeeds");
+        }
+        let issued: Vec<Advice> = file.issued().into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(issued, kinds, "each request is issued in order");
     }
 }

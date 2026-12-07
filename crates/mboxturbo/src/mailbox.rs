@@ -15,7 +15,7 @@ pub use self::date_bounds::DateBounds;
 pub use self::selection::Selection;
 use crate::error::MboxTurboError;
 use crate::index::{BlockSize, Cursor, Fingerprint, MessageIndex, MessageIndexView};
-use crate::mapped_file::MappedFile;
+use crate::mapped_file::{Advice, MappedFile};
 use crate::message::MboxMessage;
 
 const SEPARATOR: &[u8; 5] = b"From ";
@@ -433,12 +433,15 @@ impl Mailbox {
 
     /// Asks the kernel to start reading the messages at `positions` in the background.
     pub fn prefetch(&self, positions: Range<usize>) {
-        if let Some(span) = self
-            .message_index()
-            .span_of(positions)
-            .and_then(|range| self.contents.span(range))
-        {
-            span.read_ahead();
+        if let Some(range) = self.message_index().span_of(positions) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "read-ahead is a hint, so a refused request only costs speed and the \
+                          later reads of the mapping are unaffected"
+            )]
+            self.contents
+                .advise(Advice::WillNeed, range)
+                .unwrap_or_default();
         }
     }
 
