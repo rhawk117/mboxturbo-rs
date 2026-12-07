@@ -178,6 +178,7 @@ impl MailboxColumnSelection {
         filters.push(wanted);
         let rows = match kept_rows(narrowed.selection, self.mailbox.len()) {
             Some(kept) if self.rows.as_deref() == Some(kept.as_slice()) => self.rows.clone(),
+            // The narrowed rows differ from the parent's, so they need their own allocation.
             other => other.map(Arc::from),
         };
         Ok(Self {
@@ -202,11 +203,17 @@ impl MailboxColumnSelection {
     }
 
     fn reread(&self, options: SelectionOptions) -> Result<Self, Box<MboxTurboError>> {
-        let start = unfiltered(
-            Arc::clone(&self.mailbox),
-            Arc::clone(&self.columns),
+        let start = Self {
+            columns: Arc::clone(&self.columns),
+            excluded_undated: 0,
+            filters: Vec::new(),
+            mailbox: Arc::clone(&self.mailbox),
+            messages: self.mailbox.len(),
+            names: Arc::clone(&self.names),
+            pipeline: Arc::new(pipeline_for(&self.columns, &options)),
             options,
-        );
+            rows: None,
+        };
         self.filters.iter().try_fold(start, |selection, wanted| {
             selection.narrowed_by(Arc::clone(wanted))
         })
@@ -275,6 +282,7 @@ impl MailboxColumnSelection {
     /// Names of the selected columns, in order.
     #[getter]
     fn columns(&self) -> Vec<String> {
+        // Python receives a new list, so the names are copied out of the shared slice.
         self.names.to_vec()
     }
 
@@ -574,6 +582,7 @@ pub(crate) fn select_columns(
 ) -> PyResult<MailboxColumnSelection> {
     Ok(unfiltered(
         mailbox,
+        // First construction from Python arguments: the parsed columns move into a shared slice.
         Arc::from(checked_columns(requested)?),
         options,
     ))
@@ -599,13 +608,14 @@ fn unfiltered(
 
 fn pipeline_for(columns: &[Column], options: &SelectionOptions) -> Pipeline {
     options.trust_set().cloned().into_iter().fold(
-        // Pipeline owns its column list.
+        // Core Pipeline::new takes ownership of its columns, so the shared slice is copied.
         Pipeline::new(columns.to_vec(), options.rows_per_batch()),
         Pipeline::trust,
     )
 }
 
 fn names_of(columns: &[Column]) -> Arc<[String]> {
+    // First construction only: the shared names are built once, then handed on by Arc handle.
     columns
         .iter()
         .map(|column| column.name().into_owned())
