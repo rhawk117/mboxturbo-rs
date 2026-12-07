@@ -52,6 +52,8 @@ pub(crate) fn into_py_err(py: Python<'_>, error: mboxturbo::MboxTurboError) -> P
         | mboxturbo::MboxTurboError::Encode { .. }
         | mboxturbo::MboxTurboError::InvalidPredicate { .. }
         | mboxturbo::MboxTurboError::Parquet { .. }
+        // Placeholder: the proper exception class for MailboxChanged arrives in T26.
+        | mboxturbo::MboxTurboError::MailboxChanged { .. }
         | mboxturbo::MboxTurboError::PositionOutOfRange { .. }
         | mboxturbo::MboxTurboError::UnsupportedDestination { .. } => {
             MboxTurboError::new_err(message)
