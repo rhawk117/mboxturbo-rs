@@ -20,13 +20,13 @@ use std::{fmt, iter};
 use tempfile::NamedTempFile;
 
 pub use self::block::BlockSize;
-use self::build::encoded;
+use self::build::IndexBuild;
 use self::cache::{Cell, Parsed};
 pub(crate) use self::cursor::Cursor;
 pub use self::fingerprint::Fingerprint;
 use self::format::{Layout, Section};
-use self::scan::Parallelism;
 use crate::error::{Corruption, MboxTurboError};
+use crate::mailbox::Mapped;
 use crate::mapped_file::MappedFile;
 use crate::width::{narrow, widen};
 
@@ -153,7 +153,7 @@ impl Eq for MessageIndex {}
 /// Two views are equal when their indexes are, whatever mailbox file each borrows.
 #[derive(Clone, Copy, Debug)]
 pub struct MessageIndexView<'mbox> {
-    file: &'mbox MappedFile,
+    file: &'mbox Mapped,
     index: &'mbox MessageIndex,
 }
 
@@ -250,17 +250,13 @@ impl MessageIndex {
 
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn build(contents: &MappedFile, fingerprint: Fingerprint) -> Self {
-        Self::build_in_blocks(contents, fingerprint, BlockSize::default())
+    pub(crate) fn build(source: &Mapped) -> Self {
+        Self::build_in_blocks(source, BlockSize::default())
     }
 
     #[must_use]
-    pub(crate) fn build_in_blocks(
-        contents: &MappedFile,
-        fingerprint: Fingerprint,
-        block_size: BlockSize,
-    ) -> Self {
-        let (bytes, layout) = encoded(contents, fingerprint, block_size, Parallelism::Parallel);
+    pub(crate) fn build_in_blocks(source: &Mapped, block_size: BlockSize) -> Self {
+        let (bytes, layout) = IndexBuild::new(source).block_size(block_size).encode();
         Self::new(Backing::Owned(bytes), layout, None)
     }
 
@@ -357,18 +353,10 @@ impl MessageIndex {
         })
     }
 
-    fn rebuild(&self, mailbox: &MappedFile) -> (Vec<u8>, Layout) {
-        let parallelism = if rayon::current_thread_index().is_some() {
-            Parallelism::Sequential
-        } else {
-            Parallelism::Parallel
-        };
-        let (bytes, layout) = encoded(
-            mailbox,
-            self.fingerprint,
-            self.layout.block_size,
-            parallelism,
-        );
+    fn rebuild(&self, mailbox: &Mapped) -> (Vec<u8>, Layout) {
+        let (bytes, layout) = IndexBuild::new(mailbox)
+            .block_size(self.layout.block_size)
+            .encode();
         if let Some(origin) = &self.origin {
             #[expect(
                 unused_results,
@@ -381,7 +369,7 @@ impl MessageIndex {
         (bytes, layout)
     }
 
-    fn rebuilt(&self, mailbox: &MappedFile) -> (&[u8], &Layout) {
+    fn rebuilt(&self, mailbox: &Mapped) -> (&[u8], &Layout) {
         let (bytes, layout) = self.replacement.get_or_init(|| self.rebuild(mailbox));
         (bytes, layout)
     }
@@ -537,7 +525,7 @@ impl<'mbox> MessageIndexView<'mbox> {
             .or_else(|| unchecked(index.rebuilt(self.file), section, &needed, read))
     }
 
-    pub(crate) const fn new(index: &'mbox MessageIndex, file: &'mbox MappedFile) -> Self {
+    pub(crate) const fn new(index: &'mbox MessageIndex, file: &'mbox Mapped) -> Self {
         Self { file, index }
     }
 
@@ -661,11 +649,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        BlockSize, Cursor, Fingerprint, IndexBytes, MessageIndex, MessageIndexView, Section,
-        format, scan,
+        BlockSize, Cursor, Fingerprint, IndexBytes, Mapped, MessageIndex, MessageIndexView,
+        Section, format, scan,
     };
     use crate::error::MboxTurboError;
-    use crate::mapped_file::MappedFile;
     use crate::test_open;
     use crate::width::{narrow, widen};
 
@@ -673,7 +660,7 @@ mod tests {
 
     #[derive(Debug)]
     struct Index {
-        file: MappedFile,
+        file: Mapped,
         index: MessageIndex,
     }
 
@@ -721,14 +708,14 @@ mod tests {
         contents: Vec<u8>,
         dir: TempDir,
         fingerprint: Fingerprint,
-        mailbox: MappedFile,
+        mailbox: Mapped,
     }
 
     impl Fixture {
         fn built(&self) -> Index {
             Index {
                 file: remap(&self.dir),
-                index: MessageIndex::build(&self.mailbox, self.fingerprint),
+                index: MessageIndex::build(&self.mailbox),
             }
         }
 
@@ -779,7 +766,7 @@ mod tests {
             let path = dir.path().join("mbox");
             fs::write(&path, &contents).expect("the fixture mailbox is written");
             let file = File::open(&path).expect("the fixture mailbox reopens");
-            let mailbox = test_open::map(&file);
+            let mailbox = Mapped::new(test_open::map(&file), None);
             Self {
                 fingerprint: Fingerprint::new(&contents, None),
                 contents,
@@ -839,10 +826,10 @@ mod tests {
             let path = dir.path().join("mbox");
             fs::write(&path, contents).expect("the mailbox is written");
             let file = File::open(&path).expect("the mailbox reopens");
-            let mailbox = test_open::map(&file);
+            let mailbox = Mapped::new(test_open::map(&file), None);
             let fingerprint = Fingerprint::new(contents, None);
             let block_size = BlockSize::from_shift(shift).expect("the shift is within the range");
-            let good = MessageIndex::build_in_blocks(&mailbox, fingerprint, block_size)
+            let good = MessageIndex::build_in_blocks(&mailbox, block_size)
                 .active()
                 .0
                 .to_vec();
@@ -864,9 +851,9 @@ mod tests {
         }
     }
 
-    fn remap(dir: &TempDir) -> MappedFile {
+    fn remap(dir: &TempDir) -> Mapped {
         let file = File::open(dir.path().join("mbox")).expect("the mailbox reopens");
-        test_open::map(&file)
+        Mapped::new(test_open::map(&file), None)
     }
 
     fn plus(left: usize, right: usize) -> usize {
@@ -1303,16 +1290,14 @@ mod tests {
     #[test]
     fn the_sections_add_up_to_the_length_of_the_built_index() {
         let contents = dated_mailbox(1_000);
-        let fingerprint = Fingerprint::new(&contents, None);
         let dir = TempDir::new().expect("a temporary directory is created");
         let path = dir.path().join("mbox");
         fs::write(&path, &contents).expect("the dated mailbox is written");
         let file = File::open(&path).expect("the dated mailbox reopens");
-        let mailbox = test_open::map(&file);
+        let mailbox = Mapped::new(test_open::map(&file), None);
         let index = Index {
             index: MessageIndex::build_in_blocks(
                 &mailbox,
-                fingerprint,
                 BlockSize::from_shift(5).expect("5 is within the range"),
             ),
             file: mailbox,

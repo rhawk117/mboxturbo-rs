@@ -4,9 +4,18 @@ use rayon::prelude::*;
 
 use super::format::{Layout, Writer};
 use super::scan::{self, Parallelism};
-use super::{BlockSize, Fingerprint, date};
-use crate::mapped_file::{MappedFile, ReadAheadPattern};
+use super::{BlockSize, date};
+use crate::mailbox::Mapped;
+use crate::mapped_file::ReadAheadPattern;
 use crate::width::widen;
+
+pub(crate) struct IndexBuild<'map> {
+    block_size: BlockSize,
+    parallelism: Parallelism,
+    source: &'map Mapped,
+}
+
+struct SequentialReadAhead<'map>(&'map Mapped);
 
 struct Streamer<'sink> {
     carry: Option<usize>,
@@ -16,6 +25,82 @@ struct Streamer<'sink> {
     per_block: usize,
     starts: Vec<u64>,
     writer: Writer<&'sink mut io::Cursor<Vec<u8>>>,
+}
+
+impl Drop for SequentialReadAhead<'_> {
+    fn drop(&mut self) {
+        self.0.advise(ReadAheadPattern::Normal);
+    }
+}
+
+impl<'map> IndexBuild<'map> {
+    pub(crate) const fn block_size(mut self, block_size: BlockSize) -> Self {
+        self.block_size = block_size;
+        self
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "the scanner's starts ascend below the mailbox length and a file the writer \
+                  finished for the source's fingerprint has a header that parses for it; that is \
+                  all the writer into a `Vec` refuses"
+    )]
+    pub(crate) fn encode(&self) -> (Vec<u8>, Layout) {
+        let _read_ahead = SequentialReadAhead::advise(self.source);
+        let windows = scan::windows(self.source, self.parallelism);
+        let bytes = self.stream(windows).expect("scanned starts encode");
+        let layout = Layout::parse(&bytes, self.source.fingerprint())
+            .expect("a freshly encoded header parses");
+        (bytes, layout)
+    }
+
+    pub(crate) fn new(source: &'map Mapped) -> Self {
+        let parallelism = if rayon::current_thread_index().is_some() {
+            Parallelism::Sequential
+        } else {
+            Parallelism::Parallel
+        };
+        Self {
+            block_size: BlockSize::default(),
+            parallelism,
+            source,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn parallelism(mut self, parallelism: Parallelism) -> Self {
+        self.parallelism = parallelism;
+        self
+    }
+
+    fn stream<I>(&self, windows: I) -> io::Result<Vec<u8>>
+    where
+        I: IntoIterator<Item = Vec<usize>>,
+    {
+        let mut sink = io::Cursor::new(Vec::new());
+        let writer = Writer::new(&mut sink, self.source.fingerprint(), self.block_size)?;
+        let mut streamer = Streamer {
+            carry: None,
+            contents: self.source,
+            dates: Vec::new(),
+            parallelism: self.parallelism,
+            per_block: self.block_size.entries(),
+            starts: Vec::new(),
+            writer,
+        };
+        for window in windows {
+            streamer.feed(window)?;
+        }
+        streamer.finish()?;
+        Ok(sink.into_inner())
+    }
+}
+
+impl<'map> SequentialReadAhead<'map> {
+    fn advise(source: &'map Mapped) -> Self {
+        source.advise(ReadAheadPattern::Sequential);
+        Self(source)
+    }
 }
 
 impl Streamer<'_> {
@@ -73,27 +158,6 @@ fn dates_before_last(
     }
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "the scanner's starts ascend below the mailbox length and a file the writer \
-              finished for `fingerprint` has a header that parses for `fingerprint`; that is \
-              all the writer into a `Vec` refuses"
-)]
-pub(super) fn encoded(
-    contents: &MappedFile,
-    fingerprint: Fingerprint,
-    block_size: BlockSize,
-    parallelism: Parallelism,
-) -> (Vec<u8>, Layout) {
-    contents.advise(ReadAheadPattern::Sequential);
-    let windows = scan::windows(contents, parallelism);
-    let streamed = stream(contents, windows, fingerprint, block_size, parallelism);
-    contents.advise(ReadAheadPattern::Normal);
-    let bytes = streamed.expect("scanned starts encode");
-    let layout = Layout::parse(&bytes, fingerprint).expect("a freshly encoded header parses");
-    (bytes, layout)
-}
-
 fn message_date(contents: &[u8], start: usize, end: usize) -> io::Result<Option<i64>> {
     contents
         .get(start..end)
@@ -101,51 +165,29 @@ fn message_date(contents: &[u8], start: usize, end: usize) -> io::Result<Option<
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a message starts past the end"))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "five inputs against the bound of four: the writer's fingerprint and block shift, \
-              the bytes and windows it dates, and the parallelism of that dating are independent, \
-              and a struct bundling any two would exist for this private function alone"
-)]
-pub(super) fn stream<I>(
-    contents: &[u8],
-    windows: I,
-    fingerprint: Fingerprint,
-    block_size: BlockSize,
-    parallelism: Parallelism,
-) -> io::Result<Vec<u8>>
-where
-    I: IntoIterator<Item = Vec<usize>>,
-{
-    let mut sink = io::Cursor::new(Vec::new());
-    let writer = Writer::new(&mut sink, fingerprint, block_size)?;
-    let per_block = block_size.entries();
-    let mut streamer = Streamer {
-        carry: None,
-        contents,
-        dates: Vec::new(),
-        parallelism,
-        per_block,
-        starts: Vec::new(),
-        writer,
-    };
-    for window in windows {
-        streamer.feed(window)?;
-    }
-    streamer.finish()?;
-    Ok(sink.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io;
+    use std::fs::File;
+    use std::{fs, io};
+
+    use tempfile::TempDir;
 
     use super::super::codec::DateLookup;
     use super::super::tests::dated_mailbox;
     use super::super::{date, format};
     use super::scan::{self, Parallelism};
-    use super::{BlockSize, Fingerprint, stream};
+    use super::{BlockSize, IndexBuild};
+    use crate::index::Fingerprint;
+    use crate::mailbox::Mapped;
+    use crate::test_open;
     use crate::width::widen;
+
+    fn mapped(dir: &TempDir, contents: &[u8]) -> Mapped {
+        let path = dir.path().join("mbox");
+        fs::write(&path, contents).expect("the fixture mailbox is written");
+        let file = File::open(&path).expect("the fixture mailbox reopens");
+        Mapped::new(test_open::map(&file), None)
+    }
 
     fn reference(contents: &[u8], fingerprint: Fingerprint, block_size: BlockSize) -> Vec<u8> {
         let starts = scan::find_message_starts(contents);
@@ -167,18 +209,17 @@ mod tests {
     #[test]
     fn a_build_over_forced_small_windows_matches_the_whole_vector_encoding() {
         let contents = dated_mailbox(10_000);
-        let fingerprint = Fingerprint::new(&contents, None);
+        let dir = TempDir::new().expect("a temporary directory is created");
+        let source = mapped(&dir, &contents);
+        let fingerprint = source.fingerprint();
         for (segment, per_window, shift) in [(4096, 1, 8), (999, 3, 8), (50_000, 2, 5), (1, 7, 1)] {
             let block_size = BlockSize::from_shift(shift).expect("shift is within the range");
             let windows = scan::windows_with(&contents, segment, per_window, Parallelism::Parallel);
-            let streamed = stream(
-                &contents,
-                windows,
-                fingerprint,
-                block_size,
-                Parallelism::Parallel,
-            )
-            .expect("the streaming build encodes");
+            let streamed = IndexBuild::new(&source)
+                .block_size(block_size)
+                .parallelism(Parallelism::Parallel)
+                .stream(windows)
+                .expect("the streaming build encodes");
             assert_eq!(
                 streamed,
                 reference(&contents, fingerprint, block_size),
@@ -190,16 +231,14 @@ mod tests {
     #[test]
     fn a_block_straddling_a_window_boundary_decodes_to_the_per_position_spans() {
         let contents = dated_mailbox(10_000);
-        let fingerprint = Fingerprint::new(&contents, None);
+        let dir = TempDir::new().expect("a temporary directory is created");
+        let source = mapped(&dir, &contents);
+        let fingerprint = source.fingerprint();
         let windows = scan::windows_with(&contents, 3000, 1, Parallelism::Parallel);
-        let bytes = stream(
-            &contents,
-            windows,
-            fingerprint,
-            BlockSize::default(),
-            Parallelism::Parallel,
-        )
-        .expect("the build encodes");
+        let bytes = IndexBuild::new(&source)
+            .parallelism(Parallelism::Parallel)
+            .stream(windows)
+            .expect("the build encodes");
         let layout = format::Layout::parse(&bytes, fingerprint).expect("the header parses");
         let starts = scan::find_message_starts(&contents);
         for position in 0..starts.len() {
@@ -221,17 +260,15 @@ mod tests {
     #[test]
     fn every_streamed_date_equals_the_extractor_including_the_last_message_of_each_window() {
         let contents = dated_mailbox(10_000);
-        let fingerprint = Fingerprint::new(&contents, None);
+        let dir = TempDir::new().expect("a temporary directory is created");
+        let source = mapped(&dir, &contents);
+        let fingerprint = source.fingerprint();
         let windows: Vec<Vec<usize>> =
             scan::windows_with(&contents, 3000, 1, Parallelism::Parallel).collect();
-        let bytes = stream(
-            &contents,
-            windows,
-            fingerprint,
-            BlockSize::default(),
-            Parallelism::Parallel,
-        )
-        .expect("the build encodes");
+        let bytes = IndexBuild::new(&source)
+            .parallelism(Parallelism::Parallel)
+            .stream(windows)
+            .expect("the build encodes");
         let layout = format::Layout::parse(&bytes, fingerprint).expect("the header parses");
         let starts = scan::find_message_starts(&contents);
         for position in 0..starts.len() {
@@ -247,15 +284,13 @@ mod tests {
 
     #[test]
     fn an_empty_mailbox_streams_to_the_reference_empty_index() {
-        let fingerprint = Fingerprint::new(b"", None);
-        let streamed = stream(
-            b"",
-            scan::windows(b"", Parallelism::Parallel),
-            fingerprint,
-            BlockSize::default(),
-            Parallelism::Parallel,
-        )
-        .expect("an empty mailbox encodes");
+        let dir = TempDir::new().expect("a temporary directory is created");
+        let source = mapped(&dir, b"");
+        let fingerprint = source.fingerprint();
+        let streamed = IndexBuild::new(&source)
+            .parallelism(Parallelism::Parallel)
+            .stream(scan::windows(b"", Parallelism::Parallel))
+            .expect("an empty mailbox encodes");
         assert_eq!(
             streamed,
             reference(b"", fingerprint, BlockSize::default()),
@@ -266,15 +301,12 @@ mod tests {
     #[test]
     fn a_start_past_the_end_of_the_mailbox_is_invalid_data() {
         let contents = dated_mailbox(10);
-        let fingerprint = Fingerprint::new(&contents, None);
-        let error = stream(
-            &contents,
-            [vec![contents.len() + 1]],
-            fingerprint,
-            BlockSize::default(),
-            Parallelism::Sequential,
-        )
-        .expect_err("a start past the end cannot be dated");
+        let dir = TempDir::new().expect("a temporary directory is created");
+        let source = mapped(&dir, &contents);
+        let error = IndexBuild::new(&source)
+            .parallelism(Parallelism::Sequential)
+            .stream([vec![contents.len() + 1]])
+            .expect_err("a start past the end cannot be dated");
         assert_eq!(
             error.kind(),
             io::ErrorKind::InvalidData,

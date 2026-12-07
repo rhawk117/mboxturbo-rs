@@ -3,9 +3,10 @@ mod date_bounds;
 pub(crate) mod selection;
 
 use std::fs::File;
-use std::ops::Range;
+use std::ops::{Deref, Range};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use rayon::prelude::*;
 
@@ -44,7 +45,7 @@ impl<'index> Walk<'index> {
 #[derive(Debug)]
 pub struct Mailbox {
     check: BoundaryCheck,
-    contents: Arc<MappedFile>,
+    contents: Mapped,
     index: MessageIndex,
     origin: IndexOrigin,
     source: IndexSource,
@@ -86,9 +87,21 @@ pub(crate) struct Mapped {
     fingerprint: Fingerprint,
 }
 
+impl Deref for Mapped {
+    type Target = MappedFile;
+
+    fn deref(&self) -> &MappedFile {
+        &self.contents
+    }
+}
+
 impl Mapped {
     pub(crate) fn build(&self, block_size: BlockSize) -> MessageIndex {
-        MessageIndex::build_in_blocks(&self.contents, self.fingerprint, block_size)
+        MessageIndex::build_in_blocks(self, block_size)
+    }
+
+    pub(crate) const fn fingerprint(&self) -> Fingerprint {
+        self.fingerprint
     }
 
     pub(crate) fn load(&self, index_path: &Path) -> Result<MessageIndex, MboxTurboError> {
@@ -101,6 +114,14 @@ impl Mapped {
         mbox: &Path,
     ) -> Result<MessageIndex, MboxTurboError> {
         MessageIndex::load_trusted(sidecar, mbox, self.fingerprint)
+    }
+
+    pub(crate) fn new(mapped: MappedFile, modified: Option<SystemTime>) -> Self {
+        let fingerprint = Fingerprint::new(&mapped, modified);
+        Self {
+            contents: Arc::new(mapped),
+            fingerprint,
+        }
     }
 
     #[expect(
@@ -120,23 +141,23 @@ impl Mapped {
             .and_then(|metadata| metadata.modified())
             .ok();
         // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
-        let mapped = unsafe { MappedFile::open(&file) };
-        let contents = Arc::new(mapped.map_err(|source| MboxTurboError::io(path, source))?);
-        let fingerprint = Fingerprint::new(&contents, modified);
-        Ok(Self {
-            contents,
-            fingerprint,
-        })
+        let opened = unsafe { MappedFile::open(&file) };
+        let mapped = opened.map_err(|source| MboxTurboError::io(path, source))?;
+        Ok(Self::new(mapped, modified))
     }
 
-    pub(crate) fn with_index(
+    pub(crate) fn shared(&self) -> Arc<MappedFile> {
+        Arc::clone(&self.contents)
+    }
+
+    pub(crate) const fn with_index(
         self,
         index: MessageIndex,
         source: IndexSource,
         origin: IndexOrigin,
     ) -> Mailbox {
         Mailbox {
-            contents: self.contents,
+            contents: self,
             index,
             source,
             origin,
@@ -287,12 +308,12 @@ impl Mailbox {
     #[must_use]
     pub fn message(&self, position: usize) -> Option<MboxMessage> {
         let span = self.checked_span(position)?;
-        Some(MboxMessage::new(Arc::clone(&self.contents), span))
+        Some(MboxMessage::new(self.contents.shared(), span))
     }
 
     /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
     #[must_use]
-    pub fn message_index(&self) -> MessageIndexView<'_> {
+    pub const fn message_index(&self) -> MessageIndexView<'_> {
         MessageIndexView::new(&self.index, &self.contents)
     }
 
@@ -393,7 +414,7 @@ impl Mailbox {
             .into_par_iter()
             .map(|position| {
                 let (span, _raw) = self.row(position);
-                let message = MboxMessage::new(Arc::clone(&self.contents), span);
+                let message = MboxMessage::new(self.contents.shared(), span);
                 (position, message.parse(), message)
             })
             .collect();
