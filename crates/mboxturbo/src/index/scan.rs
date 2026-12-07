@@ -51,16 +51,35 @@ pub(crate) fn find_message_starts(contents: &[u8]) -> Vec<usize> {
     windows(contents, Parallelism::Parallel).flatten().collect()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Geometry {
+    segment_len: usize,
+    window_segments: usize,
+}
+
+impl Geometry {
+    pub(crate) const fn new(segment_len: usize, window_segments: usize) -> Self {
+        Self {
+            segment_len,
+            window_segments,
+        }
+    }
+}
+
 pub(crate) fn windows(contents: &[u8], parallelism: Parallelism) -> Windows<'_> {
-    windows_with(contents, SEGMENT_LEN, WINDOW_SEGMENTS, parallelism)
+    let geometry = Geometry::new(SEGMENT_LEN, WINDOW_SEGMENTS);
+    windows_with(contents, geometry, parallelism)
 }
 
 pub(crate) fn windows_with(
     contents: &[u8],
-    segment_len: usize,
-    window_segments: usize,
+    geometry: Geometry,
     parallelism: Parallelism,
 ) -> Windows<'_> {
+    let Geometry {
+        segment_len,
+        window_segments,
+    } = geometry;
     Windows {
         contents,
         finder: Finder::new(BOUNDARY),
@@ -107,12 +126,19 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
-    use super::{Parallelism, SEGMENT_LEN, common, find_message_starts, windows_with};
+    use super::{Geometry, Parallelism, SEGMENT_LEN, common, find_message_starts, windows_with};
 
     fn starts_in_segments(contents: &[u8], segment_len: usize) -> Vec<usize> {
-        windows_with(contents, segment_len, 1, Parallelism::Parallel)
-            .flatten()
-            .collect()
+        windows_with(
+            contents,
+            Geometry {
+                segment_len,
+                window_segments: 1,
+            },
+            Parallelism::Parallel,
+        )
+        .flatten()
+        .collect()
     }
 
     fn line_by_line_reference(contents: &[u8]) -> Vec<usize> {
@@ -197,7 +223,7 @@ mod tests {
         let contents = b"From a\nxx\nFrom b\nbody\n";
         let window_boundary = 10;
         assert_eq!(
-            windows_with(contents, 5, 2, Parallelism::Parallel)
+            windows_with(contents, Geometry::new(5, 2), Parallelism::Parallel)
                 .flatten()
                 .collect::<Vec<_>>(),
             vec![0, window_boundary],
@@ -209,7 +235,7 @@ mod tests {
     fn reports_a_separator_after_a_newline_that_opens_a_window_once() {
         let contents = b"From a\nxxx\nFrom b\nbody\n";
         assert_eq!(
-            windows_with(contents, 5, 2, Parallelism::Parallel)
+            windows_with(contents, Geometry::new(5, 2), Parallelism::Parallel)
                 .flatten()
                 .collect::<Vec<_>>(),
             vec![0, 11],
@@ -221,7 +247,7 @@ mod tests {
     fn yields_one_window_per_group_of_segments_in_file_order() {
         let contents = b"From a\nxx\nFrom b\nbody\nFrom c\n";
         let windows: Vec<Vec<usize>> =
-            windows_with(contents, 8, 2, Parallelism::Parallel).collect();
+            windows_with(contents, Geometry::new(8, 2), Parallelism::Parallel).collect();
         assert_eq!(
             windows,
             vec![vec![0, 10], vec![22]],
@@ -232,8 +258,10 @@ mod tests {
     #[test]
     fn a_zero_segment_length_scans_one_byte_segments_like_a_length_of_one() {
         let contents = b"From a\nx\nFrom b\ny\n";
-        let zero: Vec<Vec<usize>> = windows_with(contents, 0, 4, Parallelism::Parallel).collect();
-        let one: Vec<Vec<usize>> = windows_with(contents, 1, 4, Parallelism::Parallel).collect();
+        let zero: Vec<Vec<usize>> =
+            windows_with(contents, Geometry::new(0, 4), Parallelism::Parallel).collect();
+        let one: Vec<Vec<usize>> =
+            windows_with(contents, Geometry::new(1, 4), Parallelism::Parallel).collect();
         assert_eq!(zero, one, "zero is clamped to one, not read as no segments");
         assert_eq!(
             zero.concat(),
@@ -253,12 +281,15 @@ mod tests {
             "the fixture has the default message count"
         );
         let contents = fs::read(&path).expect("the fixture is readable");
-        let single_window: Vec<usize> =
-            windows_with(&contents, SEGMENT_LEN, usize::MAX, Parallelism::Parallel)
-                .flatten()
-                .collect();
+        let single_window: Vec<usize> = windows_with(
+            &contents,
+            Geometry::new(SEGMENT_LEN, usize::MAX),
+            Parallelism::Parallel,
+        )
+        .flatten()
+        .collect();
         let small_windows: Vec<Vec<usize>> =
-            windows_with(&contents, 1 << 20, 3, Parallelism::Parallel).collect();
+            windows_with(&contents, Geometry::new(1 << 20, 3), Parallelism::Parallel).collect();
         assert!(
             small_windows.len() > 1,
             "the fixture spans several windows at this size"

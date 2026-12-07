@@ -166,6 +166,19 @@ impl PartialEq for MessageIndexView<'_> {
 impl Eq for MessageIndexView<'_> {}
 
 #[derive(Debug)]
+struct Want {
+    positions: Range<usize>,
+    section: Section,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Probe {
+    entry: Parsed,
+    position: usize,
+    within: usize,
+}
+
+#[derive(Debug)]
 enum Entries {
     One(Parsed),
     Two { first: Parsed, last: Parsed },
@@ -306,7 +319,8 @@ impl MessageIndex {
     #[inline]
     fn entry(&self, section: Section, block: usize) -> Option<Parsed> {
         let cell = self.entries(section).get(block)?;
-        cell.load().or_else(|| self.parse(section, block, cell))
+        cell.load()
+            .or_else(|| self.parse(Slot { block, section }, cell))
     }
 
     fn new(original: Backing, layout: Layout, origin: Option<PathBuf>) -> Self {
@@ -325,9 +339,9 @@ impl MessageIndex {
     }
 
     #[cold]
-    fn parse(&self, section: Section, block: usize, cell: &Cell) -> Option<Parsed> {
+    fn parse(&self, slot: Slot, cell: &Cell) -> Option<Parsed> {
         let bytes = self.original.bytes();
-        let (entry, payload) = self.layout.entry_at(bytes, Slot { block, section })?;
+        let (entry, payload) = self.layout.entry_at(bytes, slot)?;
         if !codec::verify(&entry, bytes.get(payload.clone())?) {
             return None;
         }
@@ -393,7 +407,12 @@ impl MessageIndex {
     }
 
     #[inline(never)]
-    fn verified_edge(&self, entry: Parsed, position: usize, within: usize) -> Option<(u64, u64)> {
+    fn verified_edge(&self, probe: Probe) -> Option<(u64, u64)> {
+        let Probe {
+            entry,
+            position,
+            within,
+        } = probe;
         let bytes = self.original.bytes();
         let start = entry.start(bytes, within)?;
         if self.layout.is_last(position) {
@@ -413,15 +432,24 @@ impl MessageIndex {
         }
         let (block, within) = self.layout.place(position)?;
         let entry = self.starts_entries.get(block)?.load()?;
-        let (first, next) = self.verified_starts(entry, position, within)?;
+        let (first, next) = self.verified_starts(Probe {
+            entry,
+            position,
+            within,
+        })?;
         Layout::bounded(narrow(first)?, narrow(next)?, mailbox)
     }
 
     #[inline]
-    fn verified_starts(&self, entry: Parsed, position: usize, within: usize) -> Option<(u64, u64)> {
+    fn verified_starts(&self, probe: Probe) -> Option<(u64, u64)> {
+        let Probe {
+            entry,
+            position,
+            within,
+        } = probe;
         let ends_block = self.layout.place(position.checked_add(1)?)?.1 == 0;
         if self.layout.is_last(position) || ends_block {
-            self.verified_edge(entry, position, within)
+            self.verified_edge(probe)
         } else {
             entry.start_pair(self.original.bytes(), within)
         }
@@ -457,9 +485,11 @@ impl<'mbox> MessageIndexView<'mbox> {
     pub(crate) fn checked_span(&self, position: usize) -> Option<Range<usize>> {
         let mailbox = self.file.len();
         let needed = position..position.saturating_add(2);
-        self.lookup(Section::Starts, needed, |reach| {
-            reach.span(position, mailbox)
-        })
+        let want = Want {
+            positions: needed,
+            section: Section::Starts,
+        };
+        self.lookup(&want, |reach| reach.span(position, mailbox))
     }
 
     pub(crate) const fn cursor(self) -> Cursor<'mbox> {
@@ -472,7 +502,11 @@ impl<'mbox> MessageIndexView<'mbox> {
     #[must_use]
     pub fn date(&self, position: usize) -> Option<i64> {
         let needed = position..position.saturating_add(1);
-        let found = self.lookup(Section::Dates, needed, |reach| match reach.date(position) {
+        let want = Want {
+            positions: needed,
+            section: Section::Dates,
+        };
+        let found = self.lookup(&want, |reach| match reach.date(position) {
             codec::DateLookup::Refused => None,
             answer @ (codec::DateLookup::Dated(_) | codec::DateLookup::Undated) => Some(answer),
         });
@@ -510,21 +544,21 @@ impl<'mbox> MessageIndexView<'mbox> {
     }
 
     #[inline]
-    fn lookup<T, F>(&self, section: Section, needed: Range<usize>, read: F) -> Option<T>
+    fn lookup<T, F>(&self, want: &Want, read: F) -> Option<T>
     where
         F: Fn(&Reach<'_>) -> Option<T>,
     {
         let index = self.index;
         if let Some((bytes, layout)) = index.replacement.get() {
-            return unchecked((bytes, layout), section, &needed, read);
+            return unchecked((bytes, layout), want, read);
         }
-        if needed.start >= index.layout.count {
+        if want.positions.start >= index.layout.count {
             return None;
         }
         index
-            .reach(section, &needed)
+            .reach(want.section, &want.positions)
             .and_then(|reach| read(&reach))
-            .or_else(|| unchecked(index.rebuilt(self.file), section, &needed, read))
+            .or_else(|| unchecked(index.rebuilt(self.file), want, read))
     }
 
     pub(crate) const fn new(index: &'mbox MessageIndex, file: &'mbox Mapped) -> Self {
@@ -600,16 +634,12 @@ fn section_bytes(layout: &Layout, bytes: &[u8], section: Section) -> Option<u64>
     })
 }
 
-fn unchecked<T, F>(
-    (bytes, layout): (&[u8], &Layout),
-    section: Section,
-    needed: &Range<usize>,
-    read: F,
-) -> Option<T>
+fn unchecked<T, F>((bytes, layout): (&[u8], &Layout), want: &Want, read: F) -> Option<T>
 where
     F: Fn(&Reach<'_>) -> Option<T>,
 {
-    let (first_block, last_block) = blocks_of(layout, needed)?;
+    let section = want.section;
+    let (first_block, last_block) = blocks_of(layout, &want.positions)?;
     let first = Parsed::new(layout.entry_at(
         bytes,
         Slot {

@@ -233,7 +233,11 @@ mod tests {
         let fingerprint = source.fingerprint();
         for (segment, per_window, shift) in [(4096, 1, 8), (999, 3, 8), (50_000, 2, 5), (1, 7, 1)] {
             let block_size = BlockSize::from_shift(shift).expect("shift is within the range");
-            let windows = scan::windows_with(&contents, segment, per_window, Parallelism::Parallel);
+            let windows = scan::windows_with(
+                &contents,
+                scan::Geometry::new(segment, per_window),
+                Parallelism::Parallel,
+            );
             let streamed = IndexBuild::new(&source)
                 .block_size(block_size)
                 .parallelism(Parallelism::Parallel)
@@ -253,7 +257,11 @@ mod tests {
         let dir = TempDir::new().expect("a temporary directory is created");
         let source = mapped(&dir, &contents);
         let fingerprint = source.fingerprint();
-        let windows = scan::windows_with(&contents, 3000, 1, Parallelism::Parallel);
+        let windows = scan::windows_with(
+            &contents,
+            scan::Geometry::new(3000, 1),
+            Parallelism::Parallel,
+        );
         let bytes = IndexBuild::new(&source)
             .parallelism(Parallelism::Parallel)
             .stream(windows)
@@ -282,8 +290,12 @@ mod tests {
         let dir = TempDir::new().expect("a temporary directory is created");
         let source = mapped(&dir, &contents);
         let fingerprint = source.fingerprint();
-        let windows: Vec<Vec<usize>> =
-            scan::windows_with(&contents, 3000, 1, Parallelism::Parallel).collect();
+        let windows: Vec<Vec<usize>> = scan::windows_with(
+            &contents,
+            scan::Geometry::new(3000, 1),
+            Parallelism::Parallel,
+        )
+        .collect();
         let bytes = IndexBuild::new(&source)
             .parallelism(Parallelism::Parallel)
             .stream(windows)
