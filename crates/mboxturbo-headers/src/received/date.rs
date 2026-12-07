@@ -143,8 +143,12 @@ impl<'tok> Cursor<'tok> {
         self.bump();
         let offset = token.offset();
         let text = token.text().as_bytes();
-        let digits = slice_checked(text, offset, 1..text.len(), &mut self.issues);
         let digits_offset = offset.saturating_add(1);
+        let digits = text.get(1..).unwrap_or_else(|| {
+            self.issues
+                .push(Issue::new(IssueKind::MalformedEntry, digits_offset));
+            &[]
+        });
         let pieces = match digits.len() {
             4 => number_of(digits.get(..2)?, digits_offset).zip(Some(number_of(
                 digits.get(2..)?,
@@ -384,7 +388,6 @@ impl<'src> Raw<'src> {
         self.skip_space();
         let rest = slice_checked(
             self.value,
-            0,
             self.position..self.value.len(),
             &mut self.issues,
         );

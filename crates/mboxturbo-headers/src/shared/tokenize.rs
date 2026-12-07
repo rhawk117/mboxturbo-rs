@@ -232,7 +232,7 @@ impl<'src> Scanner<'src> {
     }
 
     fn slice(&mut self, start: usize, end: usize) -> &'src [u8] {
-        slice_checked(self.bytes, 0, start..end, &mut self.issues)
+        slice_checked(self.bytes, start..end, &mut self.issues)
     }
 
     fn special(&mut self, byte: u8) {
@@ -297,16 +297,12 @@ pub(crate) fn bound(value: &[u8]) -> (&[u8], Vec<Issue>) {
 )]
 pub(crate) fn slice_checked<'bytes>(
     bytes: &'bytes [u8],
-    base: usize,
     range: Range<usize>,
     issues: &mut Vec<Issue>,
 ) -> &'bytes [u8] {
     let start = range.start;
     let Some(slice) = bytes.get(range) else {
-        issues.push(Issue::new(
-            IssueKind::MalformedEntry,
-            base.saturating_add(start),
-        ));
+        issues.push(Issue::new(IssueKind::MalformedEntry, start));
         return &[];
     };
     slice
@@ -383,18 +379,18 @@ mod tests {
     }
 
     #[test]
-    fn slice_checked_reports_an_impossible_range_at_the_absolute_offset() {
+    fn slice_checked_reports_an_impossible_range_at_its_start() {
         let mut issues = Vec::new();
-        let slice = slice_checked(b"+01", 10, 5..9, &mut issues);
+        let slice = slice_checked(b"+01", 5..9, &mut issues);
         assert!(slice.is_empty(), "an impossible range reads as empty");
         assert_eq!(
             issues,
-            vec![Issue::new(IssueKind::MalformedEntry, 15)],
-            "the issue is at base plus start, not at start alone"
+            vec![Issue::new(IssueKind::MalformedEntry, 5)],
+            "the issue is at the range start"
         );
         let mut clean = Vec::new();
         assert_eq!(
-            slice_checked(b"+01", 10, 1..3, &mut clean),
+            slice_checked(b"+01", 1..3, &mut clean),
             b"01",
             "a valid range returns its bytes"
         );
