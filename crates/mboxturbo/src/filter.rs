@@ -477,7 +477,7 @@ mod tests {
     use std::io::{Seek as _, SeekFrom, Write as _};
     use std::ops::Range;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{self, Sender};
     use std::thread;
     use std::time::Duration;
 
@@ -492,8 +492,6 @@ mod tests {
     use crate::width::widen;
 
     const MESSAGES: usize = SCAN_CHUNK + 100;
-
-    static WINDOWS_STARTED: AtomicUsize = AtomicUsize::new(0);
 
     #[derive(Clone, Copy, Debug)]
     enum Change {
@@ -531,6 +529,7 @@ mod tests {
 
     #[derive(Debug)]
     struct CancelAfterFirstWindow {
+        started: Sender<()>,
         token: CancelToken,
     }
 
@@ -540,7 +539,9 @@ mod tests {
         }
 
         fn started(&self, _ranges: &[Range<usize>]) {
-            let _previous = WINDOWS_STARTED.fetch_add(1, Ordering::SeqCst);
+            self.started
+                .send(())
+                .expect("the test still holds the receiver");
         }
     }
 
@@ -669,21 +670,32 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cancelling_after_the_first_window_stops_the_scan_before_the_next_window() {
-        let (_file, mailbox) = fixture();
-        let token = CancelToken::new();
+    fn probed(probe: Box<dyn Probe>) -> Filter {
         let mut filter = Filter::new(&Predicate::Exists {
             header: "Subject".to_owned(),
         })
         .expect("an exists predicate compiles");
-        filter.probe = Some(Box::new(CancelAfterFirstWindow {
-            token: token.clone(),
-        }));
-        let pool = rayon::ThreadPoolBuilder::new()
+        filter.probe = Some(probe);
+        filter
+    }
+
+    fn single_thread_pool() -> rayon::ThreadPool {
+        rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .build()
-            .expect("test thread pool builds");
+            .expect("test thread pool builds")
+    }
+
+    #[test]
+    fn cancelling_after_the_first_window_stops_the_scan_before_the_next_window() {
+        let (_file, mailbox) = fixture();
+        let token = CancelToken::new();
+        let (started, windows) = mpsc::channel();
+        let filter = probed(Box::new(CancelAfterFirstWindow {
+            started,
+            token: token.clone(),
+        }));
+        let pool = single_thread_pool();
         let error = pool
             .install(|| {
                 Narrowing::new()
@@ -696,9 +708,9 @@ mod tests {
             "the scan reports cancellation: {error:?}"
         );
         assert_eq!(
-            WINDOWS_STARTED.load(Ordering::SeqCst),
+            windows.try_iter().count(),
             1,
-            "the second window is refused at its opening check, so only the first is scanned"
+            "no window started after the one that was scanned when the token was cancelled"
         );
     }
 }
