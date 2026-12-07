@@ -24,7 +24,7 @@ use self::build::IndexBuild;
 use self::cache::{Cell, Parsed};
 pub(crate) use self::cursor::Cursor;
 pub use self::fingerprint::Fingerprint;
-use self::format::{Layout, Section};
+use self::format::{Layout, Section, Slot};
 use crate::error::{Corruption, MboxTurboError};
 use crate::mailbox::Mapped;
 use crate::mapped_file::MappedFile;
@@ -268,7 +268,9 @@ impl MessageIndex {
         let count = self.layout.block_len(block)?;
         let len = codec::payload_len(count, entry.frame().width)?;
         let payload = entry.payload(self.original.bytes(), len)?;
-        codec::starts(entry.frame(), payload, count, bounds)?;
+        bounds.clear();
+        bounds.resize(count, 0);
+        codec::starts(entry.frame(), payload, bounds)?;
         bounds.push(widen(self.end_of(block)?));
         let inside = bounds
             .first()
@@ -325,7 +327,7 @@ impl MessageIndex {
     #[cold]
     fn parse(&self, section: Section, block: usize, cell: &Cell) -> Option<Parsed> {
         let bytes = self.original.bytes();
-        let (entry, payload) = self.layout.entry_at(bytes, section, block)?;
+        let (entry, payload) = self.layout.entry_at(bytes, Slot { block, section })?;
         if !codec::verify(&entry, bytes.get(payload.clone())?) {
             return None;
         }
@@ -592,7 +594,7 @@ fn measured((bytes, layout): (&[u8], &Layout)) -> Option<IndexBytes> {
 
 fn section_bytes(layout: &Layout, bytes: &[u8], section: Section) -> Option<u64> {
     (0..layout.blocks()).try_fold(0_u64, |total, block| {
-        let (entry, _) = layout.entry_at(bytes, section, block)?;
+        let (entry, _) = layout.entry_at(bytes, Slot { block, section })?;
         let payload = codec::payload_len(layout.block_len(block)?, entry.width)?;
         total.checked_add(widen(payload))
     })
@@ -608,13 +610,25 @@ where
     F: Fn(&Reach<'_>) -> Option<T>,
 {
     let (first_block, last_block) = blocks_of(layout, needed)?;
-    let first = Parsed::new(layout.entry_at(bytes, section, first_block)?);
+    let first = Parsed::new(layout.entry_at(
+        bytes,
+        Slot {
+            block: first_block,
+            section,
+        },
+    )?);
     let entries = if first_block == last_block {
         Entries::One(first)
     } else {
         Entries::Two {
             first,
-            last: Parsed::new(layout.entry_at(bytes, section, last_block)?),
+            last: Parsed::new(layout.entry_at(
+                bytes,
+                Slot {
+                    block: last_block,
+                    section,
+                },
+            )?),
         }
     };
     read(&Reach {
@@ -1262,7 +1276,9 @@ mod tests {
             .collect();
         starts[599] = widen(plus(fixture.contents.len(), 10));
         let dates = vec![None; starts.len()];
-        let bytes = format::encode(&starts, &dates, fixture.fingerprint, BlockSize::default())
+        let bytes = format::Writer::in_memory(fixture.fingerprint, BlockSize::default())
+            .and_then(|writer| writer.encode(&starts, &dates))
+            .map(std::io::Cursor::into_inner)
             .expect("the forged starts encode with valid checksums");
         fs::write(fixture.index_path(), bytes).expect("the forged index is written");
         assert_eq!(

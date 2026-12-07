@@ -191,7 +191,7 @@ mod tests {
     use super::super::tests::dated_mailbox;
     use super::super::{date, format};
     use super::scan::{self, Parallelism};
-    use super::{BlockSize, IndexBuild};
+    use super::{BlockSize, IndexBuild, Writer};
     use crate::index::Fingerprint;
     use crate::mailbox::Mapped;
     use crate::mapped_file::Advice;
@@ -219,7 +219,10 @@ mod tests {
             })
             .collect();
         let wide: Vec<u64> = starts.iter().map(|&start| widen(start)).collect();
-        format::encode(&wide, &dates, fingerprint, block_size).expect("the reference encodes")
+        Writer::in_memory(fingerprint, block_size)
+            .and_then(|writer| writer.encode(&wide, &dates))
+            .map(io::Cursor::into_inner)
+            .expect("the reference encodes")
     }
 
     #[test]
