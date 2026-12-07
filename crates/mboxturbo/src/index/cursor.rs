@@ -67,12 +67,7 @@ impl<'index> Cursor<'index> {
             slot.block = None;
             slot.bounds.clear();
             slot.first = position.checked_sub(within)?;
-            if self
-                .view
-                .index
-                .decode(block, &mut slot.bounds, self.view.file.len())
-                .is_none()
-            {
+            if self.view.decode(block, &mut slot.bounds).is_none() {
                 slot.bounds.clear();
                 return None;
             }

@@ -273,28 +273,6 @@ impl MessageIndex {
         Self::new(Backing::Owned(bytes), layout, None)
     }
 
-    fn decode(&self, block: usize, bounds: &mut Vec<u64>, mailbox: usize) -> Option<()> {
-        #[cfg(test)]
-        #[expect(unused_results, reason = "the previous count is not needed")]
-        self.decoded.fetch_add(1, Ordering::Relaxed);
-        let entry = self.entry(Section::Starts, block)?;
-        let count = self.layout.block_len(block)?;
-        let len = codec::payload_len(count, entry.frame().width)?;
-        let payload = entry.payload(self.original.bytes(), len)?;
-        bounds.clear();
-        bounds.resize(count, 0);
-        codec::starts(entry.frame(), payload, bounds)?;
-        bounds.push(widen(self.end_of(block)?));
-        let inside = bounds
-            .first()
-            .zip(bounds.last())
-            .and_then(|(&first, &end)| Layout::bounded(narrow(first)?, narrow(end)?, mailbox));
-        if inside.is_none() || !bounds.is_sorted() {
-            bounds.clear();
-        }
-        Some(())
-    }
-
     #[cfg(test)]
     pub(crate) fn decoded_blocks(&self) -> usize {
         self.decoded.load(Ordering::Relaxed)
@@ -514,6 +492,30 @@ impl<'mbox> MessageIndexView<'mbox> {
             Some(codec::DateLookup::Dated(date)) => Some(date),
             Some(codec::DateLookup::Refused | codec::DateLookup::Undated) | None => None,
         }
+    }
+
+    fn decode(&self, block: usize, bounds: &mut Vec<u64>) -> Option<()> {
+        #[cfg(test)]
+        #[expect(unused_results, reason = "the previous count is not needed")]
+        self.index.decoded.fetch_add(1, Ordering::Relaxed);
+        let entry = self.index.entry(Section::Starts, block)?;
+        let count = self.index.layout.block_len(block)?;
+        let len = codec::payload_len(count, entry.frame().width)?;
+        let payload = entry.payload(self.index.original.bytes(), len)?;
+        bounds.clear();
+        bounds.resize(count, 0);
+        codec::starts(entry.frame(), payload, bounds)?;
+        bounds.push(widen(self.index.end_of(block)?));
+        let inside = bounds
+            .first()
+            .zip(bounds.last())
+            .and_then(|(&first, &end)| {
+                Layout::bounded(narrow(first)?, narrow(end)?, self.file.len())
+            });
+        if inside.is_none() || !bounds.is_sorted() {
+            bounds.clear();
+        }
+        Some(())
     }
 
     #[cfg(test)]
