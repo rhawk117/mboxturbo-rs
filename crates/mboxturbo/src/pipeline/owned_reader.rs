@@ -1,8 +1,7 @@
-#![expect(
+#[expect(
     clippy::disallowed_types,
     reason = "detached execution: worker jobs and the Arrow C stream outlive the caller"
 )]
-
 use std::sync::Arc;
 
 use arrow_array::{RecordBatch, RecordBatchReader};
@@ -22,13 +21,25 @@ use crate::mailbox::selection::{Plan, Selection};
 /// that only exports should use the borrowed [`Export`](crate::Export) instead.
 #[derive(Debug)]
 pub struct OwnedRecordBatchReader {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "detached execution: worker jobs and the Arrow C stream outlive the caller"
+    )]
     mailbox: Arc<Mailbox>,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "detached execution: worker jobs and the Arrow C stream outlive the caller"
+    )]
     pipeline: Arc<Pipeline>,
     plan: Plan,
     stream: OrderedJobQueue<Result<RecordBatch, MboxTurboError>>,
 }
 
 impl OwnedRecordBatchReader {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "detached execution: worker jobs and the Arrow C stream outlive the caller"
+    )]
     fn fill(&mut self) {
         let in_flight = rayon::current_num_threads().saturating_mul(2);
         while self.stream.in_flight() < in_flight {
@@ -54,6 +65,10 @@ impl OwnedRecordBatchReader {
     ///
     /// [`MboxTurboError::PositionOutOfRange`] naming the first position at or past the end of
     /// `mailbox`; no message is read in that case.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "detached execution: worker jobs and the Arrow C stream outlive the caller"
+    )]
     pub fn new(
         pipeline: Arc<Pipeline>,
         mailbox: Arc<Mailbox>,

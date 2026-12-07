@@ -18,13 +18,21 @@ mod lint_config {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("clippy.toml")
     }
 
-    /// The `key = value` lines above the first `disallowed-*` table, comments and blanks dropped.
+    /// Every top-level `key = value` line, comments, blanks and multi-line arrays dropped.
     fn settings(text: &str) -> Vec<&str> {
-        text.lines()
-            .map(str::trim)
-            .take_while(|line| !line.starts_with("disallowed-"))
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .collect()
+        let mut inside_array = false;
+        let mut found = Vec::new();
+        for line in text.lines().map(str::trim) {
+            if inside_array {
+                inside_array = line != "]";
+                continue;
+            }
+            inside_array = line.ends_with('[');
+            if !inside_array && !line.is_empty() && !line.starts_with('#') {
+                found.push(line);
+            }
+        }
+        found
     }
 
     /// The entries of the `disallowed-methods` table, one `{ path = ... }` line each.
