@@ -33,15 +33,10 @@ impl<'mail> Record<'mail> {
         self.mail
     }
 
-    pub(crate) const fn new(
-        position: usize,
-        span: Range<usize>,
-        raw: &'mail [u8],
-        mail: Option<&'mail Mail<'mail>>,
-    ) -> Self {
+    pub(crate) const fn new(position: usize, span: Range<usize>, raw: &'mail [u8]) -> Self {
         Self {
             date: OnceCell::new(),
-            mail,
+            mail: None,
             position,
             raw,
             span,
@@ -63,6 +58,11 @@ impl<'mail> Record<'mail> {
 
     pub(crate) const fn trust(&self) -> Option<&'mail TrustSet> {
         self.trust
+    }
+
+    pub(crate) const fn with_mail(mut self, mail: Option<&'mail Mail<'mail>>) -> Self {
+        self.mail = mail;
+        self
     }
 
     pub(crate) const fn with_trust(mut self, trust: Option<&'mail TrustSet>) -> Self {

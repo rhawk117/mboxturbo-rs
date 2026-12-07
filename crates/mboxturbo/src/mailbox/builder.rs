@@ -167,7 +167,7 @@ impl MailboxBuilder {
         let opened = match &self.policy {
             IndexPolicy::Memory => {
                 let index = mapped.build(self.block_size);
-                Ok(mapped.with_index(index, IndexSource::Memory, IndexOrigin::Rebuilt))
+                Ok(mapped.with_rebuilt(index, IndexSource::Memory))
             },
             IndexPolicy::Path(index_path) => self.open_at(mapped, index_path),
             IndexPolicy::Sidecar => self.open_sidecar(mapped, mbox),
@@ -178,11 +178,11 @@ impl MailboxBuilder {
     fn open_at(&self, mapped: Mapped, index_path: &Path) -> Result<Mailbox, MboxTurboError> {
         let source = IndexSource::File(index_path.to_path_buf());
         match mapped.load(index_path) {
-            Ok(index) => Ok(mapped.with_index(index, source, IndexOrigin::Loaded)),
+            Ok(index) => Ok(mapped.with_loaded(index, source)),
             Err(error) if error.calls_for_rebuild() => {
                 let index = mapped.build(self.block_size);
                 index.save(index_path)?;
-                Ok(mapped.with_index(index, source, IndexOrigin::Rebuilt))
+                Ok(mapped.with_rebuilt(index, source))
             },
             Err(error) => Err(error),
         }
@@ -195,7 +195,7 @@ impl MailboxBuilder {
         // sidecar is a cache, and a refused one is replaced below.
         if let Ok(index) = mapped.load_sidecar(sidecar, mbox) {
             let source = IndexSource::File(sidecar.to_path_buf());
-            return Ok(mapped.with_index(index, source, IndexOrigin::Loaded));
+            return Ok(mapped.with_loaded(index, source));
         }
         let index = mapped.build(self.block_size);
         let source = match index.save(sidecar) {
@@ -203,7 +203,7 @@ impl MailboxBuilder {
             Err(MboxTurboError::Io { .. }) => IndexSource::Memory,
             Err(error) => return Err(error),
         };
-        Ok(mapped.with_index(index, source, IndexOrigin::Rebuilt))
+        Ok(mapped.with_rebuilt(index, source))
     }
 }
 

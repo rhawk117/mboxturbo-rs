@@ -150,17 +150,22 @@ impl Mapped {
         Arc::clone(&self.contents)
     }
 
-    pub(crate) const fn with_index(
-        self,
-        index: MessageIndex,
-        source: IndexSource,
-        origin: IndexOrigin,
-    ) -> Mailbox {
+    pub(crate) const fn with_loaded(self, index: MessageIndex, source: IndexSource) -> Mailbox {
         Mailbox {
             contents: self,
             index,
             source,
-            origin,
+            origin: IndexOrigin::Loaded,
+            check: BoundaryCheck::Verified,
+        }
+    }
+
+    pub(crate) const fn with_rebuilt(self, index: MessageIndex, source: IndexSource) -> Mailbox {
+        Mailbox {
+            contents: self,
+            index,
+            source,
+            origin: IndexOrigin::Rebuilt,
             check: BoundaryCheck::Verified,
         }
     }
@@ -178,7 +183,7 @@ impl Mailbox {
     }
 
     fn checked_span(&self, position: usize) -> Option<Range<usize>> {
-        self.confirmed(position, self.message_index().span(position), None)
+        self.confirmed(position, self.message_index().span(position))
     }
 
     pub(crate) const fn checking(mut self, check: BoundaryCheck) -> Self {
@@ -192,19 +197,10 @@ impl Mailbox {
     }
 
     #[inline]
-    fn confirmed(
-        &self,
-        position: usize,
-        span: Option<Range<usize>>,
-        checked: Option<&Range<usize>>,
-    ) -> Option<Range<usize>> {
+    fn confirmed(&self, position: usize, span: Option<Range<usize>>) -> Option<Range<usize>> {
         let inside = span?;
-        if self.check == BoundaryCheck::Trusted || self.on_boundaries(&inside, checked) {
-            return Some(inside);
-        }
-        let index = self.message_index();
-        index.force_rebuild();
-        index.span(position)
+        self.trusted(inside, None)
+            .or_else(|| self.rebuilt(position))
     }
 
     /// Unix seconds of the Date header of the message at `position`, as the index recorded it,
@@ -451,6 +447,12 @@ impl Mailbox {
         Some(self.contents.span(self.checked_span(position)?)?.bytes())
     }
 
+    fn rebuilt(&self, position: usize) -> Option<Range<usize>> {
+        let index = self.message_index();
+        index.force_rebuild();
+        index.span(position)
+    }
+
     fn row(&self, position: usize) -> (Range<usize>, &[u8]) {
         self.bounded(self.checked_span(position))
     }
@@ -467,8 +469,16 @@ impl Mailbox {
     }
 
     #[inline]
+    fn trusted(&self, span: Range<usize>, checked: Option<&Range<usize>>) -> Option<Range<usize>> {
+        (self.check == BoundaryCheck::Trusted || self.on_boundaries(&span, checked)).then_some(span)
+    }
+
+    #[inline]
     fn walk_row(&self, walk: &mut Walk<'_>, position: usize) -> (Range<usize>, &[u8]) {
-        let span = self.confirmed(position, walk.cursor.span(position), walk.checked.as_ref());
+        let span = walk.cursor.span(position).and_then(|inside| {
+            self.trusted(inside, walk.checked.as_ref())
+                .or_else(|| self.rebuilt(position))
+        });
         walk.checked = span.as_ref().and_then(|inside| self.as_checked(inside));
         self.bounded(span)
     }
@@ -648,7 +658,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let rebuilt = mailbox.message_index().span(60);
         assert_ne!(rebuilt, Some(stale.clone()), "the rescan moved position 60");
         assert_eq!(
-            mailbox.confirmed(60, Some(stale), None),
+            mailbox.confirmed(60, Some(stale)),
             rebuilt,
             "the stale span is answered by the rebuilt index after a rebuild",
         );

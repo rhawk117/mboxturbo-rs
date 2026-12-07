@@ -16,7 +16,7 @@ use crate::export::CancelToken;
 pub use crate::mailbox::{DateBounds, Selection};
 use crate::mailbox::{DateRange, Mailbox};
 use crate::message::fields::{raw_headers, unfold};
-use crate::pipeline::scoped::{Schedule, run_ordered};
+use crate::pipeline::scoped::{Run, Schedule, run_ordered};
 use crate::structured::verdict::{AUTHENTICATION_RESULTS, RECEIVED, verdict_is};
 #[cfg(feature = "test-probes")]
 use crate::width::widen;
@@ -154,17 +154,15 @@ impl Filter {
 
     pub(crate) fn matching(
         &self,
-        mailbox: &Mailbox,
+        run: Run<'_>,
         candidates: Selection,
-        cancel: Option<&CancelToken>,
     ) -> Result<Vec<usize>, MboxTurboError> {
-        let plan = candidates.plan(mailbox.len())?;
-        let schedule = Schedule::new(cancel, SCAN_CHUNK, mailbox);
+        let plan = candidates.plan(run.mailbox().len())?;
+        let schedule = Schedule::new(plan, run, SCAN_CHUNK);
         let mut matched = Vec::new();
         run_ordered(
-            plan,
             schedule,
-            &|ranges| self.scan(mailbox, ranges, cancel),
+            &|ranges| self.scan(run, ranges),
             &mut |found: Vec<usize>| {
                 matched.extend(found);
                 Ok(0)
@@ -191,16 +189,11 @@ impl Filter {
         })
     }
 
-    fn scan(
-        &self,
-        mailbox: &Mailbox,
-        ranges: &[Range<usize>],
-        cancel: Option<&CancelToken>,
-    ) -> Result<Vec<usize>, MboxTurboError> {
-        check_cancelled(cancel)?;
+    fn scan(&self, run: Run<'_>, ranges: &[Range<usize>]) -> Result<Vec<usize>, MboxTurboError> {
+        check_cancelled(run.cancel())?;
         Ok(ranges
             .iter()
-            .flat_map(|range| mailbox.rows(range.clone()))
+            .flat_map(|range| run.mailbox().rows(range.clone()))
             .filter(|&(_, _, raw)| self.matches(raw))
             .map(|(position, ..)| position)
             .collect())
@@ -315,7 +308,7 @@ impl<'filter> Narrowing<'filter> {
         check_cancelled(cancel)?;
         if let Some(filter) = self.filter {
             let candidates = kept.map_or(Selection::All, Selection::Positions);
-            kept = Some(filter.matching(mailbox, candidates, cancel)?);
+            kept = Some(filter.matching(Run::new(cancel, mailbox), candidates)?);
         }
         let (count, selection) = kept.map_or((mailbox.len(), Selection::All), |positions| {
             (positions.len(), Selection::Positions(positions))

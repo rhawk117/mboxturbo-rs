@@ -26,32 +26,45 @@ impl Drop for StopOnDrop<'_> {
     }
 }
 
+/// The mailbox a scan or an extraction reads and the token that can stop it.
 #[derive(Clone, Copy, Debug)]
-struct Settings<'run> {
+pub(crate) struct Run<'run> {
     cancel: Option<&'run CancelToken>,
     mailbox: &'run Mailbox,
-    pipeline: &'run Pipeline,
 }
 
-/// What stays fixed across a scheduled run: how the plan is cut and what a stop looks at.
+impl<'run> Run<'run> {
+    pub(crate) const fn cancel(self) -> Option<&'run CancelToken> {
+        self.cancel
+    }
+
+    pub(crate) const fn mailbox(self) -> &'run Mailbox {
+        self.mailbox
+    }
+
+    pub(crate) const fn new(cancel: Option<&'run CancelToken>, mailbox: &'run Mailbox) -> Self {
+        Self { cancel, mailbox }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
+struct Settings<'run> {
+    pipeline: &'run Pipeline,
+    run: Run<'run>,
+}
+
+/// A plan to run: how it is cut into chunks and the run whose mailbox it reads and whose token
+/// stops it.
+#[derive(Debug)]
 pub(crate) struct Schedule<'run> {
-    cancel: Option<&'run CancelToken>,
     chunk: usize,
-    mailbox: &'run Mailbox,
+    plan: Plan,
+    run: Run<'run>,
 }
 
 impl<'run> Schedule<'run> {
-    pub(crate) const fn new(
-        cancel: Option<&'run CancelToken>,
-        chunk: usize,
-        mailbox: &'run Mailbox,
-    ) -> Self {
-        Self {
-            cancel,
-            chunk,
-            mailbox,
-        }
+    pub(crate) const fn new(plan: Plan, run: Run<'run>, chunk: usize) -> Self {
+        Self { chunk, plan, run }
     }
 }
 
@@ -77,7 +90,7 @@ impl<'run> Extraction<'run> {
     /// Stops the extraction once `token` is cancelled, after the batches already running finish.
     #[must_use]
     pub const fn cancel_token(mut self, token: &'run CancelToken) -> Self {
-        self.settings.cancel = Some(token);
+        self.settings.run.cancel = Some(token);
         self
     }
 
@@ -97,18 +110,14 @@ impl<'run> Extraction<'run> {
     where
         Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
     {
-        let Settings {
-            cancel,
-            mailbox,
-            pipeline,
-        } = self.settings;
+        let Settings { pipeline, run } = self.settings;
+        let mailbox = run.mailbox;
         let plan = match self.chosen {
             Chosen::Plan(plan) => plan,
             Chosen::Selection(selection) => selection.plan(mailbox.len())?,
         };
-        let schedule = Schedule::new(cancel, pipeline.batch_size, mailbox);
+        let schedule = Schedule::new(plan, run, pipeline.batch_size);
         run_ordered(
-            plan,
             schedule,
             &|runs| pipeline.run_job(mailbox, runs),
             &mut |batch: RecordBatch| {
@@ -125,9 +134,8 @@ impl<'run> Extraction<'run> {
         Self {
             chosen: Chosen::Selection(Selection::All),
             settings: Settings {
-                cancel: None,
-                mailbox,
                 pipeline,
+                run: Run::new(None, mailbox),
             },
         }
     }
@@ -148,7 +156,6 @@ impl<'run> Extraction<'run> {
 struct Window<'frame, 'scope, Out, Job> {
     job: &'scope Job,
     pending: VecDeque<Receiver<JobOutcome<Out>>>,
-    plan: Plan,
     schedule: Schedule<'scope>,
     scope: &'frame Scope<'scope>,
     stop: &'scope AtomicBool,
@@ -161,7 +168,7 @@ where
     Job: Fn(&[Range<usize>]) -> Result<Out, MboxTurboError> + Sync,
 {
     fn cancelled(&self) -> Option<MboxTurboError> {
-        let token = self.schedule.cancel?;
+        let token = self.schedule.run.cancel?;
         token.is_cancelled().then(|| MboxTurboError::Cancelled {
             target: None,
             written: self.written,
@@ -204,12 +211,12 @@ where
         let in_flight = in_flight_window();
         let chunk = self.schedule.chunk;
         while self.pending.len() < in_flight {
-            let runs = self.plan.take(chunk);
+            let runs = self.schedule.plan.take(chunk);
             if runs.is_empty() {
                 break;
             }
-            for ahead in self.plan.peek(chunk) {
-                self.schedule.mailbox.prefetch(ahead);
+            for ahead in self.schedule.plan.peek(chunk) {
+                self.schedule.run.mailbox.prefetch(ahead);
             }
             self.submit(runs);
         }
@@ -236,7 +243,7 @@ where
 
     fn submit(&mut self, runs: Vec<Range<usize>>) {
         let (sender, receiver) = sync_channel(1);
-        let cancel = self.schedule.cancel;
+        let cancel = self.schedule.run.cancel;
         let job = self.job;
         let stop = self.stop;
         self.scope.spawn(move |_| {
@@ -264,12 +271,11 @@ fn in_flight_window() -> usize {
     rayon::current_num_threads().saturating_mul(2)
 }
 
-/// Runs `job` over `plan` cut into `schedule.chunk`-sized pieces on the rayon pool, with at most
-/// twice the pool's thread count of pieces planned or running, and hands each result to `deliver`
-/// on the calling thread in plan order. `deliver` returns how many rows it consumed, which a
-/// [`MboxTurboError::Cancelled`] reports as `written`.
+/// Runs `job` over `schedule.plan` cut into `schedule.chunk`-sized pieces on the rayon pool, with
+/// at most twice the pool's thread count of pieces planned or running, and hands each result to
+/// `deliver` on the calling thread in plan order. `deliver` returns how many rows it consumed,
+/// which a [`MboxTurboError::Cancelled`] reports as `written`.
 pub(crate) fn run_ordered<Out, Job, Deliver>(
-    plan: Plan,
     schedule: Schedule<'_>,
     job: &Job,
     deliver: &mut Deliver,
@@ -285,7 +291,6 @@ where
         let mut window = Window {
             job,
             pending: VecDeque::new(),
-            plan,
             schedule,
             scope,
             stop: &stop,
@@ -459,9 +464,9 @@ mod tests {
             }
             Ok(())
         };
-        let schedule = Schedule::new(Some(&token), 1, &mailbox);
+        let schedule = Schedule::new(Plan::whole(40), Run::new(Some(&token), &mailbox), 1);
         let (result, in_flight) = pool(2).install(|| {
-            let result = run_ordered(Plan::whole(40), schedule, &job, &mut |()| Ok(1));
+            let result = run_ordered(schedule, &job, &mut |()| Ok(1));
             (result, in_flight_window())
         });
         assert!(

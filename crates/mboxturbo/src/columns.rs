@@ -13,117 +13,107 @@ const OPT_IN: u8 = 1;
 
 const UNPARSED: u8 = 4;
 
-static HEADER_SPEC: ColumnSpec = ColumnSpec::new("", Column::Header(String::new()), text_list, 0);
+static HEADER_SPEC: ColumnSpec = ColumnSpec::new("", Column::Header(String::new()), text_list);
 
 static NAMED: [ColumnSpec; 33] = [
-    ColumnSpec::new("position", Column::Position, uint64, UNPARSED),
-    ColumnSpec::new("offset", Column::Offset, uint64, UNPARSED),
-    ColumnSpec::new("size", Column::Size, uint64, UNPARSED),
-    ColumnSpec::new("raw", Column::Raw, binary, OPT_IN | UNPARSED),
-    ColumnSpec::decoded(
-        "from",
-        Column::From,
-        text_list,
-        (HeaderName::From, HeaderForm::Addresses),
-    ),
-    ColumnSpec::decoded(
-        "to",
-        Column::To,
-        text_list,
-        (HeaderName::To, HeaderForm::Addresses),
-    ),
-    ColumnSpec::decoded(
-        "cc",
-        Column::Cc,
-        text_list,
-        (HeaderName::Cc, HeaderForm::Addresses),
-    ),
-    ColumnSpec::decoded(
-        "reply_to",
-        Column::ReplyTo,
-        text_list,
-        (HeaderName::ReplyTo, HeaderForm::Addresses),
-    ),
-    ColumnSpec::decoded(
-        "subject",
-        Column::Subject,
-        utf8,
-        (HeaderName::Subject, HeaderForm::Text),
-    ),
-    ColumnSpec::new("date", Column::Date, utc_micros, UNPARSED),
-    ColumnSpec::new(
-        "date_offset_minutes",
-        Column::DateOffsetMinutes,
-        int32,
-        UNPARSED,
-    ),
-    ColumnSpec::decoded(
-        "message_id",
-        Column::MessageId,
-        utf8,
-        (HeaderName::MessageId, HeaderForm::MessageIds),
-    ),
-    ColumnSpec::new("received", Column::Received, text_list, 0),
+    ColumnSpec::new("position", Column::Position, uint64).with_flags(UNPARSED),
+    ColumnSpec::new("offset", Column::Offset, uint64).with_flags(UNPARSED),
+    ColumnSpec::new("size", Column::Size, uint64).with_flags(UNPARSED),
+    ColumnSpec::new("raw", Column::Raw, binary).with_flags(OPT_IN | UNPARSED),
+    ColumnSpec {
+        column: Column::From,
+        data_type: text_list,
+        flags: 0,
+        header_form: Some((HeaderName::From, HeaderForm::Addresses)),
+        name: "from",
+    },
+    ColumnSpec {
+        column: Column::To,
+        data_type: text_list,
+        flags: 0,
+        header_form: Some((HeaderName::To, HeaderForm::Addresses)),
+        name: "to",
+    },
+    ColumnSpec {
+        column: Column::Cc,
+        data_type: text_list,
+        flags: 0,
+        header_form: Some((HeaderName::Cc, HeaderForm::Addresses)),
+        name: "cc",
+    },
+    ColumnSpec {
+        column: Column::ReplyTo,
+        data_type: text_list,
+        flags: 0,
+        header_form: Some((HeaderName::ReplyTo, HeaderForm::Addresses)),
+        name: "reply_to",
+    },
+    ColumnSpec {
+        column: Column::Subject,
+        data_type: utf8,
+        flags: 0,
+        header_form: Some((HeaderName::Subject, HeaderForm::Text)),
+        name: "subject",
+    },
+    ColumnSpec::new("date", Column::Date, utc_micros).with_flags(UNPARSED),
+    ColumnSpec::new("date_offset_minutes", Column::DateOffsetMinutes, int32).with_flags(UNPARSED),
+    ColumnSpec {
+        column: Column::MessageId,
+        data_type: utf8,
+        flags: 0,
+        header_form: Some((HeaderName::MessageId, HeaderForm::MessageIds)),
+        name: "message_id",
+    },
+    ColumnSpec::new("received", Column::Received, text_list),
     ColumnSpec::new(
         "authentication_results",
         Column::AuthenticationResults,
         text_list,
-        0,
     ),
-    ColumnSpec::new("received_spf", Column::ReceivedSpf, text_list, 0),
-    ColumnSpec::new("dkim_signature", Column::DkimSignature, text_list, 0),
-    ColumnSpec::new("return_path", Column::ReturnPath, utf8, 0),
-    ColumnSpec::new("text", Column::Text, utf8, BODY),
-    ColumnSpec::new("html", Column::Html, utf8, BODY),
-    ColumnSpec::new("attachment_names", Column::AttachmentNames, text_list, BODY),
-    ColumnSpec::new("attachment_types", Column::AttachmentTypes, text_list, BODY),
-    ColumnSpec::new("attachment_sizes", Column::AttachmentSizes, size_list, BODY),
-    ColumnSpec::new(
-        "attachment_sha256",
-        Column::AttachmentSha256,
-        text_list,
-        BODY,
-    ),
+    ColumnSpec::new("received_spf", Column::ReceivedSpf, text_list),
+    ColumnSpec::new("dkim_signature", Column::DkimSignature, text_list),
+    ColumnSpec::new("return_path", Column::ReturnPath, utf8),
+    ColumnSpec::new("text", Column::Text, utf8).with_flags(BODY),
+    ColumnSpec::new("html", Column::Html, utf8).with_flags(BODY),
+    ColumnSpec::new("attachment_names", Column::AttachmentNames, text_list).with_flags(BODY),
+    ColumnSpec::new("attachment_types", Column::AttachmentTypes, text_list).with_flags(BODY),
+    ColumnSpec::new("attachment_sizes", Column::AttachmentSizes, size_list).with_flags(BODY),
+    ColumnSpec::new("attachment_sha256", Column::AttachmentSha256, text_list).with_flags(BODY),
     ColumnSpec::new(
         "auth_results",
         Column::AuthResults,
         structured::auth_results_type,
-        OPT_IN,
-    ),
-    ColumnSpec::new(
-        "arc_sets",
-        Column::ArcSets,
-        structured::arc_sets_type,
-        OPT_IN,
-    ),
+    )
+    .with_flags(OPT_IN),
+    ColumnSpec::new("arc_sets", Column::ArcSets, structured::arc_sets_type).with_flags(OPT_IN),
     ColumnSpec::new(
         "dkim_signatures",
         Column::DkimSignatures,
         structured::dkim_signatures_type,
-        OPT_IN,
-    ),
+    )
+    .with_flags(OPT_IN),
     ColumnSpec::new(
         "received_hops",
         Column::ReceivedHops,
         structured::received_hops_type,
-        OPT_IN,
-    ),
+    )
+    .with_flags(OPT_IN),
     ColumnSpec::new(
         "received_spf_parsed",
         Column::ReceivedSpfParsed,
         structured::received_spf_parsed_type,
-        OPT_IN,
-    ),
+    )
+    .with_flags(OPT_IN),
     ColumnSpec::new(
         "microsoft_antispam",
         Column::MicrosoftAntispam,
         structured::microsoft_antispam_type,
-        OPT_IN,
-    ),
-    ColumnSpec::new("verdict_dmarc", Column::VerdictDmarc, utf8, OPT_IN),
-    ColumnSpec::new("verdict_spf", Column::VerdictSpf, utf8, OPT_IN),
-    ColumnSpec::new("verdict_dkim", Column::VerdictDkim, utf8, OPT_IN),
-    ColumnSpec::new("verdict_compauth", Column::VerdictCompauth, utf8, OPT_IN),
+    )
+    .with_flags(OPT_IN),
+    ColumnSpec::new("verdict_dmarc", Column::VerdictDmarc, utf8).with_flags(OPT_IN),
+    ColumnSpec::new("verdict_spf", Column::VerdictSpf, utf8).with_flags(OPT_IN),
+    ColumnSpec::new("verdict_dkim", Column::VerdictDkim, utf8).with_flags(OPT_IN),
+    ColumnSpec::new("verdict_compauth", Column::VerdictCompauth, utf8).with_flags(OPT_IN),
 ];
 
 struct ColumnSpec {
@@ -291,35 +281,15 @@ pub enum Column {
 pub struct UnknownColumn(String);
 
 impl ColumnSpec {
-    const fn decoded(
-        name: &'static str,
-        column: Column,
-        data_type: fn() -> DataType,
-        header: (HeaderName<'static>, HeaderForm),
-    ) -> Self {
-        Self {
-            column,
-            data_type,
-            flags: 0,
-            header_form: Some(header),
-            name,
-        }
-    }
-
     const fn needs_body(&self) -> bool {
         self.flags & BODY != 0
     }
 
-    const fn new(
-        name: &'static str,
-        column: Column,
-        data_type: fn() -> DataType,
-        flags: u8,
-    ) -> Self {
+    const fn new(name: &'static str, column: Column, data_type: fn() -> DataType) -> Self {
         Self {
             column,
             data_type,
-            flags,
+            flags: 0,
             header_form: None,
             name,
         }
@@ -331,6 +301,11 @@ impl ColumnSpec {
 
     const fn parsed(&self) -> bool {
         self.flags & UNPARSED == 0
+    }
+
+    const fn with_flags(mut self, flags: u8) -> Self {
+        self.flags = flags;
+        self
     }
 }
 

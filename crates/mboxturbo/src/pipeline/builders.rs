@@ -533,7 +533,7 @@ Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filen
 
     fn built(column: &Column, raw: &[u8]) -> ArrayRef {
         let mail = parse(raw);
-        let record = Record::new(0, 0..raw.len(), raw, Some(&mail));
+        let record = Record::new(0, 0..raw.len(), raw).with_mail(Some(&mail));
         let mut builder = column_builder(column, 1);
         builder.append(&record);
         builder.finish().expect("fixture column finishes")

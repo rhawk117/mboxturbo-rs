@@ -95,8 +95,9 @@ impl Pipeline {
             .collect();
         for (position, span, raw) in runs.iter().flat_map(|run| mailbox.rows(run.clone())) {
             let parsed = self.parse(raw);
-            let record =
-                Record::new(position, span, raw, parsed.as_ref()).with_trust(self.trust.as_ref());
+            let record = Record::new(position, span, raw)
+                .with_mail(parsed.as_ref())
+                .with_trust(self.trust.as_ref());
             for builder in &mut builders {
                 builder.append(&record);
             }
