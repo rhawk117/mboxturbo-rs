@@ -254,11 +254,6 @@ impl<W: Write + Seek> Writer<W> {
         Ok(began)
     }
 
-    pub(crate) fn finish(self) -> io::Result<usize> {
-        let (count, _) = self.close()?;
-        Ok(count)
-    }
-
     fn close(mut self) -> io::Result<(usize, W)> {
         let dir_offset = self.offset;
         for entry in self.starts.iter().chain(&self.dates) {
@@ -269,15 +264,6 @@ impl<W: Write + Seek> Writer<W> {
             .write_all(&sealed_header(&self.layout(dir_offset)))?;
         self.sink.flush()?;
         Ok((self.count, self.sink))
-    }
-
-    const fn layout(&self, dir_offset: u64) -> Layout {
-        Layout {
-            block_size: self.block_size,
-            count: self.count,
-            dir_offset,
-            fingerprint: self.fingerprint,
-        }
     }
 
     #[cfg(test)]
@@ -291,6 +277,20 @@ impl<W: Write + Seek> Writer<W> {
             return Err(invalid("starts and dates differ in length"));
         }
         Ok(sink)
+    }
+
+    pub(crate) fn finish(self) -> io::Result<usize> {
+        let (count, _) = self.close()?;
+        Ok(count)
+    }
+
+    const fn layout(&self, dir_offset: u64) -> Layout {
+        Layout {
+            block_size: self.block_size,
+            count: self.count,
+            dir_offset,
+            fingerprint: self.fingerprint,
+        }
     }
 
     pub(crate) fn new(
