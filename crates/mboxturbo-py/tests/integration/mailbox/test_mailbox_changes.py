@@ -11,17 +11,18 @@ from pathlib import Path
 import pytest
 
 from mboxturbo import (
+    HeaderFilters,
     Mailbox,
     MailboxChangedError,
     MailboxLockedError,
     MboxTurboError,
+    header,
 )
 
 pytestmark = pytest.mark.integration
 
 F_OFD_SETLK = 37  # Linux; the fcntl module does not export it
 
-BATCH_SIZE = 2
 MESSAGES = 4
 
 MBOX = b''.join(
@@ -46,24 +47,33 @@ def ofd_write_lock(path: Path) -> Generator[None]:
         yield
 
 
-def test_a_same_length_rewrite_between_batches_raises_mailbox_changed(
+def rewrite_in_place(path: Path) -> None:
+    path.write_bytes(MBOX.replace(b'body 3', b'body X'))
+
+
+def filter_subjects(mailbox: Mailbox) -> object:
+    return mailbox.select(['position']).filter_messages(
+        HeaderFilters(header('subject').contains('m'))
+    )
+
+
+def test_a_same_length_rewrite_after_open_makes_filter_messages_raise_mailbox_changed(
     mbox_path: Path,
 ) -> None:
     with Mailbox(mbox_path) as mailbox:
-        batches = mailbox.batches(BATCH_SIZE)
-        assert len(next(batches)) == BATCH_SIZE, 'the first batch precedes the rewrite'
-        mbox_path.write_bytes(MBOX.replace(b'body 3', b'body X'))
+        rewrite_in_place(mbox_path)
         with pytest.raises(MailboxChangedError) as raised:
-            next(batches)
+            filter_subjects(mailbox)
     assert str(raised.value.filename) == str(mbox_path), 'filename names the mailbox'
 
 
-def test_a_changed_mailbox_error_is_caught_as_the_base_error(mbox_path: Path) -> None:
+def test_a_changed_mailbox_error_from_a_filter_is_caught_as_the_base_error(
+    mbox_path: Path,
+) -> None:
     with Mailbox(mbox_path) as mailbox:
-        batches = mailbox.batches(BATCH_SIZE)
-        mbox_path.write_bytes(MBOX.replace(b'body 3', b'body X'))
+        rewrite_in_place(mbox_path)
         with pytest.raises(MboxTurboError):
-            next(batches)
+            filter_subjects(mailbox)
 
 
 def test_opening_a_flock_locked_mailbox_raises_mailbox_locked(mbox_path: Path) -> None:

@@ -356,14 +356,12 @@ impl BatchIterator {
             return Ok(None);
         }
         let end = start.saturating_add(self.size);
-        let batch = py.detach(|| {
-            checked(&self.mailbox, || {
-                self.mailbox.prefetch(end..end.saturating_add(self.size));
-                (start..end.min(self.mailbox.len()))
-                    .into_par_iter()
-                    .map(|position| parsed(&self.mailbox, position))
-                    .collect()
-            })
+        let batch: Result<Vec<PyMboxMessage>, Box<mboxturbo::MboxTurboError>> = py.detach(|| {
+            self.mailbox.prefetch(end..end.saturating_add(self.size));
+            (start..end.min(self.mailbox.len()))
+                .into_par_iter()
+                .map(|position| parsed(&self.mailbox, position))
+                .collect()
         });
         batch.map(Some).map_err(|error| into_py_err(py, *error))
     }
@@ -404,29 +402,15 @@ fn select(
     slice: &Bound<'_, PySlice>,
 ) -> PyResult<Vec<PyMboxMessage>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
-    checked(mailbox, || {
-        successors(Some(selection.start), |at| at.checked_add(selection.step))
-            .take(selection.slicelength)
-            .filter_map(|at| usize::try_from(at).ok())
-            .map(|at| {
-                PyMboxMessage::at(Arc::clone(mailbox), at)
-                    .ok_or_else(|| Box::new(lookup_failed(mailbox, at)))
-            })
-            .collect()
-    })
-    .map_err(|error| into_py_err(py, *error))
-}
-
-/// Runs `gather` between two checks that the mailbox file is unchanged; a change outranks a
-/// failed lookup because it is the likely cause of one.
-fn checked<T>(
-    mailbox: &Shared,
-    gather: impl FnOnce() -> Result<Vec<T>, Box<mboxturbo::MboxTurboError>>,
-) -> Result<Vec<T>, Box<mboxturbo::MboxTurboError>> {
-    mailbox.verify_unchanged().map_err(Box::new)?;
-    let batch = gather();
-    mailbox.verify_unchanged().map_err(Box::new)?;
-    batch
+    successors(Some(selection.start), |at| at.checked_add(selection.step))
+        .take(selection.slicelength)
+        .filter_map(|at| usize::try_from(at).ok())
+        .map(|at| {
+            PyMboxMessage::at(Arc::clone(mailbox), at)
+                .ok_or_else(|| Box::new(lookup_failed(mailbox, at)))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| into_py_err(py, *error))
 }
 
 fn parsed(
