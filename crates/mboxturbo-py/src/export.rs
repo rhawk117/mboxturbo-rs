@@ -108,6 +108,7 @@ impl Wanted {
                 filter.get_type().name()?
             )));
         };
+        // Wanted outlives the Python Positions object, so it stores its own copy of the positions.
         self.positions.push(positions.get().given().to_vec());
         Ok(())
     }
@@ -203,20 +204,18 @@ impl MailboxColumnSelection {
     }
 
     fn reread(&self, options: SelectionOptions) -> Result<Self, Box<MboxTurboError>> {
-        let start = Self {
-            columns: Arc::clone(&self.columns),
-            excluded_undated: 0,
-            filters: Vec::new(),
-            mailbox: Arc::clone(&self.mailbox),
-            messages: self.mailbox.len(),
-            names: Arc::clone(&self.names),
-            pipeline: Arc::new(pipeline_for(&self.columns, &options)),
+        let start = unfiltered(
+            Arc::clone(&self.mailbox),
+            Arc::clone(&self.columns),
             options,
-            rows: None,
-        };
-        self.filters.iter().try_fold(start, |selection, wanted| {
+        );
+        let mut replayed = self.filters.iter().try_fold(start, |selection, wanted| {
             selection.narrowed_by(Arc::clone(wanted))
-        })
+        })?;
+        if replayed.rows.as_deref() == self.rows.as_deref() {
+            replayed.rows.clone_from(&self.rows);
+        }
+        Ok(replayed)
     }
 
     fn run(
@@ -441,8 +440,11 @@ fn sorted_positions(
     given: &[usize],
 ) -> Result<Vec<usize>, Box<MboxTurboError>> {
     let checked = Narrowing::new()
+        // Core Narrowing::positions takes ownership, and the caller keeps its slice.
         .positions(given.to_vec())
         .select(mailbox, None)?;
+    // A whole-mailbox narrowing carries no positions, so every row index is listed for the
+    // intersection.
     Ok(kept_rows(checked.selection, mailbox.len()).unwrap_or_else(|| (0..mailbox.len()).collect()))
 }
 
@@ -450,6 +452,7 @@ fn kept_rows(selection: mboxturbo::Selection, len: usize) -> Option<Vec<usize>> 
     let mut positions = match selection {
         mboxturbo::Selection::All => return None,
         mboxturbo::Selection::Positions(sorted) => return Some(sorted),
+        // Core ranges are flattened into the sorted positions the intersection needs.
         mboxturbo::Selection::Ranges(ranges) => ranges.into_iter().flatten().collect::<Vec<_>>(),
         // The core selection is non-exhaustive; a future shape is read as every row, which a
         // narrowing never narrows past.
