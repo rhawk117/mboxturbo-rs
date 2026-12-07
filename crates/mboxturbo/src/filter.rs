@@ -477,6 +477,7 @@ mod tests {
     use std::io::{Seek as _, SeekFrom, Write as _};
     use std::ops::Range;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
     use std::time::Duration;
 
@@ -484,12 +485,15 @@ mod tests {
 
     use super::{Filter, Narrowing, Predicate, SCAN_CHUNK};
     use crate::error::{MailboxChange, MboxTurboError};
+    use crate::export::CancelToken;
     use crate::mailbox::Mailbox;
     use crate::pipeline::Probe;
     use crate::test_open;
     use crate::width::widen;
 
     const MESSAGES: usize = SCAN_CHUNK + 100;
+
+    static WINDOWS_STARTED: AtomicUsize = AtomicUsize::new(0);
 
     #[derive(Clone, Copy, Debug)]
     enum Change {
@@ -522,6 +526,21 @@ mod tests {
                 Change::RewriteWhileRead => {},
                 Change::TruncateToTheFirstWindow => truncate_to_the_first_window(&self.path),
             }
+        }
+    }
+
+    #[derive(Debug)]
+    struct CancelAfterFirstWindow {
+        token: CancelToken,
+    }
+
+    impl Probe for CancelAfterFirstWindow {
+        fn read(&self, _ranges: &[Range<usize>]) {
+            self.token.cancel();
+        }
+
+        fn started(&self, _ranges: &[Range<usize>]) {
+            let _previous = WINDOWS_STARTED.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -647,6 +666,39 @@ mod tests {
                 }
             ),
             "the second window is refused at its opening check: {error:?}"
+        );
+    }
+
+    #[test]
+    fn cancelling_after_the_first_window_stops_the_scan_before_the_next_window() {
+        let (_file, mailbox) = fixture();
+        let token = CancelToken::new();
+        let mut filter = Filter::new(&Predicate::Exists {
+            header: "Subject".to_owned(),
+        })
+        .expect("an exists predicate compiles");
+        filter.probe = Some(Box::new(CancelAfterFirstWindow {
+            token: token.clone(),
+        }));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("test thread pool builds");
+        let error = pool
+            .install(|| {
+                Narrowing::new()
+                    .filter(&filter)
+                    .select(&mailbox, Some(&token))
+            })
+            .expect_err("the token is cancelled while the first window is scanned");
+        assert!(
+            matches!(error, MboxTurboError::Cancelled { .. }),
+            "the scan reports cancellation: {error:?}"
+        );
+        assert_eq!(
+            WINDOWS_STARTED.load(Ordering::SeqCst),
+            1,
+            "the second window is refused at its opening check, so only the first is scanned"
         );
     }
 }
