@@ -105,6 +105,7 @@ struct Row<'name> {
 }
 
 impl Row<'_> {
+    // A wrong row count fails the pass, so one that drops batches cannot time faster.
     fn median(&self, pass: impl FnMut() -> Outcome<u64>) -> Outcome<Duration> {
         self.median_prepared(|| Ok(()), pass)
     }
@@ -145,6 +146,7 @@ fn report(name: &str, expected: u64, pass: impl FnMut() -> Outcome<u64>) -> Outc
     row(name, Row { expected, name }.median(pass)?)
 }
 
+// The body is the block `REF` lacks the sinks for, so `REF` times nothing here.
 #[expect(
     clippy::too_many_lines,
     reason = "the passes share one scratch directory and two selections"

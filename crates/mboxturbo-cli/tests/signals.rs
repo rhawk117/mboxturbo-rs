@@ -14,10 +14,11 @@ mod signals {
     use serde_json::Value;
     use tempfile::TempDir;
 
+    // Enough messages for an export to span many batches of 4096 and run for a while.
     const LONG_MAILBOX: usize = 200_000;
+    // Enough csv text that standard output fills the pipe buffer when nobody reads it.
     const WIDE_MAILBOX: usize = 20_000;
-    // Every position of the mailbox, so the date step outlasts the signal watcher's 20 ms poll
-    // and a cancel that arrives during it is still found.
+    // Every position of the mailbox, so the date step outlasts the signal watcher's 20 ms poll.
     const SELECT_ALL: &str = "0..200000\n";
     const PATIENCE: Duration = Duration::from_secs(30);
 
