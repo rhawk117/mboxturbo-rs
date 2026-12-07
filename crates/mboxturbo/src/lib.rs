@@ -33,7 +33,7 @@ mod structured;
 mod width;
 
 pub use columns::{Column, UnknownColumn};
-pub use error::{Corruption, MboxTurboError, PredicateFault};
+pub use error::{Corruption, MailboxChange, MboxTurboError, PredicateFault};
 pub use export::borrowed::Export;
 pub use export::{CancelToken, Exporter, Progress};
 pub use filter::{DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod};

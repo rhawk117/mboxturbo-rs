@@ -18,6 +18,7 @@ pub(crate) struct FileSpan<'file> {
 
 #[derive(Debug)]
 pub(crate) struct MappedFile {
+    file: File,
     #[cfg(test)]
     issued: Mutex<Vec<IssuedAdvice>>,
     mmap: Mmap,
@@ -80,6 +81,10 @@ impl MappedFile {
         Ok(())
     }
 
+    pub(crate) const fn file(&self) -> &File {
+        &self.file
+    }
+
     #[cfg(test)]
     pub(crate) fn issued(&self) -> Vec<(Advice, Range<usize>)> {
         self.issued
@@ -94,10 +99,21 @@ impl MappedFile {
                   which the caller promises"
     )]
     pub(crate) unsafe fn open(file: &File) -> io::Result<Self> {
+        // SAFETY: the caller upholds the same no-write, no-truncate contract.
+        unsafe { Self::open_owned(file.try_clone()?) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "a read-only map is sound only while the file is neither written nor truncated, \
+                  which the caller promises"
+    )]
+    pub(crate) unsafe fn open_owned(file: File) -> io::Result<Self> {
         // SAFETY: the caller promises the file is neither written nor truncated while the map
         // and every slice borrowed from it live.
-        let mmap = unsafe { Mmap::map(file) }?;
+        let mmap = unsafe { Mmap::map(&file) }?;
         Ok(Self {
+            file,
             mmap,
             #[cfg(test)]
             issued: Mutex::new(Vec::new()),

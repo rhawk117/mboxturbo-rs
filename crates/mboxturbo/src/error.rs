@@ -85,6 +85,33 @@ pub enum PredicateFault {
     },
 }
 
+/// What differed between a mailbox file as it was opened and as it is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum MailboxChange {
+    /// The file's length changed.
+    #[error("its length went from {before} to {after} bytes")]
+    Length {
+        /// The length when the mailbox was opened.
+        before: u64,
+        /// The length now.
+        after: u64,
+    },
+    /// The file's modification time changed.
+    #[error("its modification time changed")]
+    Modified,
+    /// The file's permissions changed.
+    #[error("its permissions changed")]
+    Permissions,
+    /// The path no longer names the opened file: it was renamed over or unlinked.
+    #[error("the path no longer names the file that was opened")]
+    Replaced,
+    /// The file's status change time moved, so it was written or its metadata was changed even
+    /// where its length and modification time look the same. Unix only.
+    #[error("its status change time moved")]
+    StatusChanged,
+}
+
 /// Everything that can go wrong opening a mailbox or handling its index.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -144,6 +171,14 @@ pub enum MboxTurboError {
         /// The underlying operating system error.
         #[source]
         source: io::Error,
+    },
+    /// The mailbox file no longer matches the state it had when it was opened.
+    #[error("mailbox {} changed since it was opened: {change}", path.display())]
+    MailboxChanged {
+        /// The mailbox file.
+        path: PathBuf,
+        /// What differed.
+        change: MailboxChange,
     },
     /// Writing a Parquet file failed.
     #[error("cannot write Parquet file {}", path.display())]

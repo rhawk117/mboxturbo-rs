@@ -1,6 +1,7 @@
 mod builder;
 mod date_bounds;
 pub(crate) mod selection;
+mod stability;
 
 use std::fs::File;
 use std::ops::{Deref, Range};
@@ -12,6 +13,7 @@ use rayon::prelude::*;
 pub use self::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
 pub use self::date_bounds::DateBounds;
 pub use self::selection::Selection;
+use self::stability::Stability;
 use crate::error::MboxTurboError;
 use crate::index::{BlockSize, Cursor, Fingerprint, MessageIndex, MessageIndexView};
 use crate::mapped_file::{Advice, MappedFile};
@@ -85,6 +87,7 @@ impl From<DateRange> for Selection {
 pub(crate) struct Mapped {
     contents: MappedFile,
     fingerprint: Fingerprint,
+    stability: Stability,
 }
 
 impl Deref for Mapped {
@@ -116,12 +119,17 @@ impl Mapped {
         MessageIndex::load_trusted(sidecar, mbox, self.fingerprint)
     }
 
+    #[cfg(test)]
     pub(crate) fn new(mapped: MappedFile, modified: Option<SystemTime>) -> Self {
-        let fingerprint = Fingerprint::new(&mapped, modified);
-        Self {
-            contents: mapped,
-            fingerprint,
-        }
+        let metadata = mapped
+            .file()
+            .metadata()
+            .expect("the fixture file reports its metadata");
+        Self::watching(
+            mapped,
+            modified,
+            Stability::capture(&metadata, Path::new("")),
+        )
     }
 
     #[expect(
@@ -130,20 +138,34 @@ impl Mapped {
     )]
     pub(crate) unsafe fn open(path: &Path) -> Result<Self, MboxTurboError> {
         let file = File::open(path).map_err(|source| MboxTurboError::io(path, source))?;
+        let metadata = file
+            .metadata()
+            .map_err(|source| MboxTurboError::io(path, source))?;
         #[expect(
             clippy::disallowed_methods,
             reason = "a missing modification time becomes mtime 0: the length and sample hash in \
                       the fingerprint still guard a cached index, and a platform or filesystem \
                       without mtime support must still open"
         )]
-        let modified = file
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok();
+        let modified = metadata.modified().ok();
+        let stability = Stability::capture(&metadata, path);
         // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
-        let opened = unsafe { MappedFile::open(&file) };
+        let opened = unsafe { MappedFile::open_owned(file) };
         let mapped = opened.map_err(|source| MboxTurboError::io(path, source))?;
-        Ok(Self::new(mapped, modified))
+        Ok(Self::watching(mapped, modified, stability))
+    }
+
+    pub(crate) fn verify_unchanged(&self) -> Result<(), MboxTurboError> {
+        self.stability.verify(self.contents.file())
+    }
+
+    fn watching(mapped: MappedFile, modified: Option<SystemTime>, stability: Stability) -> Self {
+        let fingerprint = Fingerprint::new(&mapped, modified);
+        Self {
+            contents: mapped,
+            fingerprint,
+            stability,
+        }
     }
 
     pub(crate) const fn with_loaded(self, index: MessageIndex, source: IndexSource) -> Mailbox {
@@ -469,6 +491,21 @@ impl Mailbox {
     }
 
     #[inline]
+    /// Compares the mailbox file with the state it had when this mailbox was opened.
+    ///
+    /// Reads the metadata of the held file descriptor and of the mailbox path, never the mapped
+    /// bytes. On Unix a change is reported for a different length, modification time, change
+    /// time or permissions, and when the path no longer names the opened file. Elsewhere only
+    /// the length and modification time are compared.
+    ///
+    /// # Errors
+    ///
+    /// [`MboxTurboError::MailboxChanged`] naming the file and what differed, and
+    /// [`MboxTurboError::Io`] when the metadata cannot be read.
+    pub fn verify_unchanged(&self) -> Result<(), MboxTurboError> {
+        self.contents.verify_unchanged()
+    }
+
     fn walk_row(&self, walk: &mut Walk<'_>, position: usize) -> (Range<usize>, &[u8]) {
         let span = walk.cursor.span(position).and_then(|inside| {
             self.trusted(inside, walk.checked.as_ref())
