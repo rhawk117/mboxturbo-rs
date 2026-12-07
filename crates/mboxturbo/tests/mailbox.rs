@@ -102,12 +102,6 @@ X-Bad: bad\xe9\n\nbody\n";
             open_mailbox(&self.mbox).expect("fixture mbox opens")
         }
 
-        fn message(&self, position: usize) -> MboxMessage {
-            self.mailbox()
-                .message(position)
-                .expect("fixture message exists at that position")
-        }
-
         fn new() -> Self {
             Self::holding([PLAIN, MULTIPART, BARE].concat().as_bytes())
         }
@@ -125,6 +119,12 @@ X-Bad: bad\xe9\n\nbody\n";
             fs::set_permissions(self.0, fs::Permissions::from_mode(0o755))
                 .expect("directory permissions are restored");
         }
+    }
+
+    fn message_at(mailbox: &Mailbox, position: usize) -> MboxMessage<'_> {
+        mailbox
+            .message(position)
+            .expect("fixture message exists at that position")
     }
 
     fn dated_mailbox(dates: &[Option<&str>]) -> (TempDir, Arc<Mailbox>) {
@@ -207,7 +207,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn an_encoded_word_subject_is_decoded() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message.subject(),
             Some("caf\u{e9}"),
@@ -217,7 +218,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_message_id_has_its_angle_brackets_stripped() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message.message_id(),
             Some("one@example.com"),
@@ -227,7 +229,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_from_header_is_not_confused_with_the_mbox_separator() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message.header("from").as_deref(),
             Some("Jane Doe <jane@example.com>"),
@@ -237,7 +240,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_from_address_keeps_its_display_name() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         let from: Vec<_> = message
             .from()
             .map(|address| (address.name, address.email))
@@ -251,7 +255,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn every_to_address_is_listed() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         let to: Vec<_> = message.to().filter_map(|address| address.email).collect();
         assert_eq!(
             to,
@@ -262,14 +267,16 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_cc_address_is_parsed() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         let cc: Vec<_> = message.cc().filter_map(|address| address.email).collect();
         assert_eq!(cc, vec!["c@example.org"], "the single Cc: address");
     }
 
     #[test]
     fn every_received_header_is_returned_in_file_order_unfolded() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         let received: Vec<_> = message.header_values("RECEIVED").collect();
         assert_eq!(
             received,
@@ -283,7 +290,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_date_resolves_to_utc_and_keeps_its_offset() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message
                 .date()
@@ -432,7 +440,8 @@ body\n\n";
 
     #[test]
     fn a_multipart_message_has_one_attachment() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         assert_eq!(
             message.attachments().count(),
             1,
@@ -442,7 +451,8 @@ body\n\n";
 
     #[test]
     fn an_attachment_keeps_its_filename() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         let filenames: Vec<_> = message
             .attachments()
             .map(|attachment| attachment.filename)
@@ -456,7 +466,8 @@ body\n\n";
 
     #[test]
     fn an_attachment_reports_its_media_type() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         let types: Vec<_> = message
             .attachments()
             .map(|attachment| attachment.content_type())
@@ -470,7 +481,8 @@ body\n\n";
 
     #[test]
     fn an_attachment_body_is_base64_decoded() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         let data: Vec<Vec<u8>> = message
             .attachments()
             .map(|attachment| attachment.data.to_vec())
@@ -480,7 +492,8 @@ body\n\n";
 
     #[test]
     fn an_html_part_is_listed_as_an_html_body() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         let html: Vec<_> = message.html_bodies().collect();
         assert_eq!(
             html.len(),
@@ -495,7 +508,8 @@ body\n\n";
 
     #[test]
     fn messages_outlive_the_mailbox_they_came_from() {
-        let message = Fixture::new().message(2);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 2);
         assert_eq!(
             message.subject(),
             Some("third"),
@@ -971,7 +985,8 @@ body of message {number} {body}\n\
 
     #[test]
     fn a_one_line_header_value_is_borrowed() {
-        let message = Fixture::headers().message(0);
+        let mailbox = Fixture::headers().mailbox();
+        let message = message_at(&mailbox, 0);
         assert!(
             matches!(message.header("subject"), Some(Cow::Borrowed("one line"))),
             "a one-line valid UTF-8 value is borrowed from the mailbox"
@@ -980,7 +995,8 @@ body of message {number} {body}\n\
 
     #[test]
     fn a_folded_header_value_is_owned_and_joined() {
-        let message = Fixture::headers().message(0);
+        let mailbox = Fixture::headers().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message.header("received"),
             Some(Cow::Owned("from a.example\tby b.example".to_owned())),
@@ -990,7 +1006,8 @@ body of message {number} {body}\n\
 
     #[test]
     fn a_header_value_with_a_non_utf8_byte_is_owned_and_lossy() {
-        let message = Fixture::headers().message(0);
+        let mailbox = Fixture::headers().mailbox();
+        let message = message_at(&mailbox, 0);
         let value = message.header("x-bad").expect("the fixture has X-Bad");
         assert!(
             matches!(&value, Cow::Owned(lossy) if lossy.contains('\u{FFFD}')),

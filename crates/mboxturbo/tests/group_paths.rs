@@ -47,7 +47,7 @@ mod tests {
         vec![
             item!(Address<'static>, ::mboxturbo::Address<'static>),
             item!(Attachment<'static>, ::mboxturbo::Attachment<'static>),
-            item!(MboxMessage, ::mboxturbo::MboxMessage),
+            item!(MboxMessage<'static>, ::mboxturbo::MboxMessage<'static>),
             item!(Timestamp, ::mboxturbo::Timestamp),
         ]
     }

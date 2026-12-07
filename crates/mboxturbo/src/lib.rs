@@ -2,11 +2,12 @@
 //!
 //! [`Mailbox`] maps an mbox file read-only, finds every message boundary with a SIMD scan
 //! split across threads, and hands out raw slices or lazily parsed [`MboxMessage`]s that borrow
-//! straight from the mapping. A [`MessageIndex`] can be saved and reloaded; a [`Fingerprint`] ties
-//! it to the exact mailbox it was built from.
+//! straight from the mapping, so a message cannot outlive the [`Mailbox`] it came from. A
+//! [`MessageIndex`] can be saved and reloaded; a [`Fingerprint`] ties it to the exact mailbox it
+//! was built from.
 //!
-//! The mailbox file must not be modified or truncated while a [`Mailbox`] or any [`MboxMessage`]
-//! taken from it is alive: the bytes are memory-mapped, not copied.
+//! The mailbox file must not be modified or truncated while a [`Mailbox`] is alive: the bytes are
+//! memory-mapped, not copied, and every [`MboxMessage`] borrows them from its mailbox.
 #![expect(
     clippy::redundant_pub_crate,
     reason = "contradicts rustc's unreachable_pub, which is the lint this workspace keeps"

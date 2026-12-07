@@ -21,7 +21,7 @@ mod hostile {
         (directory, mailbox)
     }
 
-    fn exercise(message: &MboxMessage) {
+    fn exercise(message: &MboxMessage<'_>) {
         let _envelope = black_box((message.subject(), message.message_id(), message.date()));
         let _headers = black_box((
             message.header("received"),
@@ -42,12 +42,10 @@ mod hostile {
         let _raw = black_box(message.raw());
     }
 
-    fn only_message(contents: &[u8]) -> (TempDir, MboxMessage) {
-        let (directory, mailbox) = open(contents);
-        let message = mailbox
+    fn only_message(mailbox: &Mailbox) -> MboxMessage<'_> {
+        mailbox
             .message(0)
-            .expect("the fixture mbox holds a message at position 0");
-        (directory, message)
+            .expect("the fixture mbox holds a message at position 0")
     }
 
     #[test]
@@ -56,7 +54,8 @@ mod hostile {
             &b"From a\nSubject: s\nReceived:\n\t"[..],
             b"From a\nSubject: s\nReceived: from x;\n\t",
         ] {
-            let (_directory, message) = only_message(contents);
+            let (_directory, mailbox) = open(contents);
+            let message = only_message(&mailbox);
             assert_eq!(
                 message.subject(),
                 Some("s"),
@@ -68,8 +67,9 @@ mod hostile {
 
     #[test]
     fn a_nested_message_without_headers_is_one_attachment_holding_its_body() {
-        let (_directory, message) =
-            only_message(b"From a\nContent-Type: message/rfc822\n\nno headers here\n");
+        let (_directory, mailbox) =
+            open(b"From a\nContent-Type: message/rfc822\n\nno headers here\n");
+        let message = only_message(&mailbox);
         exercise(&message);
         let attachments: Vec<Vec<u8>> = message
             .attachments()
@@ -86,9 +86,9 @@ mod hostile {
 
     #[test]
     fn zones_past_twelve_hours_keep_their_offset_and_instant() {
-        let (_directory, message) = only_message(
-            b"From a\nDate: Mon, 01 Jan 2024 12:00:00 +1300 (NZDT)\nSubject: s\n\nbody\n",
-        );
+        let (_directory, mailbox) =
+            open(b"From a\nDate: Mon, 01 Jan 2024 12:00:00 +1300 (NZDT)\nSubject: s\n\nbody\n");
+        let message = only_message(&mailbox);
         assert_eq!(
             message
                 .date()
@@ -100,7 +100,8 @@ mod hostile {
 
     #[test]
     fn header_names_with_dots_are_found() {
-        let (_directory, message) = only_message(b"From a\nX.Trace: route\nSubject: s\n\nbody\n");
+        let (_directory, mailbox) = open(b"From a\nX.Trace: route\nSubject: s\n\nbody\n");
+        let message = only_message(&mailbox);
         assert_eq!(
             message.header("x.trace").as_deref(),
             Some("route"),

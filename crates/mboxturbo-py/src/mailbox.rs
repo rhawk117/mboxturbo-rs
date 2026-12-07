@@ -23,6 +23,7 @@ use pyo3::IntoPyObjectExt as _;
 use pyo3::exceptions::{PyIndexError, PyOverflowError, PyResourceWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PySlice, PyTuple};
+use rayon::prelude::*;
 
 use crate::columns::requested_name;
 use crate::errors::{closed, into_py_err};
@@ -40,7 +41,7 @@ const LEAK_ADVICE: &str = concat!(
 const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)` or call close(); \
     mboxturbo.disable_memory_leak_warnings() silences this";
 
-type Shared = Arc<mboxturbo::Mailbox>;
+pub(crate) type Shared = Arc<mboxturbo::Mailbox>;
 
 #[derive(Debug)]
 struct Slot(RwLock<Option<Shared>>);
@@ -172,10 +173,10 @@ impl Mailbox {
         let position = key
             .extract::<isize>()
             .map_err(|error| overflow_as_out_of_range(py, error))?;
-        let message = resolve(position, mailbox.len())
-            .and_then(|resolved| mailbox.message(resolved))
-            .ok_or_else(out_of_range)?;
-        PyMboxMessage::from(message).into_py_any(py)
+        resolve(position, mailbox.len())
+            .and_then(|resolved| PyMboxMessage::at(mailbox, resolved))
+            .ok_or_else(out_of_range)?
+            .into_py_any(py)
     }
 
     /// A fresh iterator over every message; ``ValueError`` once closed.
@@ -323,9 +324,7 @@ impl MessageIterator {
 
     /// The next unclaimed message, or ``None`` (ending iteration) after the last.
     fn __next__(&self) -> Option<PyMboxMessage> {
-        self.mailbox
-            .message(self.cursor.advance(1))
-            .map(PyMboxMessage::from)
+        PyMboxMessage::at(Arc::clone(&self.mailbox), self.cursor.advance(1))
     }
 }
 
@@ -354,11 +353,15 @@ impl BatchIterator {
             return None;
         }
         let end = start.saturating_add(self.size);
-        let parsed = py.detach(|| {
+        Some(py.detach(|| {
             self.mailbox.prefetch(end..end.saturating_add(self.size));
-            self.mailbox.parse_batch(start..end).messages
-        });
-        Some(parsed.into_iter().map(PyMboxMessage::from).collect())
+            (start..end.min(self.mailbox.len()))
+                .into_par_iter()
+                .filter_map(|position| {
+                    PyMboxMessage::parsed_at(Arc::clone(&self.mailbox), position)
+                })
+                .collect()
+        }))
     }
 }
 
@@ -382,7 +385,7 @@ impl ReversedIterator {
     fn __next__(&self) -> Option<PyMboxMessage> {
         let claimed = self.cursor.advance(1);
         let position = self.remaining.checked_sub(claimed)?.checked_sub(1)?;
-        self.mailbox.message(position).map(PyMboxMessage::from)
+        PyMboxMessage::at(Arc::clone(&self.mailbox), position)
     }
 }
 
@@ -391,17 +394,13 @@ impl ReversedIterator {
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
               index, so every index is non-negative and below len and none is dropped"
 )]
-fn select(
-    mailbox: &mboxturbo::Mailbox,
-    slice: &Bound<'_, PySlice>,
-) -> PyResult<Vec<PyMboxMessage>> {
+fn select(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<PyMboxMessage>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
     Ok(
         successors(Some(selection.start), |at| at.checked_add(selection.step))
             .take(selection.slicelength)
             .filter_map(|at| usize::try_from(at).ok())
-            .filter_map(|at| mailbox.message(at))
-            .map(PyMboxMessage::from)
+            .filter_map(|at| PyMboxMessage::at(Arc::clone(mailbox), at))
             .collect(),
     )
 }

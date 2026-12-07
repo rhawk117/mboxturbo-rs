@@ -39,9 +39,10 @@ impl<'index> Walk<'index> {
 
 /// An mbox file mapped read-only, with the byte offset of every message.
 ///
-/// The file must not be modified or truncated while the mailbox, or any [`MboxMessage`] taken
-/// from it, is alive. The same holds for an index file passed to [`Mailbox::open_cached`], which
-/// this crate only ever replaces by renaming a new file over it.
+/// The file must not be modified or truncated while the mailbox is alive. The same holds for an
+/// index file passed to [`Mailbox::open_cached`], which this crate only ever replaces by renaming
+/// a new file over it. Every [`MboxMessage`] taken from the mailbox borrows from it, so it cannot
+/// outlive it.
 #[derive(Debug)]
 pub struct Mailbox {
     check: BoundaryCheck,
@@ -54,9 +55,9 @@ pub struct Mailbox {
 /// The result of [`Mailbox::parse_batch`]: the parsed messages and the positions that failed.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct ParsedBatch {
+pub struct ParsedBatch<'mailbox> {
     /// Every existing message in the requested range, in position order, failed parses included.
-    pub messages: Vec<MboxMessage>,
+    pub messages: Vec<MboxMessage<'mailbox>>,
     /// Mailbox positions, ascending, whose full parse produced nothing. This includes a message
     /// whose parser panicked, which is contained and reported the same way as a message with no
     /// MIME part.
@@ -144,10 +145,6 @@ impl Mapped {
         let opened = unsafe { MappedFile::open(&file) };
         let mapped = opened.map_err(|source| MboxTurboError::io(path, source))?;
         Ok(Self::new(mapped, modified))
-    }
-
-    pub(crate) fn shared(&self) -> Arc<MappedFile> {
-        Arc::clone(&self.contents)
     }
 
     pub(crate) const fn with_loaded(self, index: MessageIndex, source: IndexSource) -> Mailbox {
@@ -302,9 +299,8 @@ impl Mailbox {
 
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
-    pub fn message(&self, position: usize) -> Option<MboxMessage> {
-        let span = self.checked_span(position)?;
-        Some(MboxMessage::new(self.contents.shared(), span))
+    pub fn message(&self, position: usize) -> Option<MboxMessage<'_>> {
+        self.raw(position).map(MboxMessage::new)
     }
 
     /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
@@ -404,13 +400,13 @@ impl Mailbox {
     /// that failed to parse; `unparsed` lists the positions among them whose full parse
     /// produced nothing.
     #[must_use]
-    pub fn parse_batch(&self, positions: Range<usize>) -> ParsedBatch {
-        let parsed: Vec<(usize, bool, MboxMessage)> = self
+    pub fn parse_batch(&self, positions: Range<usize>) -> ParsedBatch<'_> {
+        let parsed: Vec<(usize, bool, MboxMessage<'_>)> = self
             .clamped(positions)
             .into_par_iter()
             .map(|position| {
-                let (span, _raw) = self.row(position);
-                let message = MboxMessage::new(self.contents.shared(), span);
+                let (_span, raw) = self.row(position);
+                let message = MboxMessage::new(raw);
                 (position, message.parse(), message)
             })
             .collect();
