@@ -656,7 +656,7 @@ mod tests {
     use std::fs::{self, File};
     use std::ops::{Deref, Range};
     use std::path::PathBuf;
-    use std::thread;
+    use std::{io, thread};
 
     use proptest::collection::vec;
     use proptest::prelude::*;
@@ -1278,7 +1278,7 @@ mod tests {
         let dates = vec![None; starts.len()];
         let bytes = format::Writer::in_memory(fixture.fingerprint, BlockSize::default())
             .and_then(|writer| writer.encode(&starts, &dates))
-            .map(std::io::Cursor::into_inner)
+            .map(io::Cursor::into_inner)
             .expect("the forged starts encode with valid checksums");
         fs::write(fixture.index_path(), bytes).expect("the forged index is written");
         assert_eq!(
