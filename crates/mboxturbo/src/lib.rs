@@ -28,6 +28,8 @@ mod mailbox;
 mod mapped_file;
 pub mod message;
 pub mod pipeline;
+#[cfg(unix)]
+mod sigbus;
 pub mod sink;
 mod structured;
 mod width;

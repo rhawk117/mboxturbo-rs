@@ -11,13 +11,23 @@ use std::sync::Mutex;
 
 use memmap2::Mmap;
 
+#[cfg(unix)]
+use crate::sigbus::{self, Registration};
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FileSpan<'file> {
     bytes: &'file [u8],
 }
 
+// On Unix the first MappedFile installs a process-wide SIGBUS handler: a fault on a mapping whose
+// file was truncated prints one line naming the file and kills the process by SIGBUS, and every
+// other SIGBUS goes to the action that was installed before it.
 #[derive(Debug)]
 pub(crate) struct MappedFile {
+    // Declared first so it drops first: the handler stops naming the file before the mapping is
+    // unmapped and the descriptor it fstats is closed.
+    #[cfg(unix)]
+    _sigbus: Registration,
     file: File,
     #[cfg(test)]
     issued: Mutex<Vec<IssuedAdvice>>,
@@ -113,6 +123,8 @@ impl MappedFile {
         // and every slice borrowed from it live.
         let mmap = unsafe { Mmap::map(&file) }?;
         Ok(Self {
+            #[cfg(unix)]
+            _sigbus: sigbus::register(&file, &mmap),
             file,
             mmap,
             #[cfg(test)]
