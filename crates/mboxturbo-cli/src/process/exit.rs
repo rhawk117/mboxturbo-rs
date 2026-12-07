@@ -8,6 +8,7 @@ const CORRUPT: u8 = 65;
 const NOT_FOUND: u8 = 66;
 const TARGET_EXISTS: u8 = 73;
 pub(crate) const IO: u8 = 74;
+const LOCKED: u8 = 75;
 const INTERRUPTED: u8 = 130;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,10 +38,8 @@ pub(crate) fn error_code(stage: Stage, error: &MboxTurboError) -> u8 {
         MboxTurboError::TargetExists { .. } | MboxTurboError::TargetNotReplaceable { .. } => {
             TARGET_EXISTS
         },
-        // Placeholder: a dedicated exit code comes with the mailbox-change handling.
-        MboxTurboError::MailboxChanged { .. } => OTHER,
-        // Placeholder: a dedicated exit code comes with the mailbox-lock handling.
-        MboxTurboError::MailboxLocked { .. } => OTHER,
+        MboxTurboError::MailboxChanged { .. } => IO,
+        MboxTurboError::MailboxLocked { .. } => LOCKED,
         // `MboxTurboError` is `#[non_exhaustive]`: a variant added later is "other" until named
         // above.
         _ => OTHER,
@@ -59,12 +58,17 @@ fn io_code(stage: Stage, source: &io::Error) -> u8 {
 mod tests {
     use std::path::PathBuf;
 
-    use mboxturbo::{Corruption, DestinationKind, Mailbox, Predicate};
+    use mboxturbo::{Corruption, DestinationKind, Mailbox, MailboxChange, Predicate};
 
     use super::*;
+    use crate::process::failure::Failure;
 
     fn code(error: &MboxTurboError) -> u8 {
         error_code(Stage::Other, error)
+    }
+
+    fn printed(error: MboxTurboError) -> String {
+        Failure::other(Box::new(error)).to_string()
     }
 
     fn opening_code(error: &MboxTurboError) -> u8 {
@@ -143,6 +147,32 @@ mod tests {
             reason: "a file where a directory goes",
         };
         assert_eq!(code(&error), 73, "an unreplaceable target is 73");
+    }
+
+    #[test]
+    fn a_mailbox_that_changed_while_read_exits_74() {
+        let error = MboxTurboError::MailboxChanged {
+            path: PathBuf::from("mail.mbox"),
+            change: MailboxChange::Modified,
+        };
+        assert_eq!(code(&error), 74, "a changed input is an I/O failure");
+        assert!(
+            printed(error).contains("mail.mbox"),
+            "the error line names the mailbox"
+        );
+    }
+
+    #[test]
+    fn a_locked_mailbox_exits_75() {
+        let error = MboxTurboError::MailboxLocked {
+            path: PathBuf::from("mail.mbox"),
+            source: io::Error::from(io::ErrorKind::WouldBlock),
+        };
+        assert_eq!(code(&error), 75, "a writer holding the input is retryable");
+        assert!(
+            printed(error).contains("mail.mbox"),
+            "the error line names the mailbox"
+        );
     }
 
     #[test]

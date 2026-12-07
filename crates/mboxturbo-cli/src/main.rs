@@ -10,7 +10,8 @@
 //! | 65 | corrupt or stale index |
 //! | 66 | the mailbox does not exist (not found while opening it) |
 //! | 73 | the export target exists and `--overwrite` was not given, or cannot be replaced |
-//! | 74 | any other I/O error, including a path not found after the mailbox is open |
+//! | 74 | any other I/O error, including a path not found after open or an input that changed |
+//! | 75 | the input is locked by a writer; try again once the writer is done |
 //! | 129 | interrupted by SIGHUP |
 //! | 130 | interrupted by SIGINT (Ctrl-C), or cancelled with no signal |
 //! | 143 | interrupted by SIGTERM |
@@ -95,6 +96,7 @@ fn main() -> ExitCode {
     } else {
         Report::Text
     };
+    input::open::warn_in(report);
     let outcome = match &cli.command {
         Command::Export(args) => command::export::run(args, report, feedback),
         Command::Info(args) => command::info::run(args, report, feedback),
