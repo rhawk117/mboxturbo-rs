@@ -79,7 +79,6 @@ pub(crate) struct MailboxColumnSelection {
     filters: Vec<Arc<Wanted>>,
     mailbox: Arc<mboxturbo::Mailbox>,
     messages: usize,
-    names: Arc<[String]>,
     options: SelectionOptions,
     pipeline: Arc<Pipeline>,
     rows: Option<Arc<[usize]>>,
@@ -190,7 +189,6 @@ impl MailboxColumnSelection {
             filters,
             mailbox: Arc::clone(&self.mailbox),
             messages: narrowed.count,
-            names: Arc::clone(&self.names),
             options: self.options.clone(),
             pipeline: Arc::clone(&self.pipeline),
             rows,
@@ -256,7 +254,7 @@ impl MailboxColumnSelection {
     fn __repr__(&self) -> String {
         format!(
             "MailboxColumnSelection(columns={}, messages={})",
-            self.names.len(),
+            self.columns.len(),
             self.messages
         )
     }
@@ -271,7 +269,6 @@ impl MailboxColumnSelection {
             filters: self.filters.clone(),
             mailbox: Arc::clone(&self.mailbox),
             messages: self.messages,
-            names: Arc::clone(&self.names),
             pipeline: Arc::new(pipeline_for(&self.columns, &options)),
             options,
             rows: self.rows.clone(),
@@ -281,8 +278,11 @@ impl MailboxColumnSelection {
     /// Names of the selected columns, in order.
     #[getter]
     fn columns(&self) -> Vec<String> {
-        // Python receives a new list, so the names are copied out of the shared slice.
-        self.names.to_vec()
+        // Python receives a new list, so the names are built from the shared columns.
+        self.columns
+            .iter()
+            .map(|column| column.name().into_owned())
+            .collect()
     }
 
     /// The undated messages the date filters excluded from the rows they looked at, summed over
@@ -601,7 +601,6 @@ fn unfiltered(
         filters: Vec::new(),
         messages: mailbox.len(),
         mailbox,
-        names: names_of(&columns),
         pipeline: Arc::new(pipeline_for(&columns, &options)),
         columns,
         options,
@@ -615,14 +614,6 @@ fn pipeline_for(columns: &[Column], options: &SelectionOptions) -> Pipeline {
         Pipeline::new(columns.to_vec(), options.rows_per_batch()),
         Pipeline::trust,
     )
-}
-
-fn names_of(columns: &[Column]) -> Arc<[String]> {
-    // First construction only: the shared names are built once, then handed on by Arc handle.
-    columns
-        .iter()
-        .map(|column| column.name().into_owned())
-        .collect()
 }
 
 fn checked_columns(requested: Option<Vec<String>>) -> PyResult<Vec<Column>> {
