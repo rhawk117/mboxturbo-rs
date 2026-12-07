@@ -26,7 +26,7 @@ use pyo3::types::{PySlice, PyTuple};
 use rayon::prelude::*;
 
 use crate::columns::requested_name;
-use crate::errors::{closed, into_py_err};
+use crate::errors::{MailboxLockWarning, closed, into_py_err};
 use crate::export::{MailboxColumnSelection, select_columns};
 use crate::message::PyMboxMessage;
 use crate::policy::SelectionOptions;
@@ -37,6 +37,8 @@ const LEAK_ADVICE: &str = concat!(
     "open it with `with Mailbox(...)` or call close(); ",
     "mboxturbo.disable_memory_leak_warnings() silences this",
 );
+
+const UNLOCKED_WARNING: &CStr = c"mailbox could not be locked: a writer is not kept out";
 
 const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)` or call close(); \
     mboxturbo.disable_memory_leak_warnings() silences this";
@@ -168,7 +170,7 @@ impl Mailbox {
     fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let mailbox = self.slot.get()?;
         if let Ok(slice) = key.cast::<PySlice>() {
-            return select(&mailbox, slice)?.into_py_any(py);
+            return select(py, &mailbox, slice)?.into_py_any(py);
         }
         let position = key
             .extract::<isize>()
@@ -263,6 +265,7 @@ impl Mailbox {
         let given = &path;
         let opened = py.detach(move || open_mapped(given, index.as_deref()));
         let mailbox = opened.map_err(|error| into_py_err(py, *error))?;
+        warn_if_unlocked(py, &path, &mailbox)?;
         Ok(Self {
             path,
             slot: Slot(RwLock::new(Some(Arc::new(mailbox)))),
@@ -347,21 +350,22 @@ impl BatchIterator {
 
     /// The next unclaimed batch, shorter at the end of the file, or ``None`` (ending iteration)
     /// once all are claimed. The interpreter is released while the batch is parsed.
-    fn __next__(&self, py: Python<'_>) -> Option<Vec<PyMboxMessage>> {
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Vec<PyMboxMessage>>> {
         let start = self.cursor.advance(self.size);
         if start >= self.mailbox.len() {
-            return None;
+            return Ok(None);
         }
         let end = start.saturating_add(self.size);
-        Some(py.detach(|| {
-            self.mailbox.prefetch(end..end.saturating_add(self.size));
-            (start..end.min(self.mailbox.len()))
-                .into_par_iter()
-                .filter_map(|position| {
-                    PyMboxMessage::parsed_at(Arc::clone(&self.mailbox), position)
-                })
-                .collect()
-        }))
+        let batch = py.detach(|| {
+            checked(&self.mailbox, || {
+                self.mailbox.prefetch(end..end.saturating_add(self.size));
+                (start..end.min(self.mailbox.len()))
+                    .into_par_iter()
+                    .map(|position| parsed(&self.mailbox, position))
+                    .collect()
+            })
+        });
+        batch.map(Some).map_err(|error| into_py_err(py, *error))
     }
 }
 
@@ -394,15 +398,64 @@ impl ReversedIterator {
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
               index, so every index is non-negative and below len and none is dropped"
 )]
-fn select(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<PyMboxMessage>> {
+fn select(
+    py: Python<'_>,
+    mailbox: &Shared,
+    slice: &Bound<'_, PySlice>,
+) -> PyResult<Vec<PyMboxMessage>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
-    Ok(
+    checked(mailbox, || {
         successors(Some(selection.start), |at| at.checked_add(selection.step))
             .take(selection.slicelength)
             .filter_map(|at| usize::try_from(at).ok())
-            .filter_map(|at| PyMboxMessage::at(Arc::clone(mailbox), at))
-            .collect(),
-    )
+            .map(|at| {
+                PyMboxMessage::at(Arc::clone(mailbox), at)
+                    .ok_or_else(|| Box::new(lookup_failed(mailbox, at)))
+            })
+            .collect()
+    })
+    .map_err(|error| into_py_err(py, *error))
+}
+
+/// Runs `gather` between two checks that the mailbox file is unchanged; a change outranks a
+/// failed lookup because it is the likely cause of one.
+fn checked<T>(
+    mailbox: &Shared,
+    gather: impl FnOnce() -> Result<Vec<T>, Box<mboxturbo::MboxTurboError>>,
+) -> Result<Vec<T>, Box<mboxturbo::MboxTurboError>> {
+    mailbox.verify_unchanged().map_err(Box::new)?;
+    let batch = gather();
+    mailbox.verify_unchanged().map_err(Box::new)?;
+    batch
+}
+
+fn parsed(
+    mailbox: &Shared,
+    position: usize,
+) -> Result<PyMboxMessage, Box<mboxturbo::MboxTurboError>> {
+    PyMboxMessage::parsed_at(Arc::clone(mailbox), position)
+        .ok_or_else(|| Box::new(lookup_failed(mailbox, position)))
+}
+
+fn lookup_failed(mailbox: &Shared, position: usize) -> mboxturbo::MboxTurboError {
+    mboxturbo::MboxTurboError::PositionOutOfRange {
+        position,
+        len: mailbox.len(),
+    }
+}
+
+fn warn_if_unlocked(py: Python<'_>, path: &Path, mailbox: &mboxturbo::Mailbox) -> PyResult<()> {
+    if !matches!(mailbox.lock_state(), mboxturbo::LockState::Unsupported) {
+        return Ok(());
+    }
+    let text = format!(
+        "mailbox {} could not be locked: the filesystem does not support the lock, so a writer \
+         is not kept out",
+        path.display()
+    );
+    let message = CString::new(text).unwrap_or_else(|_| UNLOCKED_WARNING.to_owned());
+    let category = py.get_type::<MailboxLockWarning>();
+    PyErr::warn(py, &category, &message, 1)
 }
 
 fn out_of_range() -> PyErr {

@@ -16,6 +16,14 @@ type MessageFilter = DatetimeRange | HeaderFilters | Positions
 class MboxTurboError(Exception): ...
 class CorruptIndexError(MboxTurboError): ...
 class StaleIndexError(MboxTurboError): ...
+
+class MailboxChangedError(MboxTurboError):
+    filename: Path
+
+class MailboxLockedError(MboxTurboError):
+    filename: Path
+
+class MailboxLockWarning(UserWarning): ...
 class Cancelled(MboxTurboError): ...  # noqa: N818
 
 @final
