@@ -134,7 +134,8 @@ impl Mapped {
             fingerprint: Fingerprint::new(&mapped, modified),
             contents: mapped,
             lock,
-            stability: Stability::capture(&metadata, Path::new("")),
+            stability: Stability::capture(&metadata, Path::new("fixture.mbox"))
+                .expect("the fixture path is non-empty, so it has an absolute form"),
         }
     }
 
@@ -155,7 +156,7 @@ impl Mapped {
                       without mtime support must still open"
         )]
         let modified = metadata.modified().ok();
-        let stability = Stability::capture(&metadata, path);
+        let stability = Stability::capture(&metadata, path)?;
         // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
         let opened = unsafe { MappedFile::open_owned(file) };
         let mapped = opened.map_err(|source| MboxTurboError::io(path, source))?;

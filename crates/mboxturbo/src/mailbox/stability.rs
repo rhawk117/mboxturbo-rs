@@ -42,14 +42,15 @@ impl Identity {
 }
 
 impl Stability {
-    pub(crate) fn capture(metadata: &Metadata, path: &Path) -> Self {
-        Self {
+    pub(crate) fn capture(metadata: &Metadata, path: &Path) -> Result<Self, MboxTurboError> {
+        let absolute = path::absolute(path).map_err(|source| MboxTurboError::io(path, source))?;
+        Ok(Self {
             #[cfg(unix)]
             identity: Identity::of(metadata),
             length: metadata.len(),
             modified: modification_time(metadata),
-            path: path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
-        }
+            path: absolute,
+        })
     }
 
     fn changed(&self, change: MailboxChange) -> MboxTurboError {
@@ -133,10 +134,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_relative_path_is_stored_absolute_without_following_symlinks() {
+    fn a_relative_path_is_stored_absolute() {
         let file = tempfile::tempfile().expect("a scratch file opens");
         let metadata = file.metadata().expect("the scratch file reports metadata");
-        let stability = Stability::capture(&metadata, Path::new("relative/box.mbox"));
+        let stability = Stability::capture(&metadata, Path::new("relative/box.mbox"))
+            .expect("a non-empty path has an absolute form");
         assert!(
             stability.path.is_absolute(),
             "a later chdir must not change what the path names: {}",

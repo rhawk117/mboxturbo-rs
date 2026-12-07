@@ -539,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_output_decodes_to_nothing_from_any_payload() {
+    fn an_empty_output_is_accepted_with_an_empty_payload() {
         let decoded = decode_starts(&[10, 300, 70_000]);
         let mut none: [u64; 0] = [];
         assert_eq!(
