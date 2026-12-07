@@ -411,7 +411,8 @@ fn handler_address(
 
 fn message(file: &File) -> Box<[u8]> {
     format!(
-        "mboxturbo: {} was truncated while it was being read; the process cannot continue\n",
+        "mboxturbo: {} was truncated or could not be read while it was being read; \
+         the process cannot continue\n",
         file_name(file)
     )
     .into_bytes()

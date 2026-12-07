@@ -41,7 +41,8 @@ mod sigbus {
     fn truncated_line(path: &Path) -> String {
         let canonical = fs::canonicalize(path).expect("the fixture mbox has a canonical path");
         format!(
-            "mboxturbo: {} was truncated while it was being read; the process cannot continue\n",
+            "mboxturbo: {} was truncated or could not be read while it was being read; \
+             the process cannot continue\n",
             canonical.display()
         )
     }

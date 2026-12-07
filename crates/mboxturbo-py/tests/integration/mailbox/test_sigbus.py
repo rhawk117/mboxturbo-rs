@@ -81,8 +81,8 @@ def run_child(script: str, *arguments: str) -> subprocess.CompletedProcess[str]:
 
 def truncated_line(path: Path) -> str:
     return (
-        f'mboxturbo: {path.resolve()} was truncated while it was being read; '
-        'the process cannot continue\n'
+        f'mboxturbo: {path.resolve()} was truncated or could not be read '
+        'while it was being read; the process cannot continue\n'
     )
 
 

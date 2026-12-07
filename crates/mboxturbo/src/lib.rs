@@ -23,11 +23,12 @@
 //!   [`MboxTurboError::MailboxChanged`] when the length, modification time, change time,
 //!   permissions or the file behind the path differ from what was opened. Unix compares all of
 //!   these; Windows compares the length and the modification time.
-//! - **A truncation can still crash the process.** When a read reaches truncated bytes before a
-//!   check does, the process prints `mboxturbo: <path> was truncated while it was being read; the
-//!   process cannot continue` and dies by SIGBUS. On Unix a process-wide SIGBUS handler, installed
-//!   at the first open, prints that line and forwards every other SIGBUS to the handler that was
-//!   installed before it.
+//! - **A truncation or read error can still crash the process.** When a read reaches truncated or
+//!   unreadable bytes before a check does, the process prints `mboxturbo: <path> was truncated or
+//!   could not be read while it was being read; the process cannot continue` and dies by SIGBUS. On
+//!   Unix a process-wide SIGBUS handler, installed at the first open, prints that line and forwards
+//!   every other SIGBUS to the handler that was installed before it. On Unix other than Linux,
+//!   Android and Apple the line names "the file mapped from descriptor N" instead of a path.
 //! - **The index.** This crate replaces an index file only by renaming a new file over it, which is
 //!   safe for a mailbox that has the old one mapped. Modifying either file in place is not safe,
 //!   whichever one it is.
