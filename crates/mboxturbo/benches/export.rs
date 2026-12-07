@@ -94,35 +94,45 @@ const MEDIAN_RUN: usize = 2;
 /// Passes timed per row.
 const RUNS: usize = 5;
 
-/// Times `RUNS` calls of `pass` and returns the median.
-///
-/// # Errors
-///
-/// Fails when a pass fails or reports a row count other than `expected`, so a pass that drops
-/// batches cannot time faster unnoticed.
-fn median(name: &str, expected: u64, pass: impl FnMut() -> Outcome<u64>) -> Outcome<Duration> {
-    median_prepared(name, expected, || Ok(()), pass)
+/// A row to time: its printed name and the row count every pass must report.
+struct Row<'name> {
+    /// Rows each pass must report.
+    expected: u64,
+    /// The label printed first and named in a failure.
+    name: &'name str,
 }
 
-/// Like [`median`], but calls `prepare` before each pass, outside its timing.
-fn median_prepared(
-    name: &str,
-    expected: u64,
-    mut prepare: impl FnMut() -> Outcome<()>,
-    mut pass: impl FnMut() -> Outcome<u64>,
-) -> Outcome<Duration> {
-    let mut runs = Vec::with_capacity(RUNS);
-    for _ in 0..RUNS {
-        prepare()?;
-        let start = Instant::now();
-        let rows = black_box(pass()?);
-        runs.push(start.elapsed());
-        if rows != expected {
-            return Err(format!("{name}: expected {expected} rows, got {rows}").into());
-        }
+impl Row<'_> {
+    /// Times `RUNS` calls of `pass` and returns the median.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a pass fails or reports a row count other than `expected`, so a pass that drops
+    /// batches cannot time faster unnoticed.
+    fn median(&self, pass: impl FnMut() -> Outcome<u64>) -> Outcome<Duration> {
+        self.median_prepared(|| Ok(()), pass)
     }
-    runs.sort_unstable();
-    Ok(runs.get(MEDIAN_RUN).copied().unwrap_or(Duration::ZERO))
+
+    /// Like [`Row::median`], but calls `prepare` before each pass, outside its timing.
+    fn median_prepared(
+        &self,
+        mut prepare: impl FnMut() -> Outcome<()>,
+        mut pass: impl FnMut() -> Outcome<u64>,
+    ) -> Outcome<Duration> {
+        let Self { name, expected } = *self;
+        let mut runs = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            prepare()?;
+            let start = Instant::now();
+            let rows = black_box(pass()?);
+            runs.push(start.elapsed());
+            if rows != expected {
+                return Err(format!("{name}: expected {expected} rows, got {rows}").into());
+            }
+        }
+        runs.sort_unstable();
+        Ok(runs.get(MEDIAN_RUN).copied().unwrap_or(Duration::ZERO))
+    }
 }
 
 /// Prints one row: the median pass in milliseconds, to 0.01 ms.
@@ -139,7 +149,7 @@ fn row(name: &str, elapsed: Duration) -> Outcome<()> {
 
 /// Times `pass` as `name` and prints its row.
 fn report(name: &str, expected: u64, pass: impl FnMut() -> Outcome<u64>) -> Outcome<()> {
-    row(name, median(name, expected, pass)?)
+    row(name, Row { expected, name }.median(pass)?)
 }
 
 /// Times the mbox, EML, EML floor, JSONL, CSV and IPC exports into `scratch` and prints their
@@ -155,15 +165,8 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         JsonlExporter, MboxExporter, Overwrite,
     };
 
-    fn export_pass(
-        pipeline: &Arc<Pipeline>,
-        mailbox: &Arc<Mailbox>,
-        destination: Destination,
-        exporter: &mut dyn Exporter,
-    ) -> Outcome<u64> {
-        let summary = Export::new(pipeline, mailbox, destination)
-            .overwrite(Overwrite::Replace)
-            .commit(exporter)?;
+    fn export_pass(export: Export<'_>, exporter: &mut dyn Exporter) -> Outcome<u64> {
+        let summary = export.overwrite(Overwrite::Replace).commit(exporter)?;
         Ok(summary.messages)
     }
 
@@ -251,25 +254,30 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
     let defaults = Arc::new(Pipeline::new(Column::defaults(), BATCH_SIZE));
     let file = |name: &str| Destination::File(scratch.join(name));
     report("mbox", expected, || {
-        export_pass(&raw, mailbox, file("export.mbox"), &mut MboxExporter::new())
+        let export = Export::new(&raw, mailbox, file("export.mbox"));
+        export_pass(export, &mut MboxExporter::new())
     })?;
     let eml_directory = scratch.join("eml");
-    let eml = median_prepared(
-        "eml",
+    let eml = Row {
         expected,
+        name: "eml",
+    }
+    .median_prepared(
         || remove_previous(&eml_directory),
         || {
             let directory = Destination::Directory(eml_directory.clone());
             let mut exporter = EmlExporter::new(mailbox.len());
-            export_pass(&raw, mailbox, directory, &mut exporter)
+            export_pass(Export::new(&raw, mailbox, directory), &mut exporter)
         },
     )?;
     row("eml", eml)?;
     let eml_files = read_eml_files(&eml_directory)?;
     let floor_directory = scratch.join("eml-floor");
-    let floor = median_prepared(
-        "eml-floor",
+    let floor = Row {
+        name: "eml-floor",
         expected,
+    }
+    .median_prepared(
         || remove_previous(&floor_directory),
         || write_floor(&floor_directory, &eml_files),
     )?;
@@ -278,24 +286,17 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
     }
     row("eml-floor", floor)?;
     report("jsonl", expected, || {
-        export_pass(
-            &defaults,
-            mailbox,
-            file("export.jsonl"),
-            &mut JsonlExporter::new(),
-        )
+        let export = Export::new(&defaults, mailbox, file("export.jsonl"));
+        export_pass(export, &mut JsonlExporter::new())
     })?;
     report("csv", expected, || {
         let mut exporter = CsvExporter::new(FormulaEscaping::Prefix);
-        export_pass(&defaults, mailbox, file("export.csv"), &mut exporter)
+        let export = Export::new(&defaults, mailbox, file("export.csv"));
+        export_pass(export, &mut exporter)
     })?;
     report("ipc", expected, || {
-        export_pass(
-            &defaults,
-            mailbox,
-            file("export.arrows"),
-            &mut IpcExporter::new(),
-        )
+        let export = Export::new(&defaults, mailbox, file("export.arrows"));
+        export_pass(export, &mut IpcExporter::new())
     })?;
     // ab:new end
     Ok(())

@@ -52,6 +52,39 @@ struct Report {
     sweep: Duration,
 }
 
+/// One timed row: a name, the total time, and the operations the total covers.
+struct Row<'name> {
+    /// The label printed first.
+    name: &'name str,
+    /// Operations the total covers.
+    operations: u64,
+    /// Time the operations took together.
+    total: Duration,
+}
+
+impl<'name> Row<'name> {
+    /// A row of `operations` operations that took `total` together.
+    const fn new(name: &'name str, total: Duration, operations: u64) -> Self {
+        Self {
+            name,
+            operations,
+            total,
+        }
+    }
+
+    /// Prints the row: the total in milliseconds and the figure per operation in nanoseconds.
+    fn print(&self, out: &mut impl io::Write) -> Outcome<()> {
+        let each = per_operation(self.total, self.operations);
+        writeln!(
+            out,
+            "{:<14} {:>10} ms {each:>12} ns/op",
+            self.name,
+            self.total.as_millis()
+        )?;
+        Ok(())
+    }
+}
+
 /// The splitmix64 step, enough of a PRNG to pick positions reproducibly.
 const fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -74,17 +107,6 @@ fn per_operation(total: Duration, operations: u64) -> u128 {
         .as_nanos()
         .checked_div(u128::from(operations))
         .unwrap_or(0)
-}
-
-/// Prints one timed row: the total in milliseconds and the figure per operation in nanoseconds.
-fn row(out: &mut impl io::Write, name: &str, total: Duration, operations: u64) -> Outcome<()> {
-    let each = per_operation(total, operations);
-    writeln!(
-        out,
-        "{name:<14} {:>10} ms {each:>12} ns/op",
-        total.as_millis()
-    )?;
-    Ok(())
 }
 
 /// Prints `bytes / messages` with two decimals, as integer arithmetic on hundredths.
@@ -254,8 +276,8 @@ fn print(report: &Report) -> Outcome<()> {
     let mut out = io::stdout().lock();
     let messages = report.messages;
     writeln!(out, "messages {messages}")?;
-    row(&mut out, "build", report.build, messages)?;
-    row(&mut out, "save", report.save, messages)?;
+    Row::new("build", report.build, messages).print(&mut out)?;
+    Row::new("save", report.save, messages).print(&mut out)?;
     let best = report.opens.first().copied().unwrap_or(Duration::ZERO);
     let median = report
         .opens
@@ -269,10 +291,10 @@ fn print(report: &Report) -> Outcome<()> {
         best.as_micros(),
         median.as_micros()
     )?;
-    row(&mut out, "random-access", report.random, RANDOM_READS)?;
-    row(&mut out, "index-lookup", report.lookup, RANDOM_READS)?;
-    row(&mut out, "sequential", report.scan, messages)?;
-    row(&mut out, "index-sweep", report.sweep, messages)?;
+    Row::new("random-access", report.random, RANDOM_READS).print(&mut out)?;
+    Row::new("index-lookup", report.lookup, RANDOM_READS).print(&mut out)?;
+    Row::new("sequential", report.scan, messages).print(&mut out)?;
+    Row::new("index-sweep", report.sweep, messages).print(&mut out)?;
     print_sizes(&mut out, report)
 }
 

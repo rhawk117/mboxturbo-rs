@@ -126,6 +126,48 @@ impl Rng {
     }
 }
 
+/// The random stream and the reusable message buffer one mailbox generation threads through.
+struct Generator {
+    message: Vec<u8>,
+    rng: Rng,
+}
+
+impl Generator {
+    /// Replaces the buffer with message `number`, dated `utc` when it carries a `Date:` header.
+    fn build_message(&mut self, number: u64, utc: Option<u64>) -> io::Result<()> {
+        let Self { message: out, rng } = self;
+        out.clear();
+        let target = sample_size(rng);
+        out.extend_from_slice(
+            format!("From sender{number}@example.com {}\n", asctime(utc)).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("From: Sender {number} <sender{number}@example.com>\n").as_bytes(),
+        );
+        out.extend_from_slice(b"To: reader@example.org\n");
+        out.extend_from_slice(format!("Subject: synthetic message {number}\n").as_bytes());
+        out.extend_from_slice(format!("Message-ID: <{number}@synthetic.example.com>\n").as_bytes());
+        if let Some(seconds) = utc {
+            let offset = zone(rng);
+            out.extend_from_slice(format!("Date: {}\n", rfc2822(seconds, offset)).as_bytes());
+        }
+        out.push(b'\n');
+        let body = usize::try_from(target)
+            .map_err(io::Error::other)?
+            .saturating_sub(out.len());
+        push_body(out, rng, body);
+        out.push(b'\n');
+        Ok(())
+    }
+
+    const fn new(seed: u64) -> Self {
+        Self {
+            message: Vec::new(),
+            rng: Rng::new(seed),
+        }
+    }
+}
+
 /// A file name that encodes the spec, such as `synthetic-10000-1.mbox`.
 /// A file name that encodes the spec, such as `synthetic-10000-1.mbox`.
 pub(crate) fn file_name(spec: &Spec) -> String {
@@ -139,9 +181,8 @@ pub(crate) fn file_name(spec: &Spec) -> String {
 /// Returns the I/O error from creating, writing or flushing the file.
 pub(crate) fn generate(path: &Path, spec: &Spec) -> io::Result<Summary> {
     let mut out = BufWriter::new(File::create(path)?);
-    let mut rng = Rng::new(spec.seed);
+    let mut generator = Generator::new(spec.seed);
     let mut clock = FIRST_UNIX_SECONDS;
-    let mut message = Vec::new();
     let mut summary = Summary {
         messages: 0,
         bytes: 0,
@@ -149,12 +190,12 @@ pub(crate) fn generate(path: &Path, spec: &Spec) -> io::Result<Summary> {
         dated_positions: Vec::new(),
     };
     for number in 0..spec.messages {
-        clock = clock.saturating_add(60 + rng.below(600));
-        let dated = rng.below(UNDATED_ONE_IN) != 0;
-        let shown = clock.saturating_add(rng.below(JITTER_SECONDS + 1));
-        message.clear();
-        build_message(&mut message, &mut rng, number, dated.then_some(shown))?;
-        out.write_all(&message)?;
+        clock = clock.saturating_add(60 + generator.rng.below(600));
+        let dated = generator.rng.below(UNDATED_ONE_IN) != 0;
+        let shown = clock.saturating_add(generator.rng.below(JITTER_SECONDS + 1));
+        generator.build_message(number, dated.then_some(shown))?;
+        let message = &generator.message;
+        out.write_all(message)?;
         summary.messages = summary.messages.saturating_add(1);
         summary.dated = summary.dated.saturating_add(u64::from(dated));
         if dated {
@@ -166,33 +207,6 @@ pub(crate) fn generate(path: &Path, spec: &Spec) -> io::Result<Summary> {
     }
     out.flush()?;
     Ok(summary)
-}
-
-fn build_message(
-    out: &mut Vec<u8>,
-    rng: &mut Rng,
-    number: u64,
-    utc: Option<u64>,
-) -> io::Result<()> {
-    let target = sample_size(rng);
-    out.extend_from_slice(format!("From sender{number}@example.com {}\n", asctime(utc)).as_bytes());
-    out.extend_from_slice(
-        format!("From: Sender {number} <sender{number}@example.com>\n").as_bytes(),
-    );
-    out.extend_from_slice(b"To: reader@example.org\n");
-    out.extend_from_slice(format!("Subject: synthetic message {number}\n").as_bytes());
-    out.extend_from_slice(format!("Message-ID: <{number}@synthetic.example.com>\n").as_bytes());
-    if let Some(seconds) = utc {
-        let offset = zone(rng);
-        out.extend_from_slice(format!("Date: {}\n", rfc2822(seconds, offset)).as_bytes());
-    }
-    out.push(b'\n');
-    let body = usize::try_from(target)
-        .map_err(io::Error::other)?
-        .saturating_sub(out.len());
-    push_body(out, rng, body);
-    out.push(b'\n');
-    Ok(())
 }
 
 const fn zone(rng: &mut Rng) -> i64 {

@@ -257,6 +257,28 @@ body\n";
     }
 
     /// The corpus as one mailbox, each header block followed by a one-line body.
+    /// How a test reads a mailbox: rows per batch, and threads in the pool that reads them.
+    #[derive(Clone, Copy)]
+    struct Run {
+        /// Rows per batch.
+        batch_size: usize,
+        /// Threads in the pool.
+        threads: usize,
+    }
+
+    impl Run {
+        fn pipeline(self, columns: Vec<Column>) -> Arc<Pipeline> {
+            Arc::new(Pipeline::new(columns, self.batch_size))
+        }
+
+        fn pool(self) -> rayon::ThreadPool {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(self.threads)
+                .build()
+                .expect("thread pool is built")
+        }
+    }
+
     fn corpus_mbox() -> String {
         let mut mbox = String::new();
         for headers in RECEIVED_CORPUS {
@@ -517,18 +539,9 @@ body\n";
         Fixture::with(&contents)
     }
 
-    fn selected(
-        fixture: &Fixture,
-        selection: &Selection,
-        batch_size: usize,
-        threads: usize,
-    ) -> Vec<usize> {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("thread pool is built");
-        let pipeline = Arc::new(Pipeline::new(vec![Column::Position], batch_size));
-        pool.install(|| {
+    fn selected(fixture: &Fixture, selection: &Selection, run: Run) -> Vec<usize> {
+        let pipeline = run.pipeline(vec![Column::Position]);
+        run.pool().install(|| {
             OwnedRecordBatchReader::new(
                 Arc::clone(&pipeline),
                 Arc::clone(&fixture.mailbox),
@@ -554,18 +567,22 @@ body\n";
         let ranges = Selection::Ranges(vec![15..18, 2..5, 3..4, 7..7, 0..2]);
         let listed = Selection::Positions(vec![9, 9, 4, 3, 2, 19, 0, 1, 2]);
         for (batch_size, threads) in [(1, 1), (2, 3), (4, 2), (7, 4), (100, 2)] {
+            let run = Run {
+                batch_size,
+                threads,
+            };
             assert_eq!(
-                selected(&fixture, &Selection::All, batch_size, threads),
+                selected(&fixture, &Selection::All, run),
                 (0..20).collect::<Vec<_>>(),
                 "All yields every message at batch {batch_size}, {threads} threads"
             );
             assert_eq!(
-                selected(&fixture, &ranges, batch_size, threads),
+                selected(&fixture, &ranges, run),
                 [15, 16, 17, 2, 3, 4, 3, 0, 1],
                 "ranges keep their order and repeats at batch {batch_size}, {threads} threads"
             );
             assert_eq!(
-                selected(&fixture, &listed, batch_size, threads),
+                selected(&fixture, &listed, run),
                 [0, 1, 2, 3, 4, 9, 19],
                 "distinct ascending positions at batch {batch_size}, {threads} threads"
             );
@@ -676,60 +693,52 @@ body\n";
         ]
     }
 
-    /// The rows of every batch the reader for `selection` yields, read on `pool`.
+    /// The rows of every batch the reader for `selection` yields.
     fn read_selection(
-        pool: &rayon::ThreadPool,
         pipeline: &Arc<Pipeline>,
         fixture: &Fixture,
         selection: Selection,
     ) -> Vec<Vec<(u64, String)>> {
-        pool.install(|| {
-            reader_over(pipeline, fixture, selection)
-                .map(|batch| rows(&batch.expect("every batch is assembled")))
-                .collect()
-        })
+        reader_over(pipeline, fixture, selection)
+            .map(|batch| rows(&batch.expect("every batch is assembled")))
+            .collect()
     }
 
-    /// The rows single-batch extraction gives for `expected` positions, `batch_size` at a time.
-    fn extracted_rows(
+    /// The rows single-batch extraction gives for the `expected` positions of one batch.
+    fn extracted_batch(
         pipeline: &Pipeline,
         fixture: &Fixture,
         expected: &[usize],
-        batch_size: usize,
-    ) -> Vec<Vec<(u64, String)>> {
+    ) -> Vec<(u64, String)> {
         expected
-            .chunks(batch_size)
-            .map(|chunk| {
-                chunk
-                    .iter()
-                    .flat_map(|&position| {
-                        rows(
-                            &pipeline
-                                .extract(&fixture.mailbox, position..position.saturating_add(1))
-                                .expect("one message is extracted"),
-                        )
-                    })
-                    .collect()
+            .iter()
+            .flat_map(|&position| {
+                rows(
+                    &pipeline
+                        .extract(&fixture.mailbox, position..position.saturating_add(1))
+                        .expect("one message is extracted"),
+                )
             })
             .collect()
     }
 
-    /// Asserts that every selection over `fixture` read on `pool` yields the batches single-batch
-    /// extraction gives.
-    fn assert_batches_match(
-        pool: &rayon::ThreadPool,
-        fixture: &Fixture,
-        columns: &[Column],
-        batch_size: usize,
-    ) {
-        let pipeline = Arc::new(Pipeline::new(columns.to_vec(), batch_size));
+    /// Asserts that every selection over `fixture` read on a pool of `run.threads` yields the
+    /// batches single-batch extraction gives.
+    fn assert_batches_match(fixture: &Fixture, columns: &[Column], run: Run) {
+        let pipeline = run.pipeline(columns.to_vec());
+        let pool = run.pool();
         let count = fixture.mailbox.len();
         for (selection, expected) in selections(count) {
+            let extracted: Vec<_> = expected
+                .chunks(run.batch_size)
+                .map(|chunk| extracted_batch(&pipeline, fixture, chunk))
+                .collect();
             assert_eq!(
-                read_selection(pool, &pipeline, fixture, selection),
-                extracted_rows(&pipeline, fixture, &expected, batch_size),
-                "{} threads, batch size {batch_size}: batches match extraction",
-                pool.current_num_threads()
+                pool.install(|| read_selection(&pipeline, fixture, selection)),
+                extracted,
+                "{} threads, batch size {}: batches match extraction",
+                run.threads,
+                run.batch_size
             );
         }
     }
@@ -740,12 +749,12 @@ body\n";
         let fixture = numbered_mailbox(count);
         let columns = [Column::Position, Column::Subject];
         for threads in [1, 2, 5] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .expect("test thread pool builds");
             for batch_size in [1, 3, 8, 100] {
-                assert_batches_match(&pool, &fixture, &columns, batch_size);
+                let run = Run {
+                    batch_size,
+                    threads,
+                };
+                assert_batches_match(&fixture, &columns, run);
             }
         }
     }
