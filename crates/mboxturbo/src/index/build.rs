@@ -15,6 +15,7 @@ pub(crate) struct IndexBuild<'map> {
     source: &'map Mapped,
 }
 
+// Resets to normal advice rather than restoring an earlier policy: the mapping has no other policy.
 struct AdviseNormalOnDrop<'map>(&'map Mapped);
 
 struct Streamer<'sink> {
@@ -194,7 +195,6 @@ mod tests {
     use super::{BlockSize, IndexBuild, Writer};
     use crate::index::Fingerprint;
     use crate::mailbox::Mapped;
-    use crate::mapped_file::Advice;
     use crate::test_open;
     use crate::width::widen;
 
@@ -351,6 +351,7 @@ mod tests {
         }))
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_build_that_panics_mid_stream_still_ends_with_normal_advice() {
         let contents = dated_mailbox(10);
@@ -369,8 +370,36 @@ mod tests {
         let issued = source.issued();
         assert_eq!(
             issued.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
-            [Advice::Sequential, Advice::Normal],
+            [memmap2::Advice::Sequential, memmap2::Advice::Normal],
             "sequential advice is followed by normal advice even after a panic"
+        );
+        assert_eq!(
+            issued.last().map(|(_, range)| range.clone()),
+            Some(0..contents.len()),
+            "the closing advice covers the whole mapping"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_that_fails_mid_stream_still_ends_with_normal_advice() {
+        let contents = dated_mailbox(10);
+        let dir = TempDir::new().expect("a temporary directory is created");
+        let source = mapped(&dir, &contents);
+        let error = IndexBuild::new(&source)
+            .parallelism(Parallelism::Sequential)
+            .stream([vec![0], vec![contents.len() + 1]])
+            .expect_err("a start past the end fails the build partway");
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::InvalidData,
+            "the build failed after the sequential advice was issued"
+        );
+        let issued = source.issued();
+        assert_eq!(
+            issued.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+            [memmap2::Advice::Sequential, memmap2::Advice::Normal],
+            "sequential advice is followed by normal advice after a failed build"
         );
         assert_eq!(
             issued.last().map(|(_, range)| range.clone()),

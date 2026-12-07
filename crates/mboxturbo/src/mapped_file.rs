@@ -6,7 +6,7 @@
 use std::fs::File;
 use std::io;
 use std::ops::{Deref, Range};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::sync::Mutex;
 
 use memmap2::Mmap;
@@ -29,13 +29,14 @@ pub(crate) struct MappedFile {
     #[cfg(unix)]
     _sigbus: Registration,
     file: File,
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     issued: Mutex<Vec<IssuedAdvice>>,
     mmap: Mmap,
 }
 
-#[cfg(test)]
-type IssuedAdvice = (Advice, Range<usize>);
+// The value handed to the OS call, so a test sees what the mapping from `Advice` produced.
+#[cfg(all(test, unix))]
+type IssuedAdvice = (memmap2::Advice, Range<usize>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Advice {
@@ -65,8 +66,6 @@ impl MappedFile {
                 ),
             ));
         }
-        #[cfg(test)]
-        self.record(advice, range.clone());
         self.advise_os(advice, &range)
     }
 
@@ -78,6 +77,8 @@ impl MappedFile {
             Advice::Sequential => memmap2::Advice::Sequential,
             Advice::WillNeed => memmap2::Advice::WillNeed,
         };
+        #[cfg(test)]
+        self.record(os_advice, range.clone());
         self.mmap.advise_range(os_advice, range.start, range.len())
     }
 
@@ -95,8 +96,12 @@ impl MappedFile {
         &self.file
     }
 
-    #[cfg(test)]
-    pub(crate) fn issued(&self) -> Vec<(Advice, Range<usize>)> {
+    #[cfg(all(test, unix))]
+    #[expect(
+        clippy::expect_used,
+        reason = "test-only record; a poisoned lock means a test already panicked"
+    )]
+    pub(crate) fn issued(&self) -> Vec<IssuedAdvice> {
         self.issued
             .lock()
             .expect("the advice record is not poisoned")
@@ -127,13 +132,17 @@ impl MappedFile {
             _sigbus: sigbus::register(&file, &mmap),
             file,
             mmap,
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             issued: Mutex::new(Vec::new()),
         })
     }
 
-    #[cfg(test)]
-    fn record(&self, advice: Advice, range: Range<usize>) {
+    #[cfg(all(test, unix))]
+    #[expect(
+        clippy::expect_used,
+        reason = "test-only record; a poisoned lock means a test already panicked"
+    )]
+    fn record(&self, advice: memmap2::Advice, range: Range<usize>) {
         self.issued
             .lock()
             .expect("the advice record is not poisoned")
@@ -231,6 +240,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn advice_over_an_empty_or_inverted_range_is_refused() {
         let file = mapped(b"abcdef");
@@ -253,6 +263,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn every_advice_kind_is_accepted_over_a_range_inside_the_mapping() {
         let file = mapped(b"abcdef");
@@ -266,7 +277,17 @@ mod tests {
             file.advise(kind, 1..5)
                 .expect("an in-range advice request succeeds");
         }
-        let issued: Vec<Advice> = file.issued().into_iter().map(|(kind, _)| kind).collect();
-        assert_eq!(issued, kinds, "each request is issued in order");
+        let issued: Vec<memmap2::Advice> =
+            file.issued().into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(
+            issued,
+            [
+                memmap2::Advice::Normal,
+                memmap2::Advice::Random,
+                memmap2::Advice::Sequential,
+                memmap2::Advice::WillNeed,
+            ],
+            "each kind reaches the OS call as its own memmap2 advice, in order"
+        );
     }
 }
