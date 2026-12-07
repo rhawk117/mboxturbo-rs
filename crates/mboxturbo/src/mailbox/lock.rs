@@ -1,0 +1,196 @@
+use std::fs::File;
+#[cfg(unix)]
+use std::io;
+use std::path::Path;
+
+use crate::error::MboxTurboError;
+
+/// Whether an open mailbox holds the shared advisory locks that keep cooperating writers out.
+///
+/// On Unix, opening a mailbox takes a shared open-file-description lock (`F_OFD_SETLK`) and a
+/// shared `flock` lock on the mbox file and keeps both until the mailbox is dropped, so a mail
+/// delivery agent that locks the file exclusively with either call is refused while the mailbox
+/// is open. Advisory locks bind only writers that ask for them; a writer that takes no lock is not
+/// stopped, which is why [`Mailbox::verify_unchanged`](crate::Mailbox::verify_unchanged) exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LockState {
+    /// Both locks are held for as long as the mailbox lives.
+    Held,
+    /// The filesystem refused at least one of the two lock styles as unsupported (`ENOLCK`,
+    /// `EOPNOTSUPP`, `ENOTSUP` or `EINVAL`), so a writer using that style is not kept out. Always
+    /// the state on platforms other than Unix.
+    Unsupported,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    Busy,
+    Other,
+    Unsupported,
+}
+
+#[cfg(unix)]
+pub(crate) fn acquire(file: &File, path: &Path) -> Result<LockState, MboxTurboError> {
+    let description = settled(path, shared_ofd_lock(file))?;
+    let whole_file = settled(path, shared_flock(file))?;
+    if description == LockState::Held && whole_file == LockState::Held {
+        Ok(LockState::Held)
+    } else {
+        Ok(LockState::Unsupported)
+    }
+}
+
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "keeps the signature of the unix build, where another holder refuses the open; \
+              Windows sharing is handled separately"
+)]
+pub(crate) const fn acquire(_file: &File, _path: &Path) -> Result<LockState, MboxTurboError> {
+    Ok(LockState::Unsupported)
+}
+
+#[cfg(unix)]
+fn classify(errno: i32) -> Refusal {
+    if [libc::EAGAIN, libc::EWOULDBLOCK, libc::EACCES].contains(&errno) {
+        Refusal::Busy
+    } else if [libc::ENOLCK, libc::EOPNOTSUPP, libc::ENOTSUP, libc::EINVAL].contains(&errno) {
+        Refusal::Unsupported
+    } else {
+        Refusal::Other
+    }
+}
+
+#[cfg(unix)]
+fn settled(path: &Path, attempt: io::Result<()>) -> Result<LockState, MboxTurboError> {
+    let Err(source) = attempt else {
+        return Ok(LockState::Held);
+    };
+    match source.raw_os_error().map(classify) {
+        Some(Refusal::Unsupported) => Ok(LockState::Unsupported),
+        Some(Refusal::Busy) => Err(MboxTurboError::MailboxLocked {
+            path: path.to_path_buf(),
+            source,
+        }),
+        Some(Refusal::Other) | None => Err(MboxTurboError::io(path, source)),
+    }
+}
+
+#[cfg(unix)]
+fn shared_flock(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    #[expect(
+        unsafe_code,
+        reason = "flock takes a raw descriptor, which must stay open for the call; the borrowed \
+                  File keeps it open"
+    )]
+    // SAFETY: `file` is borrowed for the whole call, so its descriptor is open and valid.
+    let status = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(unix)]
+fn shared_ofd_lock(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    let request = libc::flock {
+        l_type: libc::c_short::try_from(libc::F_RDLCK).map_err(io::Error::other)?,
+        l_whence: libc::c_short::try_from(libc::SEEK_SET).map_err(io::Error::other)?,
+        l_start: 0,
+        l_len: 0,
+        // Open-file-description locks require a zero pid; the kernel rejects anything else.
+        l_pid: 0,
+    };
+    #[expect(
+        unsafe_code,
+        reason = "fcntl takes a raw descriptor and a pointer to a flock record, both of which \
+                  must stay valid for the call; the borrowed File and the local record do"
+    )]
+    // SAFETY: `file` is borrowed for the whole call, so its descriptor is open, and `request` is
+    // a fully initialised `flock` on this stack frame, which F_OFD_SETLK only reads.
+    let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &raw const request) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::io;
+    use std::path::Path;
+
+    use super::{LockState, Refusal, classify, settled};
+    use crate::error::MboxTurboError;
+
+    #[test]
+    fn a_held_lock_reports_held() {
+        let state = settled(Path::new("box.mbox"), Ok(())).expect("a granted lock settles");
+        assert_eq!(state, LockState::Held, "a granted lock is held");
+    }
+
+    #[test]
+    fn errnos_of_another_holder_are_busy() {
+        for errno in [libc::EAGAIN, libc::EWOULDBLOCK, libc::EACCES] {
+            assert_eq!(
+                classify(errno),
+                Refusal::Busy,
+                "errno {errno} means another description holds a conflicting lock"
+            );
+        }
+    }
+
+    #[test]
+    fn errnos_of_an_unsupporting_filesystem_are_unsupported() {
+        for errno in [libc::ENOLCK, libc::EOPNOTSUPP, libc::ENOTSUP, libc::EINVAL] {
+            assert_eq!(
+                classify(errno),
+                Refusal::Unsupported,
+                "errno {errno} means the filesystem cannot lock"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unsupported_lock_lets_the_open_continue() {
+        let refused = io::Error::from_raw_os_error(libc::ENOLCK);
+        let state = settled(Path::new("box.mbox"), Err(refused))
+            .expect("an unsupported lock does not fail the open");
+        assert_eq!(
+            state,
+            LockState::Unsupported,
+            "the open reports the lock as unsupported"
+        );
+    }
+
+    #[test]
+    fn a_busy_lock_fails_with_mailbox_locked_naming_the_file() {
+        let refused = io::Error::from_raw_os_error(libc::EAGAIN);
+        let error = settled(Path::new("box.mbox"), Err(refused))
+            .expect_err("a lock held by another description fails the open");
+        assert!(
+            matches!(&error, MboxTurboError::MailboxLocked { path, .. } if path == Path::new("box.mbox")),
+            "the error names the locked mailbox: {error:?}"
+        );
+    }
+
+    #[test]
+    fn any_other_errno_is_an_io_error() {
+        let refused = io::Error::from_raw_os_error(libc::EIO);
+        let error = settled(Path::new("box.mbox"), Err(refused))
+            .expect_err("an I/O failure fails the open");
+        assert!(
+            matches!(error, MboxTurboError::Io { .. }),
+            "an errno that is neither busy nor unsupported stays an I/O error: {error:?}"
+        );
+    }
+}

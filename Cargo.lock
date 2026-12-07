@@ -738,6 +738,7 @@ dependencies = [
  "arrow-ipc",
  "arrow-schema",
  "base64",
+ "libc",
  "mail-parser",
  "mboxturbo",
  "mboxturbo-headers",

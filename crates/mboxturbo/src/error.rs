@@ -180,6 +180,17 @@ pub enum MboxTurboError {
         /// What differed.
         change: MailboxChange,
     },
+    /// Another open file description holds an exclusive advisory lock on the mailbox file, as a
+    /// mail delivery agent does while it writes. Opening a mailbox never waits for the lock; try
+    /// again once the writer is done. Unix only.
+    #[error("mailbox {} is locked by a writer", path.display())]
+    MailboxLocked {
+        /// The mailbox file.
+        path: PathBuf,
+        /// The refusal the operating system returned.
+        #[source]
+        source: io::Error,
+    },
     /// Writing a Parquet file failed.
     #[error("cannot write Parquet file {}", path.display())]
     Parquet {

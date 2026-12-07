@@ -1,17 +1,20 @@
 mod builder;
 mod date_bounds;
+mod lock;
 pub(crate) mod selection;
 mod stability;
 
 use std::fs::File;
 use std::ops::{Deref, Range};
 use std::path::Path;
+#[cfg(test)]
 use std::time::SystemTime;
 
 use rayon::prelude::*;
 
 pub use self::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
 pub use self::date_bounds::DateBounds;
+pub use self::lock::LockState;
 pub use self::selection::Selection;
 use self::stability::Stability;
 use crate::error::MboxTurboError;
@@ -87,6 +90,7 @@ impl From<DateRange> for Selection {
 pub(crate) struct Mapped {
     contents: MappedFile,
     fingerprint: Fingerprint,
+    lock: LockState,
     stability: Stability,
 }
 
@@ -125,11 +129,14 @@ impl Mapped {
             .file()
             .metadata()
             .expect("the fixture file reports its metadata");
-        Self::watching(
-            mapped,
-            modified,
-            Stability::capture(&metadata, Path::new("")),
-        )
+        let lock = lock::acquire(mapped.file(), Path::new(""))
+            .expect("the fixture file takes the shared mailbox locks");
+        Self {
+            fingerprint: Fingerprint::new(&mapped, modified),
+            contents: mapped,
+            lock,
+            stability: Stability::capture(&metadata, Path::new("")),
+        }
     }
 
     #[expect(
@@ -138,6 +145,7 @@ impl Mapped {
     )]
     pub(crate) unsafe fn open(path: &Path) -> Result<Self, MboxTurboError> {
         let file = File::open(path).map_err(|source| MboxTurboError::io(path, source))?;
+        let lock = lock::acquire(&file, path)?;
         let metadata = file
             .metadata()
             .map_err(|source| MboxTurboError::io(path, source))?;
@@ -152,20 +160,16 @@ impl Mapped {
         // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
         let opened = unsafe { MappedFile::open_owned(file) };
         let mapped = opened.map_err(|source| MboxTurboError::io(path, source))?;
-        Ok(Self::watching(mapped, modified, stability))
+        Ok(Self {
+            fingerprint: Fingerprint::new(&mapped, modified),
+            contents: mapped,
+            lock,
+            stability,
+        })
     }
 
     pub(crate) fn verify_unchanged(&self) -> Result<(), MboxTurboError> {
         self.stability.verify(self.contents.file())
-    }
-
-    fn watching(mapped: MappedFile, modified: Option<SystemTime>, stability: Stability) -> Self {
-        let fingerprint = Fingerprint::new(&mapped, modified);
-        Self {
-            contents: mapped,
-            fingerprint,
-            stability,
-        }
     }
 
     pub(crate) const fn with_loaded(self, index: MessageIndex, source: IndexSource) -> Mailbox {
@@ -318,6 +322,15 @@ impl Mailbox {
         self.message_index().len()
     }
 
+    /// Whether this mailbox holds shared advisory locks on its mbox file, taken at open and
+    /// released when the mailbox is dropped. [`LockState::Unsupported`] means the filesystem
+    /// refused a lock style as unsupported, or the platform is not Unix, so a cooperating writer
+    /// using that style is not kept out; the open still succeeded.
+    #[must_use]
+    pub const fn lock_state(&self) -> LockState {
+        self.contents.lock
+    }
+
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
     pub fn message(&self, position: usize) -> Option<MboxMessage<'_>> {
@@ -351,7 +364,9 @@ impl Mailbox {
     ///
     /// # Errors
     ///
-    /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped.
+    /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped, and
+    /// [`MboxTurboError::MailboxLocked`] at once, without waiting, when a writer holds an
+    /// exclusive lock on it.
     ///
     /// # Safety
     ///
@@ -379,6 +394,7 @@ impl Mailbox {
     /// # Errors
     ///
     /// [`MboxTurboError::Io`] when either file cannot be read or the new index cannot be written,
+    /// [`MboxTurboError::MailboxLocked`] at once when a writer holds an exclusive lock on the mbox,
     /// and [`MboxTurboError::CorruptIndex`] when the header of `index_path` is damaged; that file
     /// is left in place for inspection rather than overwritten. Only the header is checked here:
     /// a damaged block is found by the first lookup that reaches it, which rescans the mailbox

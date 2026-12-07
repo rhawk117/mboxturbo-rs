@@ -54,6 +54,8 @@ pub(crate) fn into_py_err(py: Python<'_>, error: mboxturbo::MboxTurboError) -> P
         | mboxturbo::MboxTurboError::Parquet { .. }
         // Placeholder: a dedicated exception class comes with the mailbox-change handling.
         | mboxturbo::MboxTurboError::MailboxChanged { .. }
+        // Placeholder: a dedicated exception class comes with the mailbox-lock handling.
+        | mboxturbo::MboxTurboError::MailboxLocked { .. }
         | mboxturbo::MboxTurboError::PositionOutOfRange { .. }
         | mboxturbo::MboxTurboError::UnsupportedDestination { .. } => {
             MboxTurboError::new_err(message)

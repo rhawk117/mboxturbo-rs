@@ -39,6 +39,8 @@ pub(crate) fn error_code(stage: Stage, error: &MboxTurboError) -> u8 {
         },
         // Placeholder: a dedicated exit code comes with the mailbox-change handling.
         MboxTurboError::MailboxChanged { .. } => OTHER,
+        // Placeholder: a dedicated exit code comes with the mailbox-lock handling.
+        MboxTurboError::MailboxLocked { .. } => OTHER,
         // `MboxTurboError` is `#[non_exhaustive]`: a variant added later is "other" until named
         // above.
         _ => OTHER,

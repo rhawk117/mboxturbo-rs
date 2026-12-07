@@ -250,6 +250,11 @@ jobs:
       - name: Run CLI Tests
         run: cargo test -p mboxturbo-cli --locked
 
+      # The core tests run on Linux only; macOS has its own F_OFD_SETLK and flock semantics.
+      - name: Run Mailbox Locking Tests (macOS)
+        if: matrix.os == 'macos-15'
+        run: cargo test -p mboxturbo --test locking --locked
+
   workflow-narrator:
     name: 🔉 Workflow Narrator
     needs: [labeler, prek, rust-checks, python-checks, cli-install, cli-tests]

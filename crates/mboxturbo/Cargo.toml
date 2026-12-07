@@ -30,6 +30,9 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [features]
 # Exposes `Filter::headers_collected`, a per-message counter the tests read; off by default.
 test-probes = []
