@@ -140,20 +140,37 @@ impl MailboxBuilder {
     ///
     /// # Errors
     ///
-    /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped. With
-    /// [`IndexPolicy::Path`], also when the index file cannot be read or the rebuilt index
-    /// cannot be written, and [`MboxTurboError::CorruptIndex`] when its header is damaged. The
-    /// sidecar and memory policies never fail on the index.
-    pub fn open<P>(&self, path: P) -> Result<Mailbox, MboxTurboError>
+    /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped, and
+    /// [`MboxTurboError::MailboxLocked`] at once, without waiting, when a writer holds an
+    /// exclusive lock on it. With [`IndexPolicy::Path`], also when the index file cannot be read
+    /// or the rebuilt index cannot be written, and [`MboxTurboError::CorruptIndex`] when its
+    /// header is damaged. The sidecar and memory policies never fail on the index.
+    ///
+    /// # Safety
+    ///
+    /// The file at `path` must not be written to or truncated by this or any other process
+    /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
+    /// file in place, so a concurrent change is undefined behavior.
+    ///
+    /// The same holds for the index sidecar the open maps: the default `<path>.mbxidx` or the
+    /// file under [`IndexPolicy::Path`]. What is detected and what ends the process with the
+    /// SIGBUS handler's message is described under "File stability" in the
+    /// [crate documentation](crate).
+    #[expect(
+        unsafe_code,
+        reason = "the caller promises the files stay unchanged while the mailbox lives"
+    )]
+    pub unsafe fn open<P>(&self, path: P) -> Result<Mailbox, MboxTurboError>
     where
         P: AsRef<Path>,
     {
         let mbox = path.as_ref();
-        let mapped = Mapped::open(mbox)?;
+        // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
+        let mapped = unsafe { Mapped::open(mbox) }?;
         let opened = match &self.policy {
             IndexPolicy::Memory => {
                 let index = mapped.build(self.block_size);
-                Ok(mapped.with_index(index, IndexSource::Memory, IndexOrigin::Rebuilt))
+                Ok(mapped.with_rebuilt(index, IndexSource::Memory))
             },
             IndexPolicy::Path(index_path) => self.open_at(mapped, index_path),
             IndexPolicy::Sidecar => self.open_sidecar(mapped, mbox),
@@ -164,11 +181,11 @@ impl MailboxBuilder {
     fn open_at(&self, mapped: Mapped, index_path: &Path) -> Result<Mailbox, MboxTurboError> {
         let source = IndexSource::File(index_path.to_path_buf());
         match mapped.load(index_path) {
-            Ok(index) => Ok(mapped.with_index(index, source, IndexOrigin::Loaded)),
+            Ok(index) => Ok(mapped.with_loaded(index, source)),
             Err(error) if error.calls_for_rebuild() => {
                 let index = mapped.build(self.block_size);
                 index.save(index_path)?;
-                Ok(mapped.with_index(index, source, IndexOrigin::Rebuilt))
+                Ok(mapped.with_rebuilt(index, source))
             },
             Err(error) => Err(error),
         }
@@ -181,7 +198,7 @@ impl MailboxBuilder {
         // sidecar is a cache, and a refused one is replaced below.
         if let Ok(index) = mapped.load_sidecar(sidecar, mbox) {
             let source = IndexSource::File(sidecar.to_path_buf());
-            return Ok(mapped.with_index(index, source, IndexOrigin::Loaded));
+            return Ok(mapped.with_loaded(index, source));
         }
         let index = mapped.build(self.block_size);
         let source = match index.save(sidecar) {
@@ -189,7 +206,7 @@ impl MailboxBuilder {
             Err(MboxTurboError::Io { .. }) => IndexSource::Memory,
             Err(error) => return Err(error),
         };
-        Ok(mapped.with_index(index, source, IndexOrigin::Rebuilt))
+        Ok(mapped.with_rebuilt(index, source))
     }
 }
 
@@ -205,7 +222,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{BlockSize, IndexPolicy, IndexSource, MailboxBuilder, sidecar_path};
-    use crate::Mailbox;
+    use crate::test_open;
 
     const MBOX: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\nSubject: one\n\nbody\n\
 From b@example.com Tue Jan  2 00:00:00 2024\nSubject: two\n\nbody\n\
@@ -246,7 +263,7 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
     fn open_leaves_a_sidecar_that_the_next_open_serves() {
         let (_directory, path) = fixture();
         let sidecar = sidecar_path(&path);
-        let first = Mailbox::open(&path).expect("first open succeeds");
+        let first = test_open::open(&path).expect("first open succeeds");
         assert_eq!(
             first.index_source(),
             IndexSource::File(sidecar.clone()),
@@ -254,7 +271,7 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
         );
         assert!(sidecar.is_file(), "the sidecar exists after the first open");
         let before = fs::read(&sidecar).expect("sidecar is read");
-        let second = Mailbox::open(&path).expect("second open succeeds");
+        let second = test_open::open(&path).expect("second open succeeds");
         assert_eq!(
             second.index_source(),
             IndexSource::File(sidecar.clone()),
@@ -275,10 +292,10 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
 
         let (_directory, path) = fixture();
         let sidecar = sidecar_path(&path);
-        let _first = Mailbox::open(&path).expect("first open succeeds");
+        let _first = test_open::open(&path).expect("first open succeeds");
         let inode = |file: &Path| fs::metadata(file).expect("sidecar has metadata").ino();
         let written = inode(&sidecar);
-        let _second = Mailbox::open(&path).expect("second open succeeds");
+        let _second = test_open::open(&path).expect("second open succeeds");
         assert_eq!(
             inode(&sidecar),
             written,
@@ -293,11 +310,11 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
 
         let (directory, path) = fixture();
         let sidecar = sidecar_path(&path);
-        let _first = Mailbox::open(&path).expect("first open writes a valid sidecar");
+        let _first = test_open::open(&path).expect("first open writes a valid sidecar");
         let target = directory.path().join("elsewhere.idx");
         fs::rename(&sidecar, &target).expect("the valid sidecar is moved aside");
         symlink(&target, &sidecar).expect("the sidecar becomes a symlink");
-        let _second = Mailbox::open(&path).expect("a symlinked sidecar still opens");
+        let _second = test_open::open(&path).expect("a symlinked sidecar still opens");
         assert!(
             fs::symlink_metadata(&sidecar)
                 .expect("sidecar has metadata")
@@ -324,7 +341,7 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
         let (sender, receiver) = mpsc::channel();
         let owned = path;
         let worker = thread::spawn(move || {
-            let count = Mailbox::open(&owned)
+            let count = test_open::open(&owned)
                 .expect("a FIFO sidecar still opens")
                 .len();
             sender
@@ -360,7 +377,7 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
             fs::remove_file(&probe).expect("probe file is removed");
             return;
         }
-        let mailbox = Mailbox::open(&path).expect("a read-only directory still opens");
+        let mailbox = test_open::open(&path).expect("a read-only directory still opens");
         assert_eq!(
             mailbox.index_source(),
             IndexSource::Memory,
@@ -377,10 +394,9 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
     #[test]
     fn the_memory_policy_never_writes() {
         let (directory, path) = fixture();
-        let mailbox = MailboxBuilder::new()
-            .index(IndexPolicy::Memory)
-            .open(&path)
-            .expect("memory policy opens");
+        let mailbox =
+            test_open::open_with(&MailboxBuilder::new().index(IndexPolicy::Memory), &path)
+                .expect("memory policy opens");
         assert_eq!(
             mailbox.index_source(),
             IndexSource::Memory,
@@ -398,10 +414,11 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
     fn the_path_policy_writes_the_given_path() {
         let (directory, path) = fixture();
         let index_path = directory.path().join("named.idx");
-        let mailbox = MailboxBuilder::new()
-            .index(IndexPolicy::Path(index_path.clone()))
-            .open(&path)
-            .expect("path policy opens");
+        let mailbox = test_open::open_with(
+            &MailboxBuilder::new().index(IndexPolicy::Path(index_path.clone())),
+            &path,
+        )
+        .expect("path policy opens");
         assert_eq!(
             mailbox.index_source(),
             IndexSource::File(index_path.clone()),
@@ -412,7 +429,7 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
             vec!["mail.mbox".to_owned(), "named.idx".to_owned()],
             "only the named index is written, with no sidecar"
         );
-        let reopened = Mailbox::open_cached(&path, &index_path).expect("named index reopens");
+        let reopened = test_open::open_cached(&path, &index_path).expect("named index reopens");
         assert_eq!(reopened.len(), 3, "the written index serves every message");
     }
 
@@ -421,11 +438,13 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
         let (directory, path) = fixture();
         let index_path = directory.path().join("blocks.idx");
         let size = BlockSize::new(1024).expect("1024 is a valid block size");
-        let _mailbox = MailboxBuilder::new()
-            .index(IndexPolicy::Path(index_path.clone()))
-            .block_size(size)
-            .open(&path)
-            .expect("builder opens with a block size");
+        let _mailbox = test_open::open_with(
+            &MailboxBuilder::new()
+                .index(IndexPolicy::Path(index_path.clone()))
+                .block_size(size),
+            &path,
+        )
+        .expect("builder opens with a block size");
         let bytes = fs::read(&index_path).expect("index file is read");
         assert_eq!(
             bytes.get(12),
@@ -448,7 +467,7 @@ From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nbody\n";
         fs::write(&target, b"not an index").expect("target is written");
         let sidecar = sidecar_path(&path);
         symlink(&target, &sidecar).expect("symlink is created");
-        let mailbox = Mailbox::open(&path).expect("open replaces the link");
+        let mailbox = test_open::open(&path).expect("open replaces the link");
         assert_eq!(
             mailbox.index_source(),
             IndexSource::File(sidecar.clone()),

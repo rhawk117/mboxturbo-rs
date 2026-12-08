@@ -139,11 +139,8 @@ impl<'tok> Cursor<'tok> {
         Some(number)
     }
 
-    fn numeric_zone(&mut self, token: &Token<'_>, sign: Sign) -> Option<i16> {
+    fn numeric_zone(&mut self, offset: usize, (sign, digits): (Sign, &[u8])) -> Option<i16> {
         self.bump();
-        let offset = token.offset();
-        let text = token.text().as_bytes();
-        let digits = slice_checked(text, offset, 1..text.len(), &mut self.issues);
         let digits_offset = offset.saturating_add(1);
         let pieces = match digits.len() {
             4 => number_of(digits.get(..2)?, digits_offset).zip(Some(number_of(
@@ -247,9 +244,13 @@ impl<'tok> Cursor<'tok> {
         let Some(token) = self.peek().filter(|word| word.kind() == TokenKind::Atom) else {
             return Some(self.assume_zone(self.end));
         };
-        let first = token.text().bytes().next().and_then(Sign::of);
-        if let Some(sign) = first {
-            return self.numeric_zone(token, sign);
+        let numeric = token
+            .text()
+            .as_bytes()
+            .split_first()
+            .and_then(|(&byte, digits)| Sign::of(byte).zip(Some(digits)));
+        if let Some(signed) = numeric {
+            return self.numeric_zone(token.offset(), signed);
         }
         self.bump();
         let text = token.text();
@@ -384,7 +385,6 @@ impl<'src> Raw<'src> {
         self.skip_space();
         let rest = slice_checked(
             self.value,
-            0,
             self.position..self.value.len(),
             &mut self.issues,
         );
@@ -555,7 +555,7 @@ fn clean_fields(value: &[u8], issues: &mut Vec<Issue>) -> Option<Fields> {
 fn clean_date(rest: &mut &[u8], issues: &mut Vec<Issue>) -> Option<(Number, i16, i16)> {
     let day_width = if rest.get(1) == Some(&b' ') { 1 } else { 2 };
     let day = day_of(issues, clean_number(rest, day_width, b' ')?)?;
-    let month = clean_name(rest, &MONTHS, 1, b' ')?;
+    let month = clean_name(take(rest, 3, b' ')?, &MONTHS, 1)?;
     let year = widen_year(issues, clean_number(rest, 4, b' ')?)?;
     Some((day, month, year))
 }
@@ -574,8 +574,7 @@ fn clean_clock(mut rest: &[u8], issues: &mut Vec<Issue>) -> Option<(Time, i16)> 
     ))
 }
 
-fn clean_name(rest: &mut &[u8], table: &[&str], first: i16, end: u8) -> Option<i16> {
-    let name = take(rest, 3, end)?;
+fn clean_name(name: &[u8], table: &[&str], first: i16) -> Option<i16> {
     table
         .iter()
         .zip(first..)
@@ -599,7 +598,7 @@ fn clean_minute(rest: &mut &[u8], issues: &mut Vec<Issue>) -> Option<(i16, i16)>
 }
 
 fn clean_weekday(rest: &mut &[u8]) -> Option<Weekday> {
-    let value = clean_name(rest, &WEEKDAYS, 0, b',')?;
+    let value = clean_name(take(rest, 3, b',')?, &WEEKDAYS, 0)?;
     *rest = rest.strip_prefix(b" ")?;
     Some(Weekday { offset: 0, value })
 }

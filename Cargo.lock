@@ -738,6 +738,7 @@ dependencies = [
  "arrow-ipc",
  "arrow-schema",
  "base64",
+ "libc",
  "mail-parser",
  "mboxturbo",
  "mboxturbo-headers",
@@ -747,7 +748,6 @@ dependencies = [
  "proptest",
  "rayon",
  "regex",
- "self_cell",
  "serde",
  "serde_json",
  "sha2",
@@ -787,6 +787,8 @@ dependencies = [
  "arrow-schema",
  "mboxturbo",
  "pyo3",
+ "rayon",
+ "self_cell",
 ]
 
 [[package]]

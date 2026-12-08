@@ -95,6 +95,10 @@ fn null_raw_error(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::sync::Arc;
 

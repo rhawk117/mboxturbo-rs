@@ -1,76 +1,136 @@
 use std::iter;
 use std::ops::Range;
-use std::sync::Arc;
 
 use crate::error::MboxTurboError;
 
-/// The message positions a [`BatchReader`](crate::BatchReader) yields, in the order given.
+/// The message positions a [`OwnedRecordBatchReader`](crate::OwnedRecordBatchReader) yields, in the
+/// order given.
 ///
 /// Positions are zero-based message indexes. A selection is validated against the mailbox
-/// length up front by [`Pipeline::select`](crate::Pipeline::select).
+/// length up front by [`OwnedRecordBatchReader::new`](crate::OwnedRecordBatchReader::new).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Selection {
     /// Every message, in mailbox order.
     All,
-    /// Exactly these positions, in this order; repeats and descending order are kept.
+    /// Exactly these positions, each once, in ascending mailbox order.
+    ///
+    /// The positions may be given in any order and may repeat; repeats collapse, so the
+    /// selection size counts distinct positions. A position past the end of the mailbox is
+    /// reported as [`PositionOutOfRange`](crate::MboxTurboError::PositionOutOfRange), naming the
+    /// first such position in the order given, before any message is read.
     Positions(Vec<usize>),
     /// The positions of each range in turn; empty ranges contribute nothing and ranges may
     /// repeat or descend relative to one another.
     Ranges(Vec<Range<usize>>),
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct Plan {
-    run: usize,
-    runs: Arc<[Range<usize>]>,
-    total: usize,
+#[derive(Debug)]
+pub(crate) enum SelectedMessages {
+    All(usize),
+    Positions(Vec<usize>),
+    Ranges(Vec<Range<usize>>),
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BatchCursor {
+    at: usize,
     within: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct Plan {
+    cursor: BatchCursor,
+    selected: SelectedMessages,
+    total: usize,
 }
 
 impl Selection {
     pub(crate) fn plan(self, len: usize) -> Result<Plan, MboxTurboError> {
-        let runs = match self {
-            Self::All => return Ok(Plan::whole(len)),
-            Self::Ranges(ranges) => checked_ranges(ranges, len)?,
-            Self::Positions(positions) => checked_positions(&positions, len)?,
+        let selected = match self {
+            Self::All => SelectedMessages::All(len),
+            Self::Ranges(ranges) => SelectedMessages::Ranges(checked_ranges(ranges, len)?),
+            Self::Positions(positions) => {
+                SelectedMessages::Positions(checked_positions(positions, len)?)
+            },
         };
-        Ok(Plan::new(runs))
+        Ok(Plan::new(selected))
+    }
+}
+
+impl SelectedMessages {
+    fn total(&self) -> usize {
+        match self {
+            Self::All(len) => *len,
+            Self::Positions(positions) => positions.len(),
+            Self::Ranges(ranges) => ranges.iter().map(Range::len).fold(0, usize::saturating_add),
+        }
     }
 }
 
 impl Plan {
-    fn new(candidates: impl IntoIterator<Item = Range<usize>>) -> Self {
-        let runs: Arc<[Range<usize>]> = candidates
-            .into_iter()
-            .filter(|run| !run.is_empty())
-            .collect();
-        let total = runs.iter().map(Range::len).fold(0, usize::saturating_add);
+    fn new(selected: SelectedMessages) -> Self {
         Self {
-            within: 0,
-            run: 0,
-            runs,
-            total,
+            cursor: BatchCursor::default(),
+            total: selected.total(),
+            selected,
         }
     }
 
+    pub(crate) fn peek(&self, count: usize) -> Vec<Range<usize>> {
+        let mut ahead = self.cursor;
+        ahead.take(&self.selected, count)
+    }
+
     pub(crate) fn take(&mut self, count: usize) -> Vec<Range<usize>> {
+        self.cursor.take(&self.selected, count)
+    }
+
+    pub(crate) const fn total(&self) -> usize {
+        self.total
+    }
+
+    #[cfg(test)]
+    pub(crate) fn whole(len: usize) -> Self {
+        Self::new(SelectedMessages::All(len))
+    }
+}
+
+impl BatchCursor {
+    pub(crate) fn take(&mut self, selected: &SelectedMessages, count: usize) -> Vec<Range<usize>> {
+        match selected {
+            SelectedMessages::All(len) => self.take_whole(*len, count),
+            SelectedMessages::Positions(positions) => self.take_positions(positions, count),
+            SelectedMessages::Ranges(ranges) => self.take_ranges(ranges, count),
+        }
+    }
+
+    fn take_positions(&mut self, positions: &[usize], count: usize) -> Vec<Range<usize>> {
+        let mut taken: Vec<Range<usize>> = Vec::new();
+        let rest = positions.get(self.at..).unwrap_or(&[]);
+        for &position in rest.iter().take(count) {
+            push_merged(&mut taken, position, position.saturating_add(1));
+            self.at = self.at.saturating_add(1);
+        }
+        taken
+    }
+
+    fn take_ranges(&mut self, ranges: &[Range<usize>], count: usize) -> Vec<Range<usize>> {
         let mut taken: Vec<Range<usize>> = Vec::new();
         let mut remaining = count;
         while remaining > 0 {
-            let Some(run) = self.runs.get(self.run) else {
+            let Some(run) = ranges.get(self.at) else {
                 break;
             };
             let start = run.start.saturating_add(self.within);
             let step = run.end.saturating_sub(start).min(remaining);
             let end = start.saturating_add(step);
-            match taken.last_mut() {
-                Some(last) if last.end == start => last.end = end,
-                _ => taken.push(start..end),
+            if step > 0 {
+                push_merged(&mut taken, start, end);
             }
             remaining = remaining.saturating_sub(step);
-            if end == run.end {
-                self.run = self.run.saturating_add(1);
+            if end >= run.end {
+                self.at = self.at.saturating_add(1);
                 self.within = 0;
             } else {
                 self.within = self.within.saturating_add(step);
@@ -79,12 +139,20 @@ impl Plan {
         taken
     }
 
-    pub(crate) const fn total(&self) -> usize {
-        self.total
+    fn take_whole(&mut self, len: usize, count: usize) -> Vec<Range<usize>> {
+        let start = self.at.min(len);
+        let end = start.saturating_add(count).min(len);
+        self.at = end;
+        iter::once(start..end)
+            .filter(|run| !run.is_empty())
+            .collect()
     }
+}
 
-    pub(crate) fn whole(len: usize) -> Self {
-        Self::new(iter::once(0..len))
+fn push_merged(taken: &mut Vec<Range<usize>>, start: usize, end: usize) {
+    match taken.last_mut() {
+        Some(last) if last.end == start => last.end = end,
+        _ => taken.push(start..end),
     }
 }
 
@@ -103,19 +171,15 @@ fn checked_ranges(
     )
 }
 
-fn checked_positions(positions: &[usize], len: usize) -> Result<Vec<Range<usize>>, MboxTurboError> {
+fn checked_positions(mut positions: Vec<usize>, len: usize) -> Result<Vec<usize>, MboxTurboError> {
     if let Some(&position) = positions.iter().find(|&&position| position >= len) {
         return Err(MboxTurboError::PositionOutOfRange { position, len });
     }
-    let mut runs: Vec<Range<usize>> = Vec::new();
-    for &position in positions {
-        let next = position.saturating_add(1);
-        match runs.last_mut() {
-            Some(last) if last.end == position => last.end = next,
-            _ => runs.push(position..next),
-        }
+    if !positions.is_sorted_by(|left, right| left < right) {
+        positions.sort_unstable();
+        positions.dedup();
     }
-    Ok(runs)
+    Ok(positions)
 }
 
 #[cfg(test)]
@@ -132,6 +196,19 @@ mod tests {
         assert_eq!(plan.take(3), [5..7, 2..3], "a batch may span two runs");
         assert_eq!(plan.take(9), [3..4, 7..9], "the rest, shorter than asked");
         assert!(plan.take(1).is_empty(), "nothing is left");
+    }
+
+    #[test]
+    fn positions_out_of_order_and_repeated_fold_into_distinct_ascending_runs() {
+        let mut plan = Selection::Positions(vec![9, 9, 4, 3, 2, 0, 1, 2])
+            .plan(10)
+            .expect("positions are within the mailbox");
+        assert_eq!(plan.total(), 6, "0-4 and 9 are six distinct positions");
+        assert_eq!(
+            plan.take(9),
+            [0..5, 9..10],
+            "runs ascend with repeats collapsed"
+        );
     }
 
     #[test]

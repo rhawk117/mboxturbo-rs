@@ -2,11 +2,42 @@
 //!
 //! [`Mailbox`] maps an mbox file read-only, finds every message boundary with a SIMD scan
 //! split across threads, and hands out raw slices or lazily parsed [`MboxMessage`]s that borrow
-//! straight from the mapping. An [`Index`] can be saved and reloaded; a [`Fingerprint`] ties
-//! it to the exact mailbox it was built from.
+//! straight from the mapping, so a message cannot outlive the [`Mailbox`] it came from. A
+//! [`MessageIndex`] can be saved and reloaded; a [`Fingerprint`] ties it to the exact mailbox it
+//! was built from.
 //!
-//! The mailbox file must not be modified or truncated while a [`Mailbox`] or any [`MboxMessage`]
-//! taken from it is alive: the bytes are memory-mapped, not copied.
+//! The mailbox file must not be modified or truncated while a [`Mailbox`] is alive: the bytes are
+//! memory-mapped, not copied, and every [`MboxMessage`] borrows them from its mailbox.
+//!
+//! # File stability
+//!
+//! What mboxturbo does when the mbox or its index changes while it reads them:
+//!
+//! - **Locks refuse cooperating writers at open.** On Unix, opening takes a shared
+//!   open-file-description lock and a shared `flock` lock; on Windows the file is opened with the
+//!   read-only share mode. A writer that already holds the file exclusively makes the open fail at
+//!   once with [`MboxTurboError::MailboxLocked`]. The locks are held until the last owner of the
+//!   mapping drops, and they bind only writers that ask for them.
+//! - **Changes are detected, not prevented.** [`Mailbox::verify_unchanged`] and the checks before
+//!   and after each batch in export, the Arrow stream and the filter return
+//!   [`MboxTurboError::MailboxChanged`] when the length, modification time, change time,
+//!   permissions or the file behind the path differ from what was opened. Unix compares all of
+//!   these; Windows compares the length and the modification time.
+//! - **A truncation or read error can still crash the process.** When a read reaches truncated or
+//!   unreadable bytes before a check does, the process prints `mboxturbo: <path> was truncated or
+//!   could not be read while it was being read; the process cannot continue` and dies by SIGBUS. On
+//!   Unix a process-wide SIGBUS handler, installed at the first open, prints that line and forwards
+//!   every other SIGBUS to the handler that was installed before it. On Unix other than Linux,
+//!   Android and Apple the line names "the file mapped from descriptor N" instead of a path.
+//! - **The index.** This crate replaces an index file only by renaming a new file over it, which is
+//!   safe for a mailbox that has the old one mapped. Modifying either file in place is not safe,
+//!   whichever one it is.
+//! - **Borrows are the caller's contract.** The `&[u8]` slices and [`MboxMessage`] views a mailbox
+//!   hands out are never checked; keeping the files unchanged while they live is the caller's
+//!   promise to keep.
+//!
+//! If live mailboxes become a target, the upgrade path is to map a reflink or copy-on-write
+//! clone of the file instead of the file itself.
 #![expect(
     clippy::redundant_pub_crate,
     reason = "contradicts rustc's unreachable_pub, which is the lint this workspace keeps"
@@ -17,33 +48,88 @@
               uses syn 3"
 )]
 
+mod arrow_handle;
 mod columns;
 mod error;
 mod export;
 pub mod filter;
-mod hint;
 mod index;
 mod mailbox;
-mod mapping;
+mod mapped_file;
 pub mod message;
 pub mod pipeline;
+#[cfg(unix)]
+mod sigbus;
 pub mod sink;
 mod structured;
 mod width;
 
 pub use columns::{Column, UnknownColumn};
-pub use error::{Corruption, MboxTurboError, PredicateFault};
-pub use export::{CancelToken, Export, Exporter, Progress};
+pub use error::{Corruption, MailboxChange, MboxTurboError, PredicateFault};
+pub use export::borrowed::Export;
+pub use export::{CancelToken, Exporter, Progress};
 pub use filter::{DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod};
-pub use index::{BlockSize, Fingerprint, Index, IndexBytes};
+pub use index::{BlockSize, Fingerprint, IndexBytes, MessageIndex, MessageIndexView};
 pub use mailbox::{
-    BoundaryCheck, DateRange, IndexOrigin, IndexPolicy, IndexSource, Mailbox, MailboxBuilder,
-    ParsedBatch,
+    BoundaryCheck, DateRange, IndexOrigin, IndexPolicy, IndexSource, LockState, Mailbox,
+    MailboxBuilder, ParsedBatch,
 };
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{Address, Attachment, MboxMessage, Timestamp};
-pub use pipeline::{BatchReader, Compression, Pipeline};
+pub use pipeline::{Compression, Extraction, OwnedRecordBatchReader, Pipeline};
 pub use sink::{
     CsvExporter, Destination, DestinationKind, DestinationSink, EmlExporter, ExportSummary,
     FormulaEscaping, IpcExporter, JsonlExporter, MboxExporter, Overwrite, ParquetExporter, Staged,
 };
+
+#[cfg(test)]
+mod test_open {
+    use std::fs::File;
+    use std::path::Path;
+
+    use crate::error::MboxTurboError;
+    use crate::mailbox::{Mailbox, MailboxBuilder};
+    use crate::mapped_file::MappedFile;
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary files and never writes them while the mailbox lives"
+    )]
+    pub(crate) fn open_cached(
+        path: impl AsRef<Path>,
+        index_path: impl AsRef<Path>,
+    ) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary files are not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open_cached(path, index_path) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    pub(crate) fn open_with(
+        builder: &MailboxBuilder,
+        path: impl AsRef<Path>,
+    ) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { builder.open(path) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary file and never writes it while the map lives"
+    )]
+    pub(crate) fn map(file: &File) -> MappedFile {
+        // SAFETY: the test's temporary file is not written or truncated while the map lives.
+        unsafe { MappedFile::open(file) }.expect("the fixture maps")
+    }
+}

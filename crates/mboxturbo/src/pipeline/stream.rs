@@ -1,13 +1,21 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+#[expect(
+    clippy::disallowed_types,
+    reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
+)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, TryRecvError, sync_channel};
 use std::thread;
 
 #[derive(Debug)]
-pub(crate) struct Ordered<T> {
+pub(crate) struct OrderedJobQueue<T> {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
+    )]
     cancelled: Arc<AtomicBool>,
     pending: VecDeque<PendingJob<T>>,
     submitted: usize,
@@ -17,11 +25,15 @@ type JobOutcome<T> = Result<T, Box<dyn Any + Send>>;
 
 type PendingJob<T> = (usize, Receiver<JobOutcome<T>>);
 
-impl<T: Send + 'static> Ordered<T> {
+impl<T: Send + 'static> OrderedJobQueue<T> {
     pub(crate) fn in_flight(&self) -> usize {
         self.pending.len()
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
+    )]
     pub(crate) fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -43,6 +55,10 @@ impl<T: Send + 'static> Ordered<T> {
         }
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
+    )]
     pub(crate) fn submit<F>(&mut self, job: F)
     where
         F: FnOnce() -> T + Send + 'static,
@@ -55,7 +71,7 @@ impl<T: Send + 'static> Ordered<T> {
             }
             #[expect(
                 clippy::disallowed_methods,
-                reason = "rayon::spawn aborts on a panic; Ordered::next re-raises the payload"
+                reason = "rayon::spawn aborts on a panic; OrderedJobQueue::next re-raises it"
             )]
             let outcome = catch_unwind(AssertUnwindSafe(job));
             // The channel holds one result, so the send never blocks; it fails only when the
@@ -67,7 +83,7 @@ impl<T: Send + 'static> Ordered<T> {
     }
 }
 
-impl<T> Drop for Ordered<T> {
+impl<T> Drop for OrderedJobQueue<T> {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
@@ -91,6 +107,10 @@ fn wait_for<T>(receiver: &Receiver<JobOutcome<T>>) -> Result<JobOutcome<T>, Recv
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::panic::panic_any;
     use std::sync::Mutex;
@@ -113,7 +133,7 @@ mod tests {
     fn the_first_result_is_returned_while_a_later_job_is_still_running() {
         let pool = pool(2);
         let (release, released) = channel::<()>();
-        let mut stream = Ordered::new();
+        let mut stream = OrderedJobQueue::new();
         pool.install(|| {
             stream.submit(|| 0_u32);
             stream.submit(move || {
@@ -137,7 +157,7 @@ mod tests {
     fn results_keep_submission_order_when_later_jobs_finish_first() {
         let pool = pool(2);
         let (release, released) = channel::<()>();
-        let mut stream = Ordered::new();
+        let mut stream = OrderedJobQueue::new();
         pool.install(|| {
             stream.submit(move || {
                 released
@@ -155,11 +175,11 @@ mod tests {
     #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test observes the panic Ordered::next re-raises"
+        reason = "the test observes the panic OrderedJobQueue::next re-raises"
     )]
     fn a_job_panic_is_re_raised_by_next_and_the_stream_still_drops_cleanly() {
         let pool = pool(2);
-        let mut stream = Ordered::new();
+        let mut stream = OrderedJobQueue::new();
         pool.install(|| {
             stream.submit(|| 0_u32);
             stream.submit(|| -> u32 { panic_any("job two failed") });
@@ -189,11 +209,11 @@ mod tests {
     #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test observes the panic Ordered::next raises for a job that sent nothing"
+        reason = "the test observes the panic OrderedJobQueue::next raises for a silent job"
     )]
     fn a_job_that_ends_without_a_result_panics_next_instead_of_ending_the_stream() {
         let pool = pool(1);
-        let mut stream = Ordered::new();
+        let mut stream = OrderedJobQueue::new();
         pool.install(|| stream.submit(|| 0_u32));
         assert_eq!(
             stream.next(),
@@ -236,7 +256,7 @@ mod tests {
         let ran = Arc::new(AtomicUsize::new(0));
         let (release, held) = channel::<()>();
         let (started_sender, started) = channel::<()>();
-        let mut stream = Ordered::new();
+        let mut stream = OrderedJobQueue::new();
         let gate = Arc::new(Mutex::new(held));
         pool.install(|| {
             for _ in 0..9_u8 {

@@ -1,12 +1,16 @@
 //! The JSONL sink writes one JSON object per selected message, decoding to the same values a
 //! select of the same columns yields, and leaves nothing behind when an export stops early.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 mod exporters;
 
 #[cfg(test)]
 mod export_jsonl {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use arrow_array::cast::AsArray as _;
@@ -18,7 +22,7 @@ mod export_jsonl {
     use mail_parser::DateTime;
     use mboxturbo::{
         CancelToken, Column, Destination, Export, Exporter as _, JsonlExporter, Mailbox,
-        MboxTurboError, Overwrite, Pipeline, Selection,
+        MboxTurboError, Overwrite, OwnedRecordBatchReader, Pipeline, Selection,
     };
     use serde_json::{Map, Value};
     use tempfile::TempDir;
@@ -54,12 +58,12 @@ mod export_jsonl {
     }
 
     impl Fixture {
-        fn export(&self, columns: Vec<Column>, destination: Destination) -> Export {
-            Export::new(
-                Arc::new(Pipeline::new(columns, BATCH_SIZE)),
-                Arc::clone(&self.mailbox),
-                destination,
-            )
+        fn export<'run>(
+            &'run self,
+            pipeline: &'run Pipeline,
+            destination: Destination,
+        ) -> Export<'run> {
+            Export::new(pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {
@@ -80,7 +84,7 @@ mod export_jsonl {
             let path = input.path().join("inbox.mbox");
             fs::write(&path, MAILBOX).expect("fixture mbox is written");
             Self {
-                mailbox: Arc::new(Mailbox::open(&path).expect("fixture mbox opens")),
+                mailbox: Arc::new(open_mailbox(&path).expect("fixture mbox opens")),
                 _input: input,
                 output: tempfile::tempdir().expect("output directory creates"),
             }
@@ -104,11 +108,14 @@ mod export_jsonl {
     }
 
     fn selected(fixture: &Fixture, columns: &[Column], positions: Vec<usize>) -> Vec<RecordBatch> {
-        Arc::new(Pipeline::new(columns.to_vec(), BATCH_SIZE))
-            .select(&fixture.mailbox, Selection::Positions(positions))
-            .expect("the selection is in range")
-            .map(|batch| batch.expect("the batch extracts"))
-            .collect()
+        OwnedRecordBatchReader::new(
+            Arc::new(Pipeline::new(columns.to_vec(), BATCH_SIZE)),
+            Arc::clone(&fixture.mailbox),
+            Selection::Positions(positions),
+        )
+        .expect("the selection is in range")
+        .map(|batch| batch.expect("the batch extracts"))
+        .collect()
     }
 
     fn strings(array: &ArrayRef) -> Vec<Value> {
@@ -183,9 +190,12 @@ mod export_jsonl {
         let positions = vec![2, 1, 0, 3];
         drop(
             fixture
-                .export(all_columns(), Destination::File(fixture.target()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(fixture.target()),
+                )
                 .selection(Selection::Positions(positions.clone()))
-                .commit(Box::new(JsonlExporter::new()))
+                .commit(&mut JsonlExporter::new())
                 .expect("the export succeeds"),
         );
 
@@ -205,9 +215,12 @@ mod export_jsonl {
     fn exported_line(fixture: &Fixture, position: usize) -> String {
         drop(
             fixture
-                .export(all_columns(), Destination::File(fixture.target()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(fixture.target()),
+                )
                 .selection(Selection::Positions(vec![position]))
-                .commit(Box::new(JsonlExporter::new()))
+                .commit(&mut JsonlExporter::new())
                 .expect("the export succeeds"),
         );
         fs::read_to_string(fixture.target()).expect("the target is readable")
@@ -261,16 +274,22 @@ mod export_jsonl {
         let file_target = fixture.target();
         drop(
             fixture
-                .export(all_columns(), Destination::File(file_target.clone()))
-                .commit(Box::new(JsonlExporter::new()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(file_target.clone()),
+                )
+                .commit(&mut JsonlExporter::new())
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.jsonl");
         let stream = fs::File::create(&stream_target).expect("the stream file is created");
         drop(
             fixture
-                .export(all_columns(), Destination::Stream(Box::new(stream)))
-                .commit(Box::new(JsonlExporter::new()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::Stream(Box::new(stream)),
+                )
+                .commit(&mut JsonlExporter::new())
                 .expect("the stream export succeeds"),
         );
 
@@ -285,8 +304,11 @@ mod export_jsonl {
     fn a_directory_destination_is_refused() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(all_columns(), Destination::Directory(fixture.target()))
-            .commit(Box::new(JsonlExporter::new()))
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::Directory(fixture.target()),
+            )
+            .commit(&mut JsonlExporter::new())
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -302,10 +324,13 @@ mod export_jsonl {
         let token = CancelToken::new();
         let hook_token = token.clone();
         let error = fixture
-            .export(all_columns(), Destination::File(fixture.target()))
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .commit(Box::new(JsonlExporter::new()))
+            .commit(&mut JsonlExporter::new())
             .expect_err("the export is cancelled");
 
         assert!(
@@ -322,11 +347,14 @@ mod export_jsonl {
     fn a_failure_part_way_leaves_nothing_at_the_target() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(all_columns(), Destination::File(fixture.target()))
-            .commit(Box::new(FailAfter {
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
+            .commit(&mut FailAfter {
                 batches: 1,
                 inner: Box::new(JsonlExporter::new()),
-            }))
+            })
             .expect_err("the sink fails on its second batch");
 
         assert!(
@@ -362,5 +390,18 @@ mod export_jsonl {
             fs::read(fixture.target()).map_or(true, |bytes| bytes.is_empty()),
             "nothing was written"
         );
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

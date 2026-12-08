@@ -128,10 +128,7 @@ impl Exporter for EmlExporter {
         }
         let bytes = write_files(&files)?;
         for (row, file) in files.iter().enumerate() {
-            self.write_entry(
-                &columns.entry(row, file.position, &file.name),
-                label.as_deref(),
-            )?;
+            self.write_entry(&columns.entry(row, file), label.as_deref())?;
         }
         Ok(bytes)
     }
@@ -154,7 +151,7 @@ struct Columns<'batch> {
 }
 
 impl<'batch> Columns<'batch> {
-    fn entry(&self, row: usize, position: u64, file: &str) -> Value {
+    fn entry(&self, row: usize, file: &EmlFile<'_>) -> Value {
         let message_id = self
             .ids
             .filter(|array| !array.is_null(row))
@@ -164,8 +161,8 @@ impl<'batch> Columns<'batch> {
             .filter(|array| !array.is_null(row))
             .map(|array| rfc3339(array.value(row).div_euclid(MICROS_PER_SECOND)));
         json!({
-            "position": position,
-            "file": file,
+            "position": file.position,
+            "file": file.name,
             "message_id": message_id,
             "date": date,
         })
@@ -275,6 +272,10 @@ fn write_files(files: &[EmlFile<'_>]) -> Result<u64, MboxTurboError> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::sync::Arc;
 

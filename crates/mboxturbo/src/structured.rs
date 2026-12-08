@@ -1,8 +1,6 @@
 mod received;
 pub(crate) mod verdict;
 
-use std::sync::Arc;
-
 use arrow_array::builder::{
     BooleanBuilder, ListBuilder, NullBuilder, StringBuilder, UInt8Builder, UInt32Builder,
     UInt64Builder,
@@ -19,6 +17,7 @@ pub(crate) use received::{
 };
 
 use self::verdict::{decide_results, trusted_entry};
+use crate::arrow_handle;
 use crate::message::fields::{Mail, strip_line_break};
 use crate::message::record::{ColumnBuilder, Record};
 use crate::width::widen;
@@ -60,7 +59,9 @@ impl Shape {
 
     fn wrap(&mut self, item: FieldRef, values: ArrayRef) -> Result<ArrayRef, ArrowError> {
         let (_, offsets, _, nulls) = self.0.finish().into_parts();
-        Ok(Arc::new(ListArray::try_new(item, offsets, values, nulls)?))
+        Ok(arrow_handle::array(ListArray::try_new(
+            item, offsets, values, nulls,
+        )?))
     }
 }
 
@@ -75,11 +76,14 @@ impl IssueLists {
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let values = StructArray::try_new(
             issue_fields(),
-            vec![Arc::new(self.kind.finish()), Arc::new(self.offset.finish())],
+            vec![
+                arrow_handle::array(self.kind.finish()),
+                arrow_handle::array(self.offset.finish()),
+            ],
             None,
         )?;
         self.shape
-            .wrap(struct_item(issue_fields()), Arc::new(values))
+            .wrap(struct_item(issue_fields()), arrow_handle::array(values))
     }
 
     fn new() -> Self {
@@ -114,13 +118,14 @@ impl TagLists {
         let values = StructArray::try_new(
             tag_fields(),
             vec![
-                Arc::new(self.name.finish()),
-                Arc::new(self.value.finish()),
-                Arc::new(self.offset.finish()),
+                arrow_handle::array(self.name.finish()),
+                arrow_handle::array(self.value.finish()),
+                arrow_handle::array(self.offset.finish()),
             ],
             None,
         )?;
-        self.shape.wrap(struct_item(tag_fields()), Arc::new(values))
+        self.shape
+            .wrap(struct_item(tag_fields()), arrow_handle::array(values))
     }
 
     fn new() -> Self {
@@ -164,14 +169,14 @@ impl PropertyLists {
         let values = StructArray::try_new(
             property_fields(),
             vec![
-                Arc::new(self.ptype.finish()),
-                Arc::new(self.property.finish()),
-                Arc::new(self.value.finish()),
+                arrow_handle::array(self.ptype.finish()),
+                arrow_handle::array(self.property.finish()),
+                arrow_handle::array(self.value.finish()),
             ],
             None,
         )?;
         self.shape
-            .wrap(struct_item(property_fields()), Arc::new(values))
+            .wrap(struct_item(property_fields()), arrow_handle::array(values))
     }
 
     fn new() -> Self {
@@ -207,15 +212,15 @@ impl EntryLists {
         let values = StructArray::try_new(
             entry_fields(),
             vec![
-                Arc::new(self.method.finish()),
-                Arc::new(self.result.finish()),
-                Arc::new(self.reason.finish()),
+                arrow_handle::array(self.method.finish()),
+                arrow_handle::array(self.result.finish()),
+                arrow_handle::array(self.reason.finish()),
                 self.properties.finish()?,
             ],
             None,
         )?;
         self.shape
-            .wrap(struct_item(entry_fields()), Arc::new(values))
+            .wrap(struct_item(entry_fields()), arrow_handle::array(values))
     }
 
     fn new() -> Self {
@@ -251,17 +256,17 @@ struct ResultsRows {
 impl ResultsRows {
     fn finish_columns(&mut self) -> Result<Vec<ArrayRef>, ArrowError> {
         Ok(vec![
-            Arc::new(self.authserv_id.finish()),
-            Arc::new(self.version.finish()),
+            arrow_handle::array(self.authserv_id.finish()),
+            arrow_handle::array(self.version.finish()),
             self.entries.finish()?,
-            Arc::new(self.trusted.finish()),
+            arrow_handle::array(self.trusted.finish()),
         ])
     }
 
     fn finish_struct(&mut self) -> Result<ArrayRef, ArrowError> {
         let nulls = self.present.finish().nulls().cloned();
         let columns = self.finish_columns()?;
-        Ok(Arc::new(StructArray::try_new(
+        Ok(arrow_handle::array(StructArray::try_new(
             results_fields(),
             columns,
             nulls,
@@ -330,8 +335,10 @@ impl ColumnBuilder for AuthResultsColumn {
         let mut columns = self.results.finish_columns()?;
         columns.push(self.issues.finish()?);
         let values = StructArray::try_new(auth_results_fields(), columns, None)?;
-        self.shape
-            .wrap(struct_item(auth_results_fields()), Arc::new(values))
+        self.shape.wrap(
+            struct_item(auth_results_fields()),
+            arrow_handle::array(values),
+        )
     }
 }
 
@@ -390,17 +397,17 @@ impl ColumnBuilder for ArcSetsColumn {
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let columns: Vec<ArrayRef> = vec![
-            Arc::new(self.instance.finish()),
+            arrow_handle::array(self.instance.finish()),
             self.seal.finish()?,
             self.message_signature.finish()?,
             self.results.finish_struct()?,
-            Arc::new(self.chain_validation.finish()),
+            arrow_handle::array(self.chain_validation.finish()),
         ];
         let values = StructArray::try_new(arc_set_fields(), columns, None)?;
         let sets = self
             .shape
-            .wrap(struct_item(arc_set_fields()), Arc::new(values))?;
-        Ok(Arc::new(StructArray::try_new(
+            .wrap(struct_item(arc_set_fields()), arrow_handle::array(values))?;
+        Ok(arrow_handle::array(StructArray::try_new(
             arc_sets_fields(),
             vec![sets, self.issues.finish()?],
             None,
@@ -476,19 +483,19 @@ impl ColumnBuilder for DkimSignaturesColumn {
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         let columns: Vec<ArrayRef> = vec![
-            Arc::new(self.version.finish()),
-            Arc::new(self.algorithm.finish()),
-            Arc::new(self.body_hash.finish()),
-            Arc::new(self.domain.finish()),
-            Arc::new(self.selector.finish()),
-            Arc::new(self.signature.finish()),
-            Arc::new(self.signed_headers.finish()),
+            arrow_handle::array(self.version.finish()),
+            arrow_handle::array(self.algorithm.finish()),
+            arrow_handle::array(self.body_hash.finish()),
+            arrow_handle::array(self.domain.finish()),
+            arrow_handle::array(self.selector.finish()),
+            arrow_handle::array(self.signature.finish()),
+            arrow_handle::array(self.signed_headers.finish()),
             self.tags.finish()?,
             self.issues.finish()?,
         ];
         let values = StructArray::try_new(dkim_fields(), columns, None)?;
         self.shape
-            .wrap(struct_item(dkim_fields()), Arc::new(values))
+            .wrap(struct_item(dkim_fields()), arrow_handle::array(values))
     }
 }
 
@@ -520,7 +527,7 @@ impl ColumnBuilder for VerdictColumn {
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        Ok(Arc::new(self.builder.finish()))
+        Ok(arrow_handle::array(self.builder.finish()))
     }
 }
 
@@ -657,7 +664,7 @@ fn results_fields() -> Fields {
 }
 
 fn struct_item(fields: Fields) -> FieldRef {
-    Arc::new(Field::new("item", DataType::Struct(fields), true))
+    arrow_handle::field(Field::new("item", DataType::Struct(fields), true))
 }
 
 fn struct_list_field(name: &str, fields: Fields) -> Field {
@@ -673,7 +680,7 @@ fn tag_fields() -> Fields {
 }
 
 fn text_item() -> FieldRef {
-    Arc::new(Field::new("item", DataType::Utf8, true))
+    arrow_handle::field(Field::new("item", DataType::Utf8, true))
 }
 
 const fn trusted(status: TrustStatus) -> Option<bool> {
@@ -688,6 +695,9 @@ fn with_issues(fields: &Fields) -> Fields {
     fields
         .iter()
         .cloned()
-        .chain([Arc::new(struct_list_field("issues", issue_fields()))])
+        .chain([arrow_handle::field(struct_list_field(
+            "issues",
+            issue_fields(),
+        ))])
         .collect()
 }

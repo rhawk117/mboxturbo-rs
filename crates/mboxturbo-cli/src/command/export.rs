@@ -1,6 +1,6 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Instant;
 use std::{fs, io};
 
@@ -8,8 +8,8 @@ use clap::{Args, ValueEnum};
 use mboxturbo::{
     CancelToken, Column, Compression, CsvExporter, DateBounds, Destination, DestinationKind,
     EmlExporter, Export, ExportSummary, Exporter, Filter, FormulaEscaping, IndexOrigin,
-    IpcExporter, JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowed, Narrowing,
-    Overwrite, ParquetExporter, Pipeline, Predicate, Progress,
+    IpcExporter, JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowing, Overwrite,
+    ParquetExporter, Pipeline, Predicate, Progress,
 };
 
 use crate::input::open::open;
@@ -133,6 +133,22 @@ struct Restrictions {
     ranges: Vec<Range<usize>>,
 }
 
+impl Restrictions {
+    fn narrowing(&self, args: &ExportArgs, mailbox: &Mailbox) -> Result<Narrowing<'_>, Failure> {
+        let mut narrowing = Narrowing::new();
+        if !self.bounds.is_unbounded() {
+            narrowing = narrowing.dates(self.bounds);
+        }
+        if let Some(positions) = chosen_positions(args, &self.ranges, mailbox)? {
+            narrowing = narrowing.positions(positions);
+        }
+        if let Some(filter) = &self.filter {
+            narrowing = narrowing.filter(filter);
+        }
+        Ok(narrowing)
+    }
+}
+
 struct Reported<'run> {
     args: &'run ExportArgs,
     count: usize,
@@ -148,31 +164,41 @@ struct Watch {
     interrupts: Interrupts,
 }
 
-struct Observer {
+#[derive(Clone, Copy)]
+struct Tick {
+    counts: Counts,
+    now: Instant,
+}
+
+struct Observer<'run> {
     bar: Option<Bar<StderrWriter>>,
     cancel: CancelToken,
-    failure: Arc<OnceLock<io::Error>>,
+    failure: &'run OnceLock<io::Error>,
     throttle: Option<Throttle>,
 }
 
-impl Observer {
-    fn draw(&mut self, counts: Counts, now: Instant) {
+impl<'run> Observer<'run> {
+    fn draw(&mut self, tick: Tick) {
         if let Some(bar) = &mut self.bar
-            && bar.update(counts, now).is_err()
+            && bar.update(tick.counts, tick.now).is_err()
         {
             self.bar = None;
         }
     }
 
-    fn emit(&mut self, counts: Counts, now: Instant) {
+    fn emit(&mut self, tick: Tick) {
+        self.emit_with(tick, events::progress);
+    }
+
+    fn emit_with(&mut self, tick: Tick, write: impl FnOnce(Counts) -> Result<(), WriteError>) {
         let Some(throttle) = &mut self.throttle else {
             return;
         };
-        if !throttle.admit(now) {
+        if !throttle.admit(tick.now) {
             return;
         }
         // An event only ever goes to standard output, so the stream need not be kept.
-        if let Err(error) = events::progress(counts)
+        if let Err(error) = write(tick.counts)
             && self.failure.set(error.source).is_ok()
         {
             self.cancel.cancel();
@@ -181,7 +207,7 @@ impl Observer {
 
     fn new(
         reported: &Reported<'_>,
-        failure: Arc<OnceLock<io::Error>>,
+        failure: &'run OnceLock<io::Error>,
         cancel: CancelToken,
     ) -> Self {
         let now = Instant::now();
@@ -198,10 +224,12 @@ impl Observer {
     }
 
     fn observe(&mut self, progress: Progress) {
-        let now = Instant::now();
-        let counts = Counts::from(progress);
-        self.draw(counts, now);
-        self.emit(counts, now);
+        let tick = Tick {
+            counts: Counts::from(progress),
+            now: Instant::now(),
+        };
+        self.draw(tick);
+        self.emit(tick);
     }
 }
 
@@ -213,12 +241,15 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
     let columns = columns(args.format, args.columns.as_deref())?;
     let destination = destination(args.format, &args.output)?;
     let restrictions = restrictions(args)?;
-    let mailbox = Arc::new(open(&args.mailbox, args.index.as_deref())?);
-    let selected = kept(args, restrictions, &mailbox, &watch)?;
-    let pipeline = Arc::new(Pipeline::new(columns, BATCH_SIZE));
-    let exporter = args.format.exporter(mailbox.len());
+    let mailbox = open(&args.mailbox, args.index.as_deref(), report)?;
+    let selected = restrictions
+        .narrowing(args, &mailbox)?
+        .select(&mailbox, Some(&watch.cancel))
+        .map_err(|error| scan_failure(error, args, &watch))?;
+    let pipeline = Pipeline::new(columns, BATCH_SIZE);
+    let mut exporter = args.format.exporter(mailbox.len());
     let origin = mailbox.index_origin();
-    let export = Export::new(pipeline, mailbox, destination)
+    let export = Export::new(&pipeline, &mailbox, destination)
         .cancel_token(watch.cancel.clone())
         .selection(selected.selection)
         .overwrite(args.overwrite_policy());
@@ -232,7 +263,7 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
         watch: &watch,
     };
     progress::note_origin(feedback, origin)?;
-    run_export(export, exporter, &reported)
+    run_export(export, &mut *exporter, &reported)
 }
 
 fn restrictions(args: &ExportArgs) -> Result<Restrictions, Failure> {
@@ -253,19 +284,15 @@ fn refuse_events_on_stdout(args: &ExportArgs, report: Report) -> Result<(), Fail
 }
 
 fn run_export(
-    export: Export,
-    exporter: Box<dyn Exporter>,
+    export: Export<'_>,
+    exporter: &mut dyn Exporter,
     reported: &Reported<'_>,
 ) -> Result<(), Failure> {
     if reported.report == Report::Events {
         write_start(reported)?;
     }
-    let failure = Arc::new(OnceLock::new());
-    let mut observer = Observer::new(
-        reported,
-        Arc::clone(&failure),
-        reported.watch.cancel.clone(),
-    );
+    let failure = OnceLock::new();
+    let mut observer = Observer::new(reported, &failure, reported.watch.cancel.clone());
     let result = export
         .on_progress(move |progress| observer.observe(progress))
         .commit(exporter);
@@ -274,14 +301,15 @@ fn run_export(
             .clear()
             .map_err(stderr_failure)?;
     }
-    if let Some(source) = failure.get() {
-        return Err(stdout_failure(io::Error::new(
-            source.kind(),
-            source.to_string(),
-        )));
+    if let Some(write_failure) = progress_failure(failure) {
+        return Err(write_failure);
     }
     let summary = result.map_err(|error| core_failure(error, &reported.watch.interrupts))?;
     finish(reported, &summary)
+}
+
+fn progress_failure(slot: OnceLock<io::Error>) -> Option<Failure> {
+    slot.into_inner().map(stdout_failure)
 }
 
 fn write_start(reported: &Reported<'_>) -> Result<(), WriteError> {
@@ -315,8 +343,8 @@ fn finish(reported: &Reported<'_>, summary: &ExportSummary) -> Result<(), Failur
     if reported.report == Report::Events {
         finish_events(reported, summary, path)?;
     }
-    progress::print_summary(reported.feedback, summary, path, reported.undated)
-        .map_err(Failure::from)
+    let line = progress::summary_line(summary, path, reported.undated);
+    progress::print_summary(reported.feedback, &line).map_err(Failure::from)
 }
 
 fn finish_events(
@@ -394,28 +422,6 @@ fn destination(format: Format, output: &Path) -> Result<Destination, Failure> {
     )))
 }
 
-fn kept(
-    args: &ExportArgs,
-    restrictions: Restrictions,
-    mailbox: &Mailbox,
-    watch: &Watch,
-) -> Result<Narrowed, Failure> {
-    let bounds = restrictions.bounds;
-    let mut narrowing = Narrowing::new();
-    if !bounds.is_unbounded() {
-        narrowing = narrowing.dates(bounds);
-    }
-    if let Some(positions) = chosen_positions(args, restrictions.ranges, mailbox)? {
-        narrowing = narrowing.positions(positions);
-    }
-    if let Some(filter) = &restrictions.filter {
-        narrowing = narrowing.filter(filter);
-    }
-    narrowing
-        .select(mailbox, Some(&watch.cancel))
-        .map_err(|error| scan_failure(error, args, watch))
-}
-
 fn scan_failure(error: MboxTurboError, args: &ExportArgs, watch: &Watch) -> Failure {
     let named = if let MboxTurboError::Cancelled { written, .. } = error {
         MboxTurboError::Cancelled {
@@ -447,12 +453,14 @@ fn filter(args: &ExportArgs) -> Result<Option<Filter>, Failure> {
 
 fn chosen_positions(
     args: &ExportArgs,
-    mut ranges: Vec<Range<usize>>,
+    chosen: &[Range<usize>],
     mailbox: &Mailbox,
 ) -> Result<Option<Vec<usize>>, Failure> {
     if args.select.is_empty() && args.select_file.is_none() {
         return Ok(None);
     }
+    // `select::positions` consumes its ranges while `Restrictions` keeps `chosen` for later calls.
+    let mut ranges = chosen.to_vec();
     if let Some(path) = &args.select_file {
         ranges.extend(select_file(path)?);
         if ranges.is_empty() {
@@ -485,11 +493,24 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+    use crate::report::stdio::Stream;
 
     #[derive(Debug, Parser)]
     struct Line {
         #[command(flatten)]
         args: ExportArgs,
+    }
+
+    struct FullDisk;
+
+    impl io::Write for FullDisk {
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(28_i32))
+        }
     }
 
     fn cancelled_failure(output: &str) -> Failure {
@@ -530,6 +551,40 @@ mod tests {
         assert!(
             matches!(&*error, MboxTurboError::Cancelled { target: None, .. }),
             "the error names no target for -o -, got: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_progress_write_failure_keeps_its_raw_os_error() {
+        let failure_slot = OnceLock::new();
+        let mut observer = Observer {
+            bar: None,
+            cancel: CancelToken::new(),
+            failure: &failure_slot,
+            throttle: Some(Throttle::new(events::PROGRESS_INTERVAL)),
+        };
+        let counts = Counts {
+            bytes: 0,
+            messages: 0,
+            total: 1,
+        };
+        let now = Instant::now();
+        observer.emit_with(Tick { counts, now }, |_| {
+            io::Write::write_all(&mut FullDisk, b"{}\n").map_err(|source| WriteError {
+                source,
+                stream: Stream::Stdout,
+            })
+        });
+        let failure = progress_failure(failure_slot).expect("a failed write is recorded");
+        let Failure::Core { error, .. } = failure else {
+            panic!("a progress write failure is a library failure, got {failure:?}");
+        };
+        assert!(
+            matches!(
+                &*error,
+                MboxTurboError::Io { source, .. } if source.raw_os_error() == Some(28_i32)
+            ),
+            "OWN-12: the error was rebuilt from its kind and lost raw_os_error, got: {error:?}"
         );
     }
 }

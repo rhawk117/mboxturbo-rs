@@ -1,11 +1,15 @@
 //! The column pipeline agrees with the `MboxMessage` API, keeps every row in order, and round-trips
 //! through Parquet.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod pipeline {
     use std::fs::{self, File};
     use std::ops::Range;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use arrow_array::cast::AsArray as _;
@@ -15,8 +19,8 @@ mod pipeline {
     use arrow_array::{Array as _, RecordBatch, StructArray};
     use mail_parser::MessageParser;
     use mboxturbo::{
-        Column, Compression, Destination, Export, Mailbox, MboxTurboError, ParquetExporter,
-        Pipeline, Selection, TrustSet,
+        Column, Compression, Destination, Export, Mailbox, MboxTurboError, OwnedRecordBatchReader,
+        ParquetExporter, Pipeline, Selection, TrustSet,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use proptest::prelude::*;
@@ -90,8 +94,6 @@ Subject: none of these headers\n\
 \n\
 body\n";
 
-    /// Three messages: a forged `Authentication-Results` above a real one, an Exchange-style
-    /// id-less header above the first external hop, and the same header below it.
     const VERDICTS: &str = "From a@example.com Mon Jan  1 00:00:00 2024\n\
 Authentication-Results: evil.example; dmarc=pass header.from=example.org\n\
 Authentication-Results: mx.example.org; dmarc=fail header.from=example.org;\n\
@@ -118,9 +120,6 @@ Subject: id-less below the first external hop\n\
 \n\
 body\n";
 
-    /// Two messages whose real boundary hop presents a trusted HELO, a name in the first and a
-    /// `[literal]` in the second, from an untrusted recorded address, over a forged hop the
-    /// sender wrote and an id-less `dmarc=pass` between them (MV-1).
     const HELO_SPOOF: &str = "From a@example.com Mon Jan  1 00:00:00 2024\n\
 Received: from mx.example.org (unknown [198.51.100.7])\n\
 \tby mx.example.org with ESMTP id 1; Mon, 2 Nov 2026 10:00:01 +0000\n\
@@ -150,7 +149,6 @@ body\n";
         Column::VerdictCompauth,
     ];
 
-    /// Header blocks of messages with varied real-world `Received` forms, newest hop first.
     const RECEIVED_CORPUS: [&str; 13] = [
         "Received: from mail.example.org (mail.example.org [203.0.113.7])\n\
 \tby mx.example.com (Postfix) with ESMTPS id 4ABC123\n\
@@ -211,20 +209,23 @@ body\n";
     impl Fixture {
         fn batches(&self, columns: &[Column], batch_size: usize) -> Vec<RecordBatch> {
             let pipeline = Arc::new(Pipeline::new(columns.to_vec(), batch_size));
-            pipeline
-                .reader(&self.mailbox)
-                .collect::<Result<_, _>>()
-                .expect("every batch is assembled")
+            OwnedRecordBatchReader::new(
+                Arc::clone(&pipeline),
+                Arc::clone(&self.mailbox),
+                Selection::All,
+            )
+            .expect("the whole mailbox is a valid selection")
+            .collect::<Result<_, _>>()
+            .expect("every batch is assembled")
         }
 
-        /// Exports every message through the driver into `parquet_path` and returns the row count.
         fn export_parquet(&self, pipeline: &Arc<Pipeline>) -> u64 {
             Export::new(
-                Arc::clone(pipeline),
-                Arc::clone(&self.mailbox),
+                pipeline,
+                &self.mailbox,
                 Destination::File(self.parquet_path()),
             )
-            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(&mut ParquetExporter::new(Compression::Zstd))
             .expect("parquet file is written")
             .messages
         }
@@ -237,7 +238,7 @@ body\n";
             let directory = tempfile::tempdir().expect("temporary directory is created");
             let path = directory.path().join("inbox.mbox");
             fs::write(&path, contents).expect("fixture mbox is written");
-            let mailbox = Arc::new(Mailbox::open(&path).expect("fixture mbox opens"));
+            let mailbox = Arc::new(open_mailbox(&path).expect("fixture mbox opens"));
             Self { directory, mailbox }
         }
 
@@ -252,7 +253,25 @@ body\n";
         }
     }
 
-    /// The corpus as one mailbox, each header block followed by a one-line body.
+    #[derive(Clone, Copy)]
+    struct Run {
+        batch_size: usize,
+        threads: usize,
+    }
+
+    impl Run {
+        fn pipeline(self, columns: Vec<Column>) -> Arc<Pipeline> {
+            Arc::new(Pipeline::new(columns, self.batch_size))
+        }
+
+        fn pool(self) -> rayon::ThreadPool {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(self.threads)
+                .build()
+                .expect("thread pool is built")
+        }
+    }
+
     fn corpus_mbox() -> String {
         let mut mbox = String::new();
         for headers in RECEIVED_CORPUS {
@@ -408,7 +427,6 @@ body\n";
         assert_eq!(rows, 2, "both fixture messages are counted");
     }
 
-    /// A select of the whole date fixture with the Date and offset columns, one row per message.
     fn date_batch() -> (Fixture, RecordBatch) {
         let contents = DATE_MIX
             .iter()
@@ -420,12 +438,15 @@ body\n";
             vec![Column::Date, Column::DateOffsetMinutes],
             DATE_MIX.len(),
         ));
-        let batch = pipeline
-            .select(&fixture.mailbox, Selection::All)
-            .expect("the whole mailbox is selectable")
-            .next()
-            .expect("one batch covers the fixture")
-            .expect("the batch is assembled");
+        let batch = OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is selectable")
+        .next()
+        .expect("one batch covers the fixture")
+        .expect("the batch is assembled");
         (fixture, batch)
     }
 
@@ -510,68 +531,74 @@ body\n";
         Fixture::with(&contents)
     }
 
-    fn selected(
-        fixture: &Fixture,
-        selection: &Selection,
-        batch_size: usize,
-        threads: usize,
-    ) -> Vec<usize> {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("thread pool is built");
-        let pipeline = Arc::new(Pipeline::new(vec![Column::Position], batch_size));
-        pool.install(|| {
-            pipeline
-                .select(&fixture.mailbox, selection.clone())
-                .expect("selection is within the mailbox")
-                .map(|batch| batch.expect("every batch is assembled"))
-                .flat_map(|batch| {
-                    batch
-                        .column(0)
-                        .as_primitive::<UInt64Type>()
-                        .values()
-                        .to_vec()
-                })
-                .map(|position| usize::try_from(position).expect("position fits in usize"))
-                .collect()
+    fn selected(fixture: &Fixture, selection: &Selection, run: Run) -> Vec<usize> {
+        let pipeline = run.pipeline(vec![Column::Position]);
+        run.pool().install(|| {
+            OwnedRecordBatchReader::new(
+                Arc::clone(&pipeline),
+                Arc::clone(&fixture.mailbox),
+                selection.clone(),
+            )
+            .expect("selection is within the mailbox")
+            .map(|batch| batch.expect("every batch is assembled"))
+            .flat_map(|batch| {
+                batch
+                    .column(0)
+                    .as_primitive::<UInt64Type>()
+                    .values()
+                    .to_vec()
+            })
+            .map(|position| usize::try_from(position).expect("position fits in usize"))
+            .collect()
         })
     }
 
     #[test]
-    fn selections_yield_exactly_their_positions_in_order_at_any_batch_size_and_thread_count() {
+    fn selections_yield_ranges_in_order_and_positions_once_in_mailbox_order_at_any_shape() {
         let fixture = numbered(20);
         let ranges = Selection::Ranges(vec![15..18, 2..5, 3..4, 7..7, 0..2]);
         let listed = Selection::Positions(vec![9, 9, 4, 3, 2, 19, 0, 1, 2]);
         for (batch_size, threads) in [(1, 1), (2, 3), (4, 2), (7, 4), (100, 2)] {
+            let run = Run {
+                batch_size,
+                threads,
+            };
             assert_eq!(
-                selected(&fixture, &Selection::All, batch_size, threads),
+                selected(&fixture, &Selection::All, run),
                 (0..20).collect::<Vec<_>>(),
                 "All yields every message at batch {batch_size}, {threads} threads"
             );
             assert_eq!(
-                selected(&fixture, &ranges, batch_size, threads),
+                selected(&fixture, &ranges, run),
                 [15, 16, 17, 2, 3, 4, 3, 0, 1],
                 "ranges keep their order and repeats at batch {batch_size}, {threads} threads"
             );
             assert_eq!(
-                selected(&fixture, &listed, batch_size, threads),
-                [9, 9, 4, 3, 2, 19, 0, 1, 2],
-                "listed positions keep order and repeats at batch {batch_size}, {threads} threads"
+                selected(&fixture, &listed, run),
+                [0, 1, 2, 3, 4, 9, 19],
+                "distinct ascending positions at batch {batch_size}, {threads} threads"
             );
         }
+    }
+
+    fn reader_over(
+        pipeline: &Arc<Pipeline>,
+        fixture: &Fixture,
+        selection: Selection,
+    ) -> OwnedRecordBatchReader {
+        OwnedRecordBatchReader::new(
+            Arc::clone(pipeline),
+            Arc::clone(&fixture.mailbox),
+            selection,
+        )
+        .expect("the selection is within the mailbox")
     }
 
     #[test]
     fn a_reader_reports_the_selection_size_before_reading() {
         let fixture = numbered(10);
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position], 3));
-        let total = |selection| {
-            pipeline
-                .select(&fixture.mailbox, selection)
-                .expect("selection is within the mailbox")
-                .total()
-        };
+        let total = |selection| reader_over(&pipeline, &fixture, selection).total();
         assert_eq!(total(Selection::All), 10, "All covers the mailbox");
         assert_eq!(
             total(Selection::Ranges(vec![0..4, 2..3, 5..5])),
@@ -580,11 +607,11 @@ body\n";
         );
         assert_eq!(
             total(Selection::Positions(vec![7, 7, 1])),
-            3,
-            "repeats count"
+            2,
+            "repeats count once"
         );
         assert_eq!(
-            pipeline.reader(&fixture.mailbox).total(),
+            reader_over(&pipeline, &fixture, Selection::All).total(),
             10,
             "reader() selects all"
         );
@@ -595,9 +622,12 @@ body\n";
         let fixture = numbered(5);
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position], 2));
         let rejected = |selection| {
-            pipeline
-                .select(&fixture.mailbox, selection)
-                .expect_err("the selection reaches past the mailbox")
+            OwnedRecordBatchReader::new(
+                Arc::clone(&pipeline),
+                Arc::clone(&fixture.mailbox),
+                selection,
+            )
+            .expect_err("the selection reaches past the mailbox")
         };
         assert!(
             matches!(
@@ -629,7 +659,6 @@ body\n";
         Fixture::with(&contents)
     }
 
-    /// The (position, subject) pair of every row of a two-column position and subject batch.
     fn rows(batch: &RecordBatch) -> Vec<(u64, String)> {
         let positions = batch.column(0).as_primitive::<UInt64Type>();
         let subjects = batch.column(1).as_string::<i32>();
@@ -638,75 +667,63 @@ body\n";
             .collect()
     }
 
-    /// The positions each selection yields, flattened, for a mailbox of `count` messages.
     fn selections(count: usize) -> Vec<(Selection, Vec<usize>)> {
         let positions = vec![count.saturating_sub(1), 3, 3, 0, 7, 8, 9, 2, 1];
+        let mut distinct = positions.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
         // The last range is reversed on purpose: it selects nothing.
         let ranges = vec![5..12, 0..0, 20..count, 2..4, Range { start: 12, end: 5 }];
         let flat_ranges = ranges.iter().cloned().flatten().collect();
         vec![
             (Selection::All, (0..count).collect()),
-            (Selection::Positions(positions.clone()), positions),
+            (Selection::Positions(positions), distinct),
             (Selection::Ranges(ranges), flat_ranges),
         ]
     }
 
-    /// The rows of every batch the reader for `selection` yields, read on `pool`.
     fn read_selection(
-        pool: &rayon::ThreadPool,
         pipeline: &Arc<Pipeline>,
         fixture: &Fixture,
         selection: Selection,
     ) -> Vec<Vec<(u64, String)>> {
-        pool.install(|| {
-            pipeline
-                .select(&fixture.mailbox, selection)
-                .expect("the selection is within the mailbox")
-                .map(|batch| rows(&batch.expect("every batch is assembled")))
-                .collect()
-        })
+        reader_over(pipeline, fixture, selection)
+            .map(|batch| rows(&batch.expect("every batch is assembled")))
+            .collect()
     }
 
-    /// The rows single-batch extraction gives for `expected` positions, `batch_size` at a time.
-    fn extracted_rows(
+    fn extracted_batch(
         pipeline: &Pipeline,
         fixture: &Fixture,
         expected: &[usize],
-        batch_size: usize,
-    ) -> Vec<Vec<(u64, String)>> {
+    ) -> Vec<(u64, String)> {
         expected
-            .chunks(batch_size)
-            .map(|chunk| {
-                chunk
-                    .iter()
-                    .flat_map(|&position| {
-                        rows(
-                            &pipeline
-                                .extract(&fixture.mailbox, position..position.saturating_add(1))
-                                .expect("one message is extracted"),
-                        )
-                    })
-                    .collect()
+            .iter()
+            .flat_map(|&position| {
+                rows(
+                    &pipeline
+                        .extract(&fixture.mailbox, position..position.saturating_add(1))
+                        .expect("one message is extracted"),
+                )
             })
             .collect()
     }
 
-    /// Asserts that every selection over `fixture` read on `pool` yields the batches single-batch
-    /// extraction gives.
-    fn assert_batches_match(
-        pool: &rayon::ThreadPool,
-        fixture: &Fixture,
-        columns: &[Column],
-        batch_size: usize,
-    ) {
-        let pipeline = Arc::new(Pipeline::new(columns.to_vec(), batch_size));
+    fn assert_batches_match(fixture: &Fixture, columns: &[Column], run: Run) {
+        let pipeline = run.pipeline(columns.to_vec());
+        let pool = run.pool();
         let count = fixture.mailbox.len();
         for (selection, expected) in selections(count) {
+            let extracted: Vec<_> = expected
+                .chunks(run.batch_size)
+                .map(|chunk| extracted_batch(&pipeline, fixture, chunk))
+                .collect();
             assert_eq!(
-                read_selection(pool, &pipeline, fixture, selection),
-                extracted_rows(&pipeline, fixture, &expected, batch_size),
-                "{} threads, batch size {batch_size}: batches match extraction",
-                pool.current_num_threads()
+                pool.install(|| read_selection(&pipeline, fixture, selection)),
+                extracted,
+                "{} threads, batch size {}: batches match extraction",
+                run.threads,
+                run.batch_size
             );
         }
     }
@@ -717,12 +734,12 @@ body\n";
         let fixture = numbered_mailbox(count);
         let columns = [Column::Position, Column::Subject];
         for threads in [1, 2, 5] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .expect("test thread pool builds");
             for batch_size in [1, 3, 8, 100] {
-                assert_batches_match(&pool, &fixture, &columns, batch_size);
+                let run = Run {
+                    batch_size,
+                    threads,
+                };
+                assert_batches_match(&fixture, &columns, run);
             }
         }
     }
@@ -736,7 +753,12 @@ body\n";
             .build()
             .expect("test thread pool builds");
         let first = pool.install(|| {
-            let mut reader = pipeline.reader(&fixture.mailbox);
+            let mut reader = OwnedRecordBatchReader::new(
+                Arc::clone(&pipeline),
+                Arc::clone(&fixture.mailbox),
+                Selection::All,
+            )
+            .expect("the whole mailbox is a valid selection");
             reader
                 .next()
                 .expect("a batch exists")
@@ -757,18 +779,21 @@ body\n";
             Some(set) => base.trust(set),
             None => base,
         });
-        pipeline
-            .reader(&fixture.mailbox)
-            .next()
-            .expect("four messages fit one batch of eight")
-            .expect("the structured batch is assembled")
+        OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is a valid selection")
+        .next()
+        .expect("four messages fit one batch of eight")
+        .expect("the structured batch is assembled")
     }
 
     fn trust_mx() -> TrustSet {
         TrustSet::new().add_authserv_id("mx.example.org").clone()
     }
 
-    /// The elements of row `row` of the list-of-struct column `column`.
     fn elements(batch: &RecordBatch, column: usize, row: usize) -> StructArray {
         batch
             .column(column)
@@ -870,7 +895,6 @@ body\n";
         trust_mx_relay().trust_idless_inside(true).clone()
     }
 
-    /// The `auth_results` and four verdict columns of the three `VERDICTS` messages.
     fn verdicts_batch(trust: Option<TrustSet>) -> RecordBatch {
         let fixture = Fixture::with(VERDICTS);
         let mut columns = vec![Column::AuthResults];
@@ -880,14 +904,17 @@ body\n";
             Some(set) => base.trust(set),
             None => base,
         });
-        pipeline
-            .reader(&fixture.mailbox)
-            .next()
-            .expect("three messages fit one batch of eight")
-            .expect("the verdict batch is assembled")
+        OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is a valid selection")
+        .next()
+        .expect("three messages fit one batch of eight")
+        .expect("the verdict batch is assembled")
     }
 
-    /// The dmarc, spf, dkim and compauth verdicts of message `row`.
     fn verdicts_of(batch: &RecordBatch, row: usize) -> Vec<Option<String>> {
         (1..=4)
             .map(|column| {
@@ -974,8 +1001,6 @@ body\n";
         );
     }
 
-    /// The `received_hops`, `auth_results` and `verdict_dmarc` columns of the `HELO_SPOOF`
-    /// messages, trusting the id-less relay set plus `192.0.2.0/24`.
     fn helo_spoof_batch() -> RecordBatch {
         let mut trust = trust_mx_relay_idless();
         let _relays = trust
@@ -988,11 +1013,15 @@ body\n";
             Column::VerdictDmarc,
         ];
         let pipeline = Arc::new(Pipeline::new(columns, 8).trust(trust));
-        pipeline
-            .reader(&fixture.mailbox)
-            .next()
-            .expect("two messages fit one batch of eight")
-            .expect("the HELO spoof batch is assembled")
+        OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is a valid selection")
+        .next()
+        .expect("two messages fit one batch of eight")
+        .expect("the HELO spoof batch is assembled")
     }
 
     #[test]
@@ -1016,7 +1045,6 @@ body\n";
         }
     }
 
-    /// The `entries` of element `element` of the first message's `auth_results`.
     fn entries_of(batch: &RecordBatch, element: usize) -> StructArray {
         let first = elements(batch, 0, 0);
         let list = first
@@ -1114,7 +1142,6 @@ body\n";
         arc_sets_of(&batch, 1)
     }
 
-    /// The sets of message `row` in the `arc_sets` struct column 0.
     fn arc_sets_of(batch: &RecordBatch, row: usize) -> StructArray {
         batch
             .column(0)
@@ -1127,7 +1154,6 @@ body\n";
             .clone()
     }
 
-    /// The chain-level issue kinds of message `row` in the `arc_sets` struct column 0.
     fn arc_chain_issue_kinds(batch: &RecordBatch, row: usize) -> Vec<String> {
         let issues = batch
             .column(0)
@@ -1318,14 +1344,17 @@ body\n",
             Some(set) => base.trust(set),
             None => base,
         });
-        pipeline
-            .reader(&fixture.mailbox)
-            .next()
-            .expect("thirteen messages fit one batch of sixteen")
-            .expect("the received_hops batch is assembled")
+        OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is a valid selection")
+        .next()
+        .expect("thirteen messages fit one batch of sixteen")
+        .expect("the received_hops batch is assembled")
     }
 
-    /// The hops of message `row` in the `received_hops` struct column 0.
     fn hops_of(batch: &RecordBatch, row: usize) -> StructArray {
         batch
             .column(0)
@@ -1419,7 +1448,6 @@ body\n",
         );
     }
 
-    /// The `first_external` flags of `hops`, null without a trust set.
     fn first_external_flags(hops: &StructArray) -> Vec<Option<bool>> {
         hops.column_by_name("first_external")
             .expect("a hop has a first_external field")
@@ -1550,5 +1578,18 @@ body\n",
                 "positions are 0..count in order whatever the batch size"
             );
         }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

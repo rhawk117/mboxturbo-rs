@@ -3,61 +3,10 @@
 pub(crate) mod fields;
 pub(crate) mod record;
 
-mod cell {
-    #![expect(
-        clippy::mem_forget,
-        reason = "self_cell's expansion forgets its guard on purpose once ownership has moved"
-    )]
-
-    use self_cell::self_cell;
-
-    use super::Source;
-
-    type ParsedMail<'text> = Option<mail_parser::Message<'text>>;
-
-    self_cell!(
-        pub(super) struct Parsed {
-            owner: Source,
-
-            #[covariant]
-            dependent: ParsedMail,
-        }
-
-        impl {Debug}
-    );
-}
-
 use std::borrow::Cow;
-use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
-use cell::Parsed;
-use memmap2::Mmap;
-
-use self::fields::{FULL_PARSER, contain_parser_panic, strip_separator};
-
-#[derive(Debug, Clone)]
-struct Source {
-    contents: Arc<Mmap>,
-    span: Range<usize>,
-}
-
-impl Source {
-    #[expect(
-        clippy::expect_used,
-        reason = "`span` comes from the validated index, which keeps every span inside the \
-                  mapping (see Mailbox::rows), so `contents` always has these bytes"
-    )]
-    fn bytes(&self) -> &[u8] {
-        self.contents
-            .get(self.span.clone())
-            .expect("a span from the validated index lies inside the mapping")
-    }
-
-    fn rfc822(&self) -> &[u8] {
-        strip_separator(self.bytes())
-    }
-}
+use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 
 /// A mailbox address as written in a header: either part may be missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,21 +56,53 @@ impl Attachment<'_> {
 
 /// One message from a [`Mailbox`](crate::Mailbox).
 ///
-/// It shares ownership of the mapping, so it stays valid after the mailbox is dropped. Fields
-/// parse on first access, borrowing from the mapping without copying: header fields parse the
-/// header block only, and bodies or attachments trigger the full MIME parse.
+/// It borrows its bytes from the [`Mailbox`](crate::Mailbox) it came from, so it cannot outlive
+/// that mailbox. Fields parse on first access, borrowing from the mapping without copying: header
+/// fields parse the header block only, and bodies or attachments trigger the full MIME parse.
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let directory = tempfile::tempdir()?;
+/// let path = directory.path().join("one.mbox");
+/// std::fs::write(
+///     &path,
+///     "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: kept\n\nhi\n",
+/// )?;
+/// // SAFETY: nothing writes the temporary file while the mailbox lives.
+/// let mailbox = unsafe { mboxturbo::Mailbox::open(&path)? };
+/// let message = mailbox.message(0).ok_or("the mailbox holds one message")?;
+/// assert_eq!(message.subject(), Some("kept"));
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Dropping the mailbox while one of its messages is still in use does not compile:
+///
+/// ```compile_fail,E0505
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let directory = tempfile::tempdir()?;
+/// let path = directory.path().join("one.mbox");
+/// std::fs::write(&path, "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: kept\n\nhi\n")?;
+/// // SAFETY: nothing writes the temporary file while the mailbox lives.
+/// let mailbox = unsafe { mboxturbo::Mailbox::open(&path)? };
+/// let message = mailbox.message(0).ok_or("the mailbox holds one message")?;
+/// drop(mailbox);
+/// assert_eq!(message.subject(), Some("kept"));
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "MboxMessage is the frozen public name; the module stays message"
 )]
-pub struct MboxMessage {
-    head: OnceLock<Parsed>,
-    source: Source,
-    whole: OnceLock<Parsed>,
+pub struct MboxMessage<'mailbox> {
+    head: OnceLock<Option<Mail<'mailbox>>>,
+    raw: &'mailbox [u8],
+    whole: OnceLock<Option<Mail<'mailbox>>>,
 }
 
-impl MboxMessage {
+impl<'mailbox> MboxMessage<'mailbox> {
     /// Every attachment, decoded.
     pub fn attachments(&self) -> impl Iterator<Item = Attachment<'_>> {
         self.whole().into_iter().flat_map(fields::attachments)
@@ -136,7 +117,7 @@ impl MboxMessage {
     /// head is read by the lenient parser the index uses, so this agrees with `Mailbox::date`.
     #[must_use]
     pub fn date(&self) -> Option<Timestamp> {
-        fields::date(self.source.bytes())
+        fields::date(self.raw)
     }
 
     /// Every address in `From:`.
@@ -144,16 +125,14 @@ impl MboxMessage {
         fields::addresses(self.head().and_then(mail_parser::Message::from))
     }
 
-    fn head(&self) -> Option<&mail_parser::Message<'_>> {
-        self.whole
-            .get()
-            .and_then(|parsed| parsed.borrow_dependent().as_ref())
-            .or_else(|| {
-                self.head
-                    .get_or_init(|| self.parse_head())
-                    .borrow_dependent()
-                    .as_ref()
-            })
+    fn head(&self) -> Option<&Mail<'mailbox>> {
+        self.whole.get().and_then(Option::as_ref).or_else(|| {
+            self.head
+                .get_or_init(|| {
+                    contain_parser_panic(|| FULL_PARSER.parse_headers(strip_separator(self.raw)))
+                })
+                .as_ref()
+        })
     }
 
     /// First value of the header called `name` (any case), unfolded onto one line.
@@ -185,10 +164,10 @@ impl MboxMessage {
         self.head()?.message_id()
     }
 
-    pub(crate) const fn new(contents: Arc<Mmap>, span: Range<usize>) -> Self {
+    pub(crate) const fn new(raw: &'mailbox [u8]) -> Self {
         Self {
-            source: Source { contents, span },
             head: OnceLock::new(),
+            raw,
             whole: OnceLock::new(),
         }
     }
@@ -200,16 +179,10 @@ impl MboxMessage {
         self.whole().is_some()
     }
 
-    fn parse_head(&self) -> Parsed {
-        Parsed::new(self.source.clone(), |source| {
-            contain_parser_panic(|| FULL_PARSER.parse_headers(source.rfc822()))
-        })
-    }
-
     /// Raw bytes exactly as stored, including the mbox `From ` separator line.
     #[must_use]
-    pub fn raw(&self) -> &[u8] {
-        self.source.bytes()
+    pub const fn raw(&self) -> &[u8] {
+        self.raw
     }
 
     /// Decoded `Subject:`.
@@ -228,14 +201,9 @@ impl MboxMessage {
         fields::addresses(self.head().and_then(mail_parser::Message::to))
     }
 
-    fn whole(&self) -> Option<&mail_parser::Message<'_>> {
+    fn whole(&self) -> Option<&Mail<'mailbox>> {
         self.whole
-            .get_or_init(|| {
-                Parsed::new(self.source.clone(), |source| {
-                    contain_parser_panic(|| FULL_PARSER.parse(source.rfc822()))
-                })
-            })
-            .borrow_dependent()
+            .get_or_init(|| contain_parser_panic(|| FULL_PARSER.parse(strip_separator(self.raw))))
             .as_ref()
     }
 }
@@ -245,9 +213,8 @@ mod tests {
     use std::borrow::Cow;
     use std::fs;
 
-    use super::Parsed;
-    use crate::Mailbox;
     use crate::message::fields::unfold;
+    use crate::{Mailbox, test_open};
 
     const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
 From: A <a@example.com>\nSubject: lazy\nMessage-ID: <m@example.com>\n\
@@ -258,7 +225,7 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
         let directory = tempfile::tempdir().expect("temp directory is created");
         let path = directory.path().join("lazy.mbox");
         fs::write(&path, MESSAGE).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(&path).expect("fixture mbox opens");
+        let mailbox = test_open::open(&path).expect("fixture mbox opens");
         (directory, mailbox)
     }
 
@@ -329,10 +296,7 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
     fn a_failed_full_parse_falls_back_to_the_header_only_parse() {
         let (_directory, mailbox) = mailbox();
         let message = mailbox.message(0).expect("fixture has one message");
-        let seeded = message
-            .whole
-            .set(Parsed::new(message.source.clone(), |_| None))
-            .is_ok();
+        let seeded = message.whole.set(None).is_ok();
         assert!(seeded, "the full-parse cell was empty before seeding");
         assert!(
             message.whole().is_none(),

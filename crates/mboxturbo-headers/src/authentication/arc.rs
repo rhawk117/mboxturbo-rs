@@ -230,38 +230,39 @@ fn read_header<'src>(
     }
 }
 
-fn fill<T>(slot: &mut Option<T>, value: T, duplicate: Issue, issues: &mut Vec<Issue>) {
-    if slot.is_some() {
-        issues.push(duplicate);
-    } else {
+fn fill<T>(slot: &mut Option<T>, value: T) -> bool {
+    let duplicate = slot.is_some();
+    if !duplicate {
         *slot = Some(value);
     }
+    duplicate
 }
 
 fn place<'src>(
     sets: &mut BTreeMap<u8, ArcSet<'src>>,
-    instance: u8,
-    part: Part<'src>,
+    (instance, part): (u8, Part<'src>),
     issues: &mut Vec<Issue>,
 ) {
     let set = sets
         .entry(instance)
         .or_insert_with(|| ArcSet::empty(instance));
-    let duplicate = |kind| arc_issue(instance, ArcProblem::DuplicatePart { part: kind }, 0);
-    match part {
-        Part::Results(body) => fill(
-            &mut set.authentication_results,
-            body,
-            duplicate(ArcPart::AuthenticationResults),
-            issues,
+    let (duplicate, kind) = match part {
+        Part::Results(body) => (
+            fill(&mut set.authentication_results, body),
+            ArcPart::AuthenticationResults,
         ),
-        Part::Seal(list) => fill(&mut set.seal, list, duplicate(ArcPart::Seal), issues),
-        Part::Signature(list) => fill(
-            &mut set.message_signature,
-            list,
-            duplicate(ArcPart::MessageSignature),
-            issues,
+        Part::Seal(list) => (fill(&mut set.seal, list), ArcPart::Seal),
+        Part::Signature(list) => (
+            fill(&mut set.message_signature, list),
+            ArcPart::MessageSignature,
         ),
+    };
+    if duplicate {
+        issues.push(arc_issue(
+            instance,
+            ArcProblem::DuplicatePart { part: kind },
+            0,
+        ));
     }
 }
 
@@ -318,7 +319,7 @@ pub fn parse_arc_sets<'src>(
     let mut sets = BTreeMap::new();
     for header in headers.iter().copied().take(MAX_ENTRIES) {
         if let Some((instance, part)) = read_header(header, trust, &mut issues) {
-            place(&mut sets, instance, part, &mut issues);
+            place(&mut sets, (instance, part), &mut issues);
         }
     }
     audit(&sets, &mut issues);

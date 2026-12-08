@@ -34,6 +34,12 @@ pub(crate) enum Section {
     Starts,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Slot {
+    pub block: usize,
+    pub section: Section,
+}
+
 #[derive(Debug)]
 pub(crate) struct Writer<W: Write + Seek> {
     block_size: BlockSize,
@@ -98,7 +104,11 @@ impl Layout {
         let Some((block, within)) = self.held(position) else {
             return codec::DateLookup::Refused;
         };
-        let Some((entry, payload)) = self.entry(bytes, Section::Dates, block) else {
+        let slot = Slot {
+            block,
+            section: Section::Dates,
+        };
+        let Some((entry, payload)) = self.entry(bytes, slot) else {
             return codec::DateLookup::Refused;
         };
         codec::date(&entry, payload, within)
@@ -108,20 +118,18 @@ impl Layout {
     pub(crate) fn entry<'bytes>(
         &self,
         bytes: &'bytes [u8],
-        section: Section,
-        block: usize,
+        slot: Slot,
     ) -> Option<(codec::Block, &'bytes [u8])> {
-        let (entry, payload) = self.entry_at(bytes, section, block)?;
+        let (entry, payload) = self.entry_at(bytes, slot)?;
         Some((entry, bytes.get(payload)?))
     }
 
     pub(crate) fn entry_at(
         &self,
         bytes: &[u8],
-        section: Section,
-        block: usize,
+        slot: Slot,
     ) -> Option<(codec::Block, Range<usize>)> {
-        let at = self.entry_offset(section, block)?;
+        let at = self.entry_offset(slot)?;
         let raw = bytes.get(at..at.checked_add(ENTRY_LEN)?)?;
         let entry = codec::Block {
             base: read_u64(raw, 0)?,
@@ -129,16 +137,17 @@ impl Layout {
             flags: *raw.get(25)?,
             width: *raw.get(24)?,
         };
-        let payload = self.payload_range(narrow(read_u64(raw, 8)?)?, block, entry.width)?;
+        let len = codec::payload_len(self.block_len(slot.block)?, entry.width)?;
+        let payload = self.payload_range(narrow(read_u64(raw, 8)?)?, len)?;
         Some((entry, payload))
     }
 
-    fn entry_offset(&self, section: Section, block: usize) -> Option<usize> {
-        let skipped = match section {
+    fn entry_offset(&self, slot: Slot) -> Option<usize> {
+        let skipped = match slot.section {
             Section::Dates => self.blocks(),
             Section::Starts => 0,
         };
-        let entries = skipped.checked_add(block)?;
+        let entries = skipped.checked_add(slot.block)?;
         narrow(self.dir_offset)?.checked_add(entries.checked_mul(ENTRY_LEN)?)
     }
 
@@ -174,8 +183,8 @@ impl Layout {
         Ok(layout)
     }
 
-    fn payload_range(&self, first: usize, block: usize, width: u8) -> Option<Range<usize>> {
-        let last = first.checked_add(codec::payload_len(self.block_len(block)?, width)?)?;
+    fn payload_range(&self, first: usize, len: usize) -> Option<Range<usize>> {
+        let last = first.checked_add(len)?;
         (first >= HEADER_LEN && last <= narrow(self.dir_offset)?).then_some(first..last)
     }
 
@@ -207,8 +216,19 @@ impl Layout {
     #[cfg(test)]
     pub(crate) fn start(&self, bytes: &[u8], position: usize) -> Option<u64> {
         let (block, within) = self.held(position)?;
-        let (entry, payload) = self.entry(bytes, Section::Starts, block)?;
+        let slot = Slot {
+            block,
+            section: Section::Starts,
+        };
+        let (entry, payload) = self.entry(bytes, slot)?;
         codec::start(&entry, payload, within)
+    }
+}
+
+#[cfg(test)]
+impl Writer<Cursor<Vec<u8>>> {
+    pub(crate) fn in_memory(fingerprint: Fingerprint, block_size: BlockSize) -> io::Result<Self> {
+        Self::new(Cursor::new(Vec::new()), fingerprint, block_size)
     }
 }
 
@@ -234,7 +254,7 @@ impl<W: Write + Seek> Writer<W> {
         Ok(began)
     }
 
-    pub(crate) fn finish(mut self) -> io::Result<usize> {
+    fn close(mut self) -> io::Result<(usize, W)> {
         let dir_offset = self.offset;
         for entry in self.starts.iter().chain(&self.dates) {
             self.sink.write_all(&entry.bytes())?;
@@ -243,7 +263,25 @@ impl<W: Write + Seek> Writer<W> {
         self.sink
             .write_all(&sealed_header(&self.layout(dir_offset)))?;
         self.sink.flush()?;
-        Ok(self.count)
+        Ok((self.count, self.sink))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn encode(mut self, starts: &[u64], dates: &[Option<i64>]) -> io::Result<W> {
+        let per_block = self.block_size.entries();
+        for (block_starts, block_dates) in starts.chunks(per_block).zip(dates.chunks(per_block)) {
+            self.push(block_starts, block_dates)?;
+        }
+        let (count, sink) = self.close()?;
+        if count != starts.len() || starts.len() != dates.len() {
+            return Err(invalid("starts and dates differ in length"));
+        }
+        Ok(sink)
+    }
+
+    pub(crate) fn finish(self) -> io::Result<usize> {
+        let (count, _) = self.close()?;
+        Ok(count)
     }
 
     const fn layout(&self, dir_offset: u64) -> Layout {
@@ -339,18 +377,6 @@ fn end_of_directories(count: u64, per_block: u64, dir_offset: u64) -> Option<u64
     dir_offset.checked_add(bytes)
 }
 
-fn narrow_count(
-    count: u64,
-    block_size: BlockSize,
-    dir_offset: u64,
-    actual: usize,
-) -> Result<usize, Corruption> {
-    narrow(count).ok_or_else(|| Corruption::Length {
-        declared: end_of_directories(count, block_size.messages(), dir_offset).unwrap_or(u64::MAX),
-        actual: widen(actual),
-    })
-}
-
 fn decode_header(head: &[u8], actual: usize) -> Result<Layout, Rejection> {
     let missing = || short_header(head.len());
     let raw = *head.get(12).ok_or_else(missing)?;
@@ -360,31 +386,18 @@ fn decode_header(head: &[u8], actual: usize) -> Result<Layout, Rejection> {
         .ok_or_else(missing)?;
     let field = |at| read_u64(head, at).ok_or_else(missing);
     let dir_offset = field(56)?;
+    let declared_count = field(48)?;
+    let count = narrow(declared_count).ok_or_else(|| Corruption::Length {
+        declared: end_of_directories(declared_count, block_size.messages(), dir_offset)
+            .unwrap_or(u64::MAX),
+        actual: widen(actual),
+    })?;
     Ok(Layout {
         block_size,
-        count: narrow_count(field(48)?, block_size, dir_offset, actual)?,
+        count,
         dir_offset,
         fingerprint: Fingerprint::from_parts(field(16)?, nanos, field(40)?),
     })
-}
-
-#[cfg(test)]
-pub(crate) fn encode(
-    starts: &[u64],
-    dates: &[Option<i64>],
-    fingerprint: Fingerprint,
-    block_size: BlockSize,
-) -> io::Result<Vec<u8>> {
-    let per_block = block_size.entries();
-    let mut sink = Cursor::new(Vec::new());
-    let mut writer = Writer::new(&mut sink, fingerprint, block_size)?;
-    for (block_starts, block_dates) in starts.chunks(per_block).zip(dates.chunks(per_block)) {
-        writer.push(block_starts, block_dates)?;
-    }
-    if writer.finish()? != starts.len() || starts.len() != dates.len() {
-        return Err(invalid("starts and dates differ in length"));
-    }
-    Ok(sink.into_inner())
 }
 
 fn header_body(layout: &Layout) -> Vec<u8> {
@@ -471,7 +484,9 @@ mod tests {
 
     fn file(count: u64, shift: u8) -> Vec<u8> {
         let block_size = size(shift);
-        encode(&starts_of(count), &dates_of(count), print(), block_size)
+        Writer::in_memory(print(), block_size)
+            .and_then(|writer| writer.encode(&starts_of(count), &dates_of(count)))
+            .map(Cursor::into_inner)
             .expect("the writer encodes")
     }
 
@@ -820,7 +835,9 @@ mod tests {
             .collect();
         assert_eq!(starts.len(), 1_000, "every message is found");
         let dates = vec![None; starts.len()];
-        let bytes = encode(&starts, &dates, mailbox, BlockSize::default())
+        let bytes = Writer::in_memory(mailbox, BlockSize::default())
+            .and_then(|writer| writer.encode(&starts, &dates))
+            .map(Cursor::into_inner)
             .expect("the starts and dates encode");
         let opened = Layout::parse(&bytes, mailbox).expect("the header is valid");
         for (position, start) in starts.iter().enumerate() {

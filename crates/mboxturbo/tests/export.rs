@@ -1,5 +1,9 @@
 //! The export driver runs any `Exporter` against any destination it accepts, and leaves
 //! nothing behind when the export is cancelled or a sink fails.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 mod exporters;
 
@@ -17,8 +21,8 @@ mod export {
     use arrow_schema::SchemaRef;
     use mboxturbo::{
         CancelToken, Column, Compression, Destination, DestinationKind, DestinationSink, Export,
-        Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite, ParquetExporter, Pipeline,
-        Progress, Selection, Staged,
+        Exporter, JsonlExporter, Mailbox, MboxTurboError, Overwrite, OwnedRecordBatchReader,
+        ParquetExporter, Pipeline, Progress, Selection, Staged,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::file::metadata::RowGroupMetaData;
@@ -195,12 +199,8 @@ mod export {
     }
 
     impl Fixture {
-        fn export(&self, destination: Destination) -> Export {
-            Export::new(
-                Arc::clone(&self.pipeline),
-                Arc::clone(&self.mailbox),
-                destination,
-            )
+        fn export(&self, destination: Destination) -> Export<'_> {
+            Export::new(&self.pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {
@@ -250,7 +250,7 @@ mod export {
             let path = input.path().join("inbox.mbox");
             fs::write(&path, contents).expect("fixture mbox is written");
             Self {
-                mailbox: Arc::new(Mailbox::open(&path).expect("fixture mbox opens")),
+                mailbox: Arc::new(open_mailbox(&path).expect("fixture mbox opens")),
                 _input: input,
                 output: tempfile::tempdir().expect("output directory creates"),
                 pipeline: Arc::new(Pipeline::new(vec![Column::Raw], BATCH_SIZE)),
@@ -263,7 +263,7 @@ mod export {
         let fixture = Fixture::new();
         let summary = fixture
             .export(Destination::Directory(fixture.target()))
-            .commit(Box::new(DirectorySink { written: 0 }))
+            .commit(&mut DirectorySink { written: 0 })
             .expect("the export succeeds");
 
         let raw = fixture.raw_messages();
@@ -287,7 +287,7 @@ mod export {
         let fixture = Fixture::new();
         let error = fixture
             .export(Destination::Stream(Box::new(WriteFails)))
-            .commit(Box::new(JsonlExporter::new()))
+            .commit(&mut JsonlExporter::new())
             .expect_err("the stream refuses the write");
         assert!(
             matches!(error, MboxTurboError::Stream { .. }),
@@ -300,7 +300,7 @@ mod export {
         let fixture = Fixture::new();
         let error = fixture
             .export(Destination::Stream(Box::new(FlushFails)))
-            .commit(Box::new(JsonlExporter::new()))
+            .commit(&mut JsonlExporter::new())
             .expect_err("the stream refuses the flush");
         assert!(
             matches!(error, MboxTurboError::Stream { .. }),
@@ -309,30 +309,31 @@ mod export {
     }
 
     #[test]
-    fn a_stream_sink_ends_equal_to_the_selection_in_order() {
+    fn a_stream_sink_ends_equal_to_the_distinct_selection_in_mailbox_order() {
         let fixture = Fixture::new();
         let buffer = SharedBuffer(Arc::default());
         let positions = vec![5, 0, 3, 3, 6];
+        let distinct = [0, 3, 5, 6];
         let summary = fixture
             .export(Destination::Stream(Box::new(buffer.clone())))
-            .selection(Selection::Positions(positions.clone()))
-            .commit(Box::new(StreamSink))
+            .selection(Selection::Positions(positions))
+            .commit(&mut StreamSink)
             .expect("the export succeeds");
 
         let raw = fixture.raw_messages();
-        let expected: Vec<u8> = positions
+        let expected: Vec<u8> = distinct
             .iter()
             .flat_map(|position| raw[*position].clone())
             .collect();
         assert_eq!(
             *buffer.0.lock().expect("buffer lock is not poisoned"),
             expected,
-            "the stream holds the selected raw bytes in selection order"
+            "the stream holds the selected raw bytes once each in mailbox order"
         );
         assert_eq!(
             summary.messages,
-            count(positions.len()),
-            "the selection's size is counted"
+            count(distinct.len()),
+            "the selection's size counts distinct positions"
         );
         assert_eq!(summary.path, None, "a stream has no path");
     }
@@ -350,7 +351,7 @@ mod export {
                     .expect("lock is not poisoned")
                     .push(progress);
             })
-            .commit(Box::new(StreamSink))
+            .commit(&mut StreamSink)
             .expect("the export succeeds");
 
         let recorded = seen.lock().expect("lock is not poisoned").clone();
@@ -372,7 +373,7 @@ mod export {
         fs::write(fixture.target(), b"previous").expect("existing target is written");
         let error = fixture
             .export(Destination::File(fixture.target()))
-            .commit(Box::new(DirectorySink { written: 0 }))
+            .commit(&mut DirectorySink { written: 0 })
             .expect_err("a directory sink refuses a file destination");
 
         let MboxTurboError::UnsupportedDestination { kind, target } = error else {
@@ -394,7 +395,7 @@ mod export {
 
         let error = fixture
             .export(Destination::File(fixture.target()))
-            .commit(Box::new(StreamSink))
+            .commit(&mut StreamSink)
             .expect_err("the existing target is refused");
         assert!(
             matches!(error, MboxTurboError::TargetExists { .. }),
@@ -405,7 +406,7 @@ mod export {
             fixture
                 .export(Destination::File(fixture.target()))
                 .overwrite(Overwrite::Replace)
-                .commit(Box::new(StreamSink))
+                .commit(&mut StreamSink)
                 .expect("replacing the target succeeds"),
         );
         assert_eq!(
@@ -429,7 +430,7 @@ mod export {
                     .join()
                     .expect("cancelling thread finishes");
             })
-            .commit(Box::new(DirectorySink { written: 0 }))
+            .commit(&mut DirectorySink { written: 0 })
             .expect_err("the export is cancelled");
 
         assert!(token.is_cancelled(), "the token is shared between clones");
@@ -461,7 +462,7 @@ mod export {
             let fixture = Fixture::new();
             let error = fixture
                 .export(destination(fixture.target()))
-                .commit(Box::new(FailAfter { batches: 1, inner }))
+                .commit(&mut FailAfter { batches: 1, inner })
                 .expect_err("the sink fails on its second batch");
 
             assert!(
@@ -488,7 +489,7 @@ mod export {
             let fixture = Fixture::new();
             let error = fixture
                 .export(destination(fixture.target()))
-                .commit(Box::new(FailFinish { inner }))
+                .commit(&mut FailFinish { inner })
                 .expect_err("the sink fails when it finishes");
 
             assert!(
@@ -516,18 +517,21 @@ mod export {
         (schema, batches)
     }
 
-    /// A fixture whose pipeline extracts the default columns, and the batches `Pipeline::select`
-    /// yields for the same columns over the whole mailbox, in one batch so they compare with a
-    /// file read back whole.
+    /// A fixture whose pipeline extracts the default columns, and the batches
+    /// `OwnedRecordBatchReader::new` yields for the same columns over the whole mailbox, in one
+    /// batch so they compare with a file read back whole.
     fn default_columns_fixture() -> (Fixture, Vec<RecordBatch>) {
         let mut fixture = Fixture::new();
         fixture.pipeline = Arc::new(Pipeline::new(Column::defaults(), BATCH_SIZE));
         let whole = Arc::new(Pipeline::new(Column::defaults(), MESSAGES));
-        let expected = whole
-            .select(&fixture.mailbox, Selection::All)
-            .expect("the whole mailbox is selectable")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("every batch is assembled");
+        let expected = OwnedRecordBatchReader::new(
+            Arc::clone(&whole),
+            Arc::clone(&fixture.mailbox),
+            Selection::All,
+        )
+        .expect("the whole mailbox is selectable")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("every batch is assembled");
         assert_eq!(
             expected.len(),
             1,
@@ -541,7 +545,7 @@ mod export {
         let (fixture, expected) = default_columns_fixture();
         let summary = fixture
             .export(Destination::File(fixture.target()))
-            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(&mut ParquetExporter::new(Compression::Zstd))
             .expect("the parquet export succeeds");
 
         let (schema, batches) = read_parquet(&fixture.target());
@@ -598,7 +602,7 @@ mod export {
             .export(Destination::Stream(Box::new(
                 File::create(&streamed).expect("stream file creates"),
             )))
-            .commit(Box::new(ParquetExporter::new(Compression::Zstd)));
+            .commit(&mut ParquetExporter::new(Compression::Zstd));
 
         assert!(
             matches!(
@@ -617,10 +621,10 @@ mod export {
         let fixture = Fixture::with_messages(70);
         let _summary = fixture
             .export(Destination::File(fixture.target()))
-            .commit(Box::new(
-                ParquetExporter::new(Compression::Uncompressed)
+            .commit(
+                &mut ParquetExporter::new(Compression::Uncompressed)
                     .batch_aligned_row_groups(BATCH_SIZE),
-            ))
+            )
             .expect("the parquet export succeeds");
 
         let file = File::open(fixture.target()).expect("exported parquet file opens");
@@ -646,7 +650,7 @@ mod export {
         fs::create_dir_all(fixture.target()).expect("existing target is created");
         let error = fixture
             .export(Destination::Directory(fixture.target()))
-            .commit(Box::new(ParquetExporter::new(Compression::Zstd)))
+            .commit(&mut ParquetExporter::new(Compression::Zstd))
             .expect_err("parquet cannot fill a directory");
 
         assert!(
@@ -668,5 +672,18 @@ mod export {
 
     fn count(length: usize) -> u64 {
         u64::try_from(length).expect("a length fits in u64")
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

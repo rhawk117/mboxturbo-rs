@@ -100,7 +100,7 @@ pub(crate) fn run(args: &ShowArgs, report: Report, feedback: Feedback) -> Result
             "--json cannot be used with `show`: standard output carries the message".to_owned(),
         ));
     }
-    let mailbox = open(&args.mailbox, args.index.as_deref())?;
+    let mailbox = open(&args.mailbox, args.index.as_deref(), report)?;
     progress::note_origin(feedback, mailbox.index_origin())?;
     let Some(raw) = mailbox.raw(args.position) else {
         return Err(Failure::other(Box::new(

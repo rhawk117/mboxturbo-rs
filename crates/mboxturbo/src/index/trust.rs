@@ -1,14 +1,11 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
-
-use memmap2::Mmap;
 
 use super::format::Layout;
-use super::{Backing, Fingerprint, Index};
+use super::{Backing, Fingerprint, MessageIndex};
 use crate::error::MboxTurboError;
-use crate::mapping::map_read_only;
+use crate::mapped_file::MappedFile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Refusal {
@@ -52,66 +49,50 @@ impl Identity {
     }
 }
 
-impl Index {
-    fn from_file(
-        file: &File,
-        path: &Path,
-        mailbox: Arc<Mmap>,
-        expected: Fingerprint,
-    ) -> Result<Self, MboxTurboError> {
-        let mapped = map_read_only(file).map_err(|source| MboxTurboError::io(path, source))?;
+impl MessageIndex {
+    fn from_file(file: &File, path: &Path, expected: Fingerprint) -> Result<Self, MboxTurboError> {
+        #[expect(
+            unsafe_code,
+            reason = "the sidecar is this crate's own file, replaced only by renaming a new file \
+                      over it"
+        )]
+        // SAFETY: the index sidecar is written only by renaming a new file over it, and the
+        // caller of `Mailbox::open` has accepted the no-write contract for it.
+        let mapped =
+            unsafe { MappedFile::open(file) }.map_err(|source| MboxTurboError::io(path, source))?;
         let layout = Layout::parse(&mapped, expected).map_err(|rejection| rejection.at(path))?;
         let origin = Some(path.to_path_buf());
-        Ok(Self::new(mailbox, Backing::Mapped(mapped), layout, origin))
+        Ok(Self::new(Backing::Mapped(mapped), layout, origin))
     }
 
-    /// Maps the index file at `path` and checks its header against the mailbox `expected`
-    /// identifies, whose mapping `mailbox` is kept for a rebuild. Only the header is read here;
-    /// blocks are checked when lookups reach them.
-    ///
-    /// # Errors
-    ///
-    /// [`MboxTurboError::Io`] when the file cannot be opened or mapped,
-    /// [`MboxTurboError::CorruptIndex`] when its header or length fails validation, and
-    /// [`MboxTurboError::StaleIndex`] when it was written by an older format or for a different
-    /// mailbox than `expected`.
-    pub fn load(
-        path: &Path,
-        mailbox: Arc<Mmap>,
-        expected: Fingerprint,
-    ) -> Result<Self, MboxTurboError> {
+    pub(crate) fn load(path: &Path, expected: Fingerprint) -> Result<Self, MboxTurboError> {
         let file = File::open(path).map_err(|source| MboxTurboError::io(path, source))?;
-        Self::from_file(&file, path, mailbox, expected)
+        Self::from_file(&file, path, expected)
     }
 
     pub(crate) fn load_trusted(
         sidecar: &Path,
         mbox: &Path,
-        mailbox: Arc<Mmap>,
         expected: Fingerprint,
     ) -> Result<Self, MboxTurboError> {
         let file = open_trusted(sidecar, mbox)?;
-        Self::from_file(&file, sidecar, mailbox, expected)
+        Self::from_file(&file, sidecar, expected)
     }
 }
 
 #[cfg(unix)]
 fn check_opened(
-    file: &File,
     inspected: &fs::Metadata,
-    sidecar: &Path,
+    read_opened: impl FnOnce() -> Result<fs::Metadata, MboxTurboError>,
     mbox: &Path,
-) -> Result<(), MboxTurboError> {
+) -> Result<Option<Refusal>, MboxTurboError> {
     use std::os::unix::fs::MetadataExt as _;
 
-    let opened = file
-        .metadata()
-        .map_err(|source| MboxTurboError::io(sidecar, source))?;
+    let opened = read_opened()?;
     let owner = fs::metadata(mbox)
         .map_err(|source| MboxTurboError::io(mbox, source))?
         .uid();
-    judge(Identity::of(inspected), Identity::of(&opened), owner)
-        .map_err(|refusal| refused(sidecar, refusal))
+    Ok(judge(Identity::of(inspected), Identity::of(&opened), owner).err())
 }
 
 #[cfg(not(unix))]
@@ -120,12 +101,11 @@ fn check_opened(
     reason = "shares its signature with the Unix check"
 )]
 fn check_opened(
-    _file: &File,
     _inspected: &fs::Metadata,
-    _sidecar: &Path,
+    _read_opened: impl FnOnce() -> Result<fs::Metadata, MboxTurboError>,
     _mbox: &Path,
-) -> Result<(), MboxTurboError> {
-    Ok(())
+) -> Result<Option<Refusal>, MboxTurboError> {
+    Ok(None)
 }
 
 #[cfg(unix)]
@@ -151,8 +131,12 @@ fn open_trusted(sidecar: &Path, mbox: &Path) -> Result<File, MboxTurboError> {
         return Err(refused(sidecar, Refusal::NotRegularFile));
     }
     let file = File::open(sidecar).map_err(|source| MboxTurboError::io(sidecar, source))?;
-    check_opened(&file, &inspected, sidecar, mbox)?;
-    Ok(file)
+    let read_opened = || {
+        file.metadata()
+            .map_err(|source| MboxTurboError::io(sidecar, source))
+    };
+    check_opened(&inspected, read_opened, mbox)?
+        .map_or_else(|| Ok(file), |refusal| Err(refused(sidecar, refusal)))
 }
 
 #[cfg(test)]

@@ -16,6 +16,20 @@ type MessageFilter = DatetimeRange | HeaderFilters | Positions
 class MboxTurboError(Exception): ...
 class CorruptIndexError(MboxTurboError): ...
 class StaleIndexError(MboxTurboError): ...
+
+class MailboxChangedError(MboxTurboError):
+    """The mailbox file no longer matches the state it had when it was opened."""
+
+    filename: Path
+
+class MailboxLockedError(MboxTurboError):
+    """A writer holds the mailbox file locked, so it cannot be opened now."""
+
+    filename: Path
+
+class MailboxLockWarning(UserWarning):
+    """The filesystem cannot lock the mailbox, so a writer is not kept out."""
+
 class Cancelled(MboxTurboError): ...  # noqa: N818
 
 @final
@@ -432,6 +446,10 @@ def index_mbox_file(path: StrPath, dest: StrPath | None = None, /) -> Path:
     The mailbox is indexed afresh, in parallel, and the index is written atomically. The
     interpreter is released while it works; nothing stays open afterwards.
 
+    Neither the mbox nor the index file may be written or truncated while the call
+    runs. Python cannot enforce this: a violation is undefined behaviour, typically a
+    crash of the process, not an exception.
+
     Parameters
     ----------
     path : str or os.PathLike
@@ -820,8 +838,8 @@ class Mailbox(Sequence[MboxMessage]):
     Parameters
     ----------
     path : str or os.PathLike
-        The mbox file. It must not be modified while the mailbox, or any message taken
-        from it, is alive.
+        The mbox file. Neither it nor the index file may be written or truncated while
+        the mailbox, or any message taken from it, is alive.
     index : str or os.PathLike, optional
         An index cache file, reused while it matches and rebuilt and rewritten when it is
         missing or stale. Without it the index is kept beside the mailbox as
@@ -838,6 +856,10 @@ class Mailbox(Sequence[MboxMessage]):
 
     Notes
     -----
+    Python cannot enforce the no-write rule: writing or truncating the mbox or its
+    index sidecar while the mailbox or a message from it is alive is undefined
+    behaviour, typically a crash of the process, not an exception.
+
     Parallel work uses a thread pool that does not survive ``os.fork()``; use the
     ``forkserver`` or ``spawn`` start method for multiprocessing.
     """
@@ -944,10 +966,10 @@ class Mailbox(Sequence[MboxMessage]):
         """
 
     def close(self) -> None:
-        """Release this handle's mapping.
+        """Release this handle.
 
-        Messages, iterators and selections already taken keep it alive. Closing twice is
-        harmless.
+        Messages, iterators, selections and Arrow streams already taken keep the mapping
+        and the lock alive until they are dropped. Closing twice is harmless.
         """
 
     def __enter__(self) -> Self: ...

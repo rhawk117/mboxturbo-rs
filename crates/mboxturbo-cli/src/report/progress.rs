@@ -151,16 +151,11 @@ pub(crate) fn note_origin(feedback: Feedback, origin: IndexOrigin) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn print_summary(
-    feedback: Feedback,
-    summary: &ExportSummary,
-    path: &Path,
-    excluded_undated: Option<usize>,
-) -> Result<(), WriteError> {
+pub(crate) fn print_summary(feedback: Feedback, line: &str) -> Result<(), WriteError> {
     if !feedback.speaks() {
         return Ok(());
     }
-    stdio::write_err(format!("{}\n", summary_line(summary, path, excluded_undated)).as_bytes())
+    stdio::write_err(format!("{line}\n").as_bytes())
 }
 
 #[cfg(test)]

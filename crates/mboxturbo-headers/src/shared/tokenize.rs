@@ -90,6 +90,7 @@ enum Flow {
 #[derive(Debug)]
 struct Body {
     closed: bool,
+    delim: Delim,
     depth: usize,
     end: usize,
     skips: Vec<usize>,
@@ -108,8 +109,8 @@ impl Body {
         Flow::Closed
     }
 
-    fn feed(&mut self, byte: u8, pos: usize, delim: Delim) -> Flow {
-        match delim.classify(byte) {
+    fn feed(&mut self, byte: u8, pos: usize) -> Flow {
+        match self.delim.classify(byte) {
             Class::Close => self.close(pos),
             Class::Open => self.open(pos),
             Class::Escape => self.skip(pos, 2),
@@ -118,9 +119,10 @@ impl Body {
         }
     }
 
-    const fn new(start: usize) -> Self {
+    const fn new(start: usize, delim: Delim) -> Self {
         Self {
             closed: false,
+            delim,
             depth: 1,
             end: start,
             skips: Vec::new(),
@@ -158,7 +160,11 @@ impl<'src> Scanner<'src> {
         let end = start.saturating_add(len);
         let text = String::from_utf8_lossy(self.slice(start, end));
         self.pos = end;
-        self.push(TokenKind::Atom, start, text);
+        self.push(Token {
+            kind: TokenKind::Atom,
+            offset: start,
+            text,
+        });
     }
 
     fn body_text(&mut self, body: &Body) -> Cow<'src, str> {
@@ -201,18 +207,22 @@ impl<'src> Scanner<'src> {
             Delim::Quote => TokenKind::QuotedString,
         };
         let text = self.body_text(&body);
-        self.push(kind, open, text);
+        self.push(Token {
+            kind,
+            offset: open,
+            text,
+        });
     }
 
-    fn push(&mut self, kind: TokenKind, offset: usize, text: Cow<'src, str>) {
-        self.tokens.push(Token { kind, offset, text });
+    fn push(&mut self, token: Token<'src>) {
+        self.tokens.push(token);
     }
 
     fn scan_body(&self, open: usize, delim: Delim) -> Body {
-        let mut body = Body::new(open.saturating_add(1));
+        let mut body = Body::new(open.saturating_add(1), delim);
         let mut pos = body.start;
         while let Some(&byte) = self.bytes.get(pos) {
-            match body.feed(byte, pos, delim) {
+            match body.feed(byte, pos) {
                 Flow::Closed => return body,
                 Flow::Advance(step) => pos = pos.saturating_add(step),
             }
@@ -222,12 +232,16 @@ impl<'src> Scanner<'src> {
     }
 
     fn slice(&mut self, start: usize, end: usize) -> &'src [u8] {
-        slice_checked(self.bytes, 0, start..end, &mut self.issues)
+        slice_checked(self.bytes, start..end, &mut self.issues)
     }
 
     fn special(&mut self, byte: u8) {
         let text = String::from_utf8_lossy(self.slice(self.pos, self.pos.saturating_add(1)));
-        self.push(TokenKind::Special(byte), self.pos, text);
+        self.push(Token {
+            kind: TokenKind::Special(byte),
+            offset: self.pos,
+            text,
+        });
         self.pos = self.pos.saturating_add(1);
     }
 
@@ -283,16 +297,12 @@ pub(crate) fn bound(value: &[u8]) -> (&[u8], Vec<Issue>) {
 )]
 pub(crate) fn slice_checked<'bytes>(
     bytes: &'bytes [u8],
-    base: usize,
     range: Range<usize>,
     issues: &mut Vec<Issue>,
 ) -> &'bytes [u8] {
     let start = range.start;
     let Some(slice) = bytes.get(range) else {
-        issues.push(Issue::new(
-            IssueKind::MalformedEntry,
-            base.saturating_add(start),
-        ));
+        issues.push(Issue::new(IssueKind::MalformedEntry, start));
         return &[];
     };
     slice
@@ -369,18 +379,18 @@ mod tests {
     }
 
     #[test]
-    fn slice_checked_reports_an_impossible_range_at_the_absolute_offset() {
+    fn slice_checked_reports_an_impossible_range_at_its_start() {
         let mut issues = Vec::new();
-        let slice = slice_checked(b"+01", 10, 5..9, &mut issues);
+        let slice = slice_checked(b"+01", 5..9, &mut issues);
         assert!(slice.is_empty(), "an impossible range reads as empty");
         assert_eq!(
             issues,
-            vec![Issue::new(IssueKind::MalformedEntry, 15)],
-            "the issue is at base plus start, not at start alone"
+            vec![Issue::new(IssueKind::MalformedEntry, 5)],
+            "the issue is at the range start"
         );
         let mut clean = Vec::new();
         assert_eq!(
-            slice_checked(b"+01", 10, 1..3, &mut clean),
+            slice_checked(b"+01", 1..3, &mut clean),
             b"01",
             "a valid range returns its bytes"
         );

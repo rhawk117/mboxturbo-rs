@@ -1,4 +1,8 @@
 //! End-to-end behaviour of `Mailbox` and `MboxMessage` against a small hand-written mbox.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod mailbox {
@@ -15,7 +19,7 @@ mod mailbox {
     use mboxturbo::IndexSource;
     use mboxturbo::{
         BoundaryCheck, Column, Corruption, DateBounds, IndexOrigin, IndexPolicy, Mailbox,
-        MailboxBuilder, MboxMessage, MboxTurboError, Pipeline, Selection,
+        MailboxBuilder, MboxMessage, MboxTurboError, OwnedRecordBatchReader, Pipeline, Selection,
     };
     use rayon::prelude::*;
     use tempfile::TempDir;
@@ -79,7 +83,7 @@ X-Bad: bad\xe9\n\nbody\n";
         }
 
         fn cached(&self) -> Mailbox {
-            Mailbox::open_cached(&self.mbox, &self.index).expect("fixture mbox opens with a cache")
+            open_cached(&self.mbox, &self.index).expect("fixture mbox opens with a cache")
         }
 
         fn headers() -> Self {
@@ -99,13 +103,7 @@ X-Bad: bad\xe9\n\nbody\n";
         }
 
         fn mailbox(&self) -> Mailbox {
-            Mailbox::open(&self.mbox).expect("fixture mbox opens")
-        }
-
-        fn message(&self, position: usize) -> MboxMessage {
-            self.mailbox()
-                .message(position)
-                .expect("fixture message exists at that position")
+            open_mailbox(&self.mbox).expect("fixture mbox opens")
         }
 
         fn new() -> Self {
@@ -127,6 +125,12 @@ X-Bad: bad\xe9\n\nbody\n";
         }
     }
 
+    fn message_at(mailbox: &Mailbox, position: usize) -> MboxMessage<'_> {
+        mailbox
+            .message(position)
+            .expect("fixture message exists at that position")
+    }
+
     fn dated_mailbox(dates: &[Option<&str>]) -> (TempDir, Arc<Mailbox>) {
         let mut contents = String::new();
         for (number, date) in dates.iter().enumerate() {
@@ -140,7 +144,7 @@ X-Bad: bad\xe9\n\nbody\n";
         let directory = tempfile::tempdir().expect("temporary directory is created");
         let mbox = directory.path().join("ranged.mbox");
         fs::write(&mbox, contents).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(&mbox).expect("fixture mbox opens");
+        let mailbox = open_mailbox(&mbox).expect("fixture mbox opens");
         (directory, Arc::new(mailbox))
     }
 
@@ -207,7 +211,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn an_encoded_word_subject_is_decoded() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message.subject(),
             Some("caf\u{e9}"),
@@ -217,7 +222,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_message_id_has_its_angle_brackets_stripped() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message.message_id(),
             Some("one@example.com"),
@@ -227,7 +233,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_from_header_is_not_confused_with_the_mbox_separator() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message.header("from").as_deref(),
             Some("Jane Doe <jane@example.com>"),
@@ -237,7 +244,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_from_address_keeps_its_display_name() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         let from: Vec<_> = message
             .from()
             .map(|address| (address.name, address.email))
@@ -251,7 +259,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn every_to_address_is_listed() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         let to: Vec<_> = message.to().filter_map(|address| address.email).collect();
         assert_eq!(
             to,
@@ -262,14 +271,16 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_cc_address_is_parsed() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         let cc: Vec<_> = message.cc().filter_map(|address| address.email).collect();
         assert_eq!(cc, vec!["c@example.org"], "the single Cc: address");
     }
 
     #[test]
     fn every_received_header_is_returned_in_file_order_unfolded() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         let received: Vec<_> = message.header_values("RECEIVED").collect();
         assert_eq!(
             received,
@@ -283,7 +294,8 @@ X-Bad: bad\xe9\n\nbody\n";
 
     #[test]
     fn the_date_resolves_to_utc_and_keeps_its_offset() {
-        let message = Fixture::new().message(0);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message
                 .date()
@@ -304,7 +316,7 @@ body\n\n";
         let directory = tempfile::tempdir().expect("temporary directory is created");
         let mbox = directory.path().join("dated.mbox");
         fs::write(&mbox, [EPOCH, UNDATED].concat()).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(&mbox).expect("fixture mbox opens");
+        let mailbox = open_mailbox(&mbox).expect("fixture mbox opens");
         assert_eq!(
             mailbox.date(0),
             Some(0),
@@ -403,12 +415,15 @@ body\n\n";
         let range = mailbox.date_range(DateBounds::new(Some(MIDNIGHT - 1), Some(MIDNIGHT + 1)));
         assert_eq!(range.positions, vec![0, 1], "the range under test");
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position, Column::Subject], 10));
-        let batch = pipeline
-            .select(&mailbox, Selection::from(range))
-            .expect("the positions are inside the mailbox")
-            .next()
-            .expect("one batch covers the selection")
-            .expect("the batch is assembled");
+        let batch = OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&mailbox),
+            Selection::from(range),
+        )
+        .expect("the positions are inside the mailbox")
+        .next()
+        .expect("one batch covers the selection")
+        .expect("the batch is assembled");
         let positions = batch
             .column(0)
             .as_primitive::<UInt64Type>()
@@ -429,7 +444,8 @@ body\n\n";
 
     #[test]
     fn a_multipart_message_has_one_attachment() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         assert_eq!(
             message.attachments().count(),
             1,
@@ -439,7 +455,8 @@ body\n\n";
 
     #[test]
     fn an_attachment_keeps_its_filename() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         let filenames: Vec<_> = message
             .attachments()
             .map(|attachment| attachment.filename)
@@ -453,7 +470,8 @@ body\n\n";
 
     #[test]
     fn an_attachment_reports_its_media_type() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         let types: Vec<_> = message
             .attachments()
             .map(|attachment| attachment.content_type())
@@ -467,7 +485,8 @@ body\n\n";
 
     #[test]
     fn an_attachment_body_is_base64_decoded() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         let data: Vec<Vec<u8>> = message
             .attachments()
             .map(|attachment| attachment.data.to_vec())
@@ -477,7 +496,8 @@ body\n\n";
 
     #[test]
     fn an_html_part_is_listed_as_an_html_body() {
-        let message = Fixture::new().message(1);
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 1);
         let html: Vec<_> = message.html_bodies().collect();
         assert_eq!(
             html.len(),
@@ -491,12 +511,13 @@ body\n\n";
     }
 
     #[test]
-    fn messages_outlive_the_mailbox_they_came_from() {
-        let message = Fixture::new().message(2);
+    fn a_message_at_a_position_reports_its_subject() {
+        let mailbox = Fixture::new().mailbox();
+        let message = message_at(&mailbox, 2);
         assert_eq!(
             message.subject(),
             Some("third"),
-            "mapping kept alive by the message"
+            "the message reads through the mailbox mapping"
         );
     }
 
@@ -540,7 +561,7 @@ body\n\n";
         let first = fixture.cached();
         let second = fixture.cached();
         assert_eq!(first.len(), 3, "the cache build indexes every message");
-        assert_eq!(first.index(), second.index(), "same index");
+        assert_eq!(first.message_index(), second.message_index(), "same index");
     }
 
     #[cfg(unix)]
@@ -578,7 +599,11 @@ body\n\n";
             "the stale cache file was rewritten"
         );
         let reloaded = fixture.cached();
-        assert_eq!(reloaded.index(), mailbox.index(), "rewritten cache matches");
+        assert_eq!(
+            reloaded.message_index(),
+            mailbox.message_index(),
+            "rewritten cache matches"
+        );
     }
 
     /// A mailbox of 120 messages, about 24 KiB, so that the middle lies outside the 4 KiB head
@@ -713,11 +738,13 @@ body\n\n";
     fn a_trusting_builder_serves_the_stored_spans_and_leaves_the_index_unrewritten() {
         let (fixture, rewritten, saved) = moved_in_place();
         let reference = Fixture::holding(&rewritten).mailbox();
-        let mailbox = MailboxBuilder::new()
-            .index(IndexPolicy::Path(fixture.index.clone()))
-            .boundary_check(BoundaryCheck::Trusted)
-            .open(&fixture.mbox)
-            .expect("the fixture opens with trusted boundaries");
+        let mailbox = open_with(
+            &MailboxBuilder::new()
+                .index(IndexPolicy::Path(fixture.index.clone()))
+                .boundary_check(BoundaryCheck::Trusted),
+            &fixture.mbox,
+        )
+        .expect("the fixture opens with trusted boundaries");
         assert_eq!(mailbox.iter().count(), 120, "the stored spans are served");
         assert_ne!(
             mailbox.iter().collect::<Vec<_>>(),
@@ -735,11 +762,13 @@ body\n\n";
     fn a_verifying_builder_checks_boundaries_as_the_default_does() {
         let (fixture, rewritten, saved) = moved_in_place();
         let reference = Fixture::holding(&rewritten).mailbox();
-        let mailbox = MailboxBuilder::new()
-            .index(IndexPolicy::Path(fixture.index.clone()))
-            .boundary_check(BoundaryCheck::Verified)
-            .open(&fixture.mbox)
-            .expect("the fixture opens with verified boundaries");
+        let mailbox = open_with(
+            &MailboxBuilder::new()
+                .index(IndexPolicy::Path(fixture.index.clone()))
+                .boundary_check(BoundaryCheck::Verified),
+            &fixture.mbox,
+        )
+        .expect("the fixture opens with verified boundaries");
         assert_eq!(
             mailbox.iter().collect::<Vec<_>>(),
             reference.iter().collect::<Vec<_>>(),
@@ -832,10 +861,11 @@ body\n\n";
     #[test]
     fn the_memory_policy_reports_rebuilt() {
         let fixture = Fixture::new();
-        let mailbox = MailboxBuilder::new()
-            .index(IndexPolicy::Memory)
-            .open(&fixture.mbox)
-            .expect("fixture mbox opens in memory");
+        let mailbox = open_with(
+            &MailboxBuilder::new().index(IndexPolicy::Memory),
+            &fixture.mbox,
+        )
+        .expect("fixture mbox opens in memory");
         assert_eq!(mailbox.index_origin(), IndexOrigin::Rebuilt, "memory index");
     }
 
@@ -869,8 +899,8 @@ body\n\n";
         let mut damaged = fs::read(&fixture.index).expect("cache file is written");
         damaged[60] ^= 0xFF;
         fs::write(&fixture.index, &damaged).expect("cache file is damaged");
-        let error = Mailbox::open_cached(&fixture.mbox, &fixture.index)
-            .expect_err("a damaged cache is rejected");
+        let error =
+            open_cached(&fixture.mbox, &fixture.index).expect_err("a damaged cache is rejected");
         assert!(
             matches!(
                 error,
@@ -890,8 +920,8 @@ body\n\n";
         let mut damaged = fs::read(&fixture.index).expect("cache file is written");
         damaged[60] ^= 0xFF;
         fs::write(&fixture.index, &damaged).expect("cache file is damaged");
-        let error = Mailbox::open_cached(&fixture.mbox, &fixture.index)
-            .expect_err("a damaged cache is rejected");
+        let error =
+            open_cached(&fixture.mbox, &fixture.index).expect_err("a damaged cache is rejected");
         assert!(
             matches!(error, MboxTurboError::CorruptIndex { .. }),
             "the damaged cache is reported, not repaired"
@@ -907,7 +937,7 @@ body\n\n";
     fn a_missing_mailbox_is_an_io_error_naming_the_path() {
         let fixture = Fixture::new();
         let missing = fixture.mbox.with_extension("absent");
-        let error = Mailbox::open(&missing).expect_err("a missing mbox is rejected");
+        let error = open_mailbox(&missing).expect_err("a missing mbox is rejected");
         assert!(
             matches!(&error, MboxTurboError::Io { path, .. } if *path == missing),
             "the error carries the missing path"
@@ -946,7 +976,7 @@ body of message {number} {body}\n\
             "From a@example.com Mon Jan  1 00:00:00 2024\r\nSubject: hello\r\n\r\nbody\r\n\r\n",
         )
         .expect("the CRLF mbox is written");
-        let mailbox = Mailbox::open(&mbox).expect("the CRLF mbox opens");
+        let mailbox = open_mailbox(&mbox).expect("the CRLF mbox opens");
         let message = mailbox.message(0).expect("the CRLF message is indexed");
         let values: Vec<_> = message.header_values("Subject").collect();
         assert_eq!(values.len(), 1, "the one Subject header is returned");
@@ -959,7 +989,8 @@ body of message {number} {body}\n\
 
     #[test]
     fn a_one_line_header_value_is_borrowed() {
-        let message = Fixture::headers().message(0);
+        let mailbox = Fixture::headers().mailbox();
+        let message = message_at(&mailbox, 0);
         assert!(
             matches!(message.header("subject"), Some(Cow::Borrowed("one line"))),
             "a one-line valid UTF-8 value is borrowed from the mailbox"
@@ -968,7 +999,8 @@ body of message {number} {body}\n\
 
     #[test]
     fn a_folded_header_value_is_owned_and_joined() {
-        let message = Fixture::headers().message(0);
+        let mailbox = Fixture::headers().mailbox();
+        let message = message_at(&mailbox, 0);
         assert_eq!(
             message.header("received"),
             Some(Cow::Owned("from a.example\tby b.example".to_owned())),
@@ -978,7 +1010,8 @@ body of message {number} {body}\n\
 
     #[test]
     fn a_header_value_with_a_non_utf8_byte_is_owned_and_lossy() {
-        let message = Fixture::headers().message(0);
+        let mailbox = Fixture::headers().mailbox();
+        let message = message_at(&mailbox, 0);
         let value = message.header("x-bad").expect("the fixture has X-Bad");
         assert!(
             matches!(&value, Cow::Owned(lossy) if lossy.contains('\u{FFFD}')),
@@ -1008,14 +1041,14 @@ body of message {number} {body}\n\
     fn a_failed_rewrite_reports_the_index_as_served_from_memory() {
         let directory = tempfile::tempdir().expect("temporary directory is created");
         let (mbox, sidecar) = large_mailbox(&directory, 2_000);
-        drop(Mailbox::open(&mbox).expect("the mbox opens and writes its sidecar"));
+        drop(open_mailbox(&mbox).expect("the mbox opens and writes its sidecar"));
         let mut damaged = fs::read(&sidecar).expect("the clean sidecar is written");
         damaged[FIRST_PAYLOAD_BYTE] ^= 0xFF;
         fs::write(&sidecar, &damaged).expect("the sidecar is damaged");
         let Some(_restore) = lock_directory(directory.path()) else {
             return;
         };
-        let mailbox = Mailbox::open(&mbox).expect("a damaged sidecar still opens");
+        let mailbox = open_mailbox(&mbox).expect("a damaged sidecar still opens");
         assert!(
             mailbox.message(0).is_some(),
             "the first lookup rebuilds the damaged block in memory"
@@ -1066,7 +1099,7 @@ body of message {number} {body}\n\
         let directory = tempfile::tempdir().expect("temporary directory is created");
         let (mbox, sidecar) = large_mailbox(&directory, 20_000);
         let expected =
-            first_raw(&Mailbox::open(&mbox).expect("the mbox opens and writes its sidecar"));
+            first_raw(&open_mailbox(&mbox).expect("the mbox opens and writes its sidecar"));
         let mut damaged = fs::read(&sidecar).expect("the clean sidecar is written");
         damaged[FIRST_PAYLOAD_BYTE] ^= 0xFF;
         let pool = rayon::ThreadPoolBuilder::new()
@@ -1075,7 +1108,7 @@ body of message {number} {body}\n\
             .expect("the private pool is built");
         for repeat in 0..REPEATS {
             fs::write(&sidecar, &damaged).expect("the sidecar is damaged");
-            let mailbox = Arc::new(Mailbox::open(&mbox).expect("a damaged sidecar still opens"));
+            let mailbox = Arc::new(open_mailbox(&mbox).expect("a damaged sidecar still opens"));
             let (sender, receiver) = mpsc::channel();
             queue_on_the_first_worker(&pool, &mailbox, &sender);
             queue_on_the_first_worker(&pool, &mailbox, &sender);
@@ -1097,7 +1130,7 @@ body of message {number} {body}\n\
         let (sender, receiver) = mpsc::channel();
         let owned = mbox.to_path_buf();
         let worker = thread::spawn(move || {
-            let spans: Vec<Vec<u8>> = Mailbox::open(&owned)
+            let spans: Vec<Vec<u8>> = open_mailbox(&owned)
                 .expect("a damaged sidecar still opens")
                 .par_iter()
                 .map(<[u8]>::to_vec)
@@ -1122,7 +1155,7 @@ body of message {number} {body}\n\
         const REPEATS: usize = 5;
         let directory = tempfile::tempdir().expect("temporary directory is created");
         let (mbox, sidecar) = large_mailbox(&directory, MESSAGES);
-        let clean: Vec<Vec<u8>> = Mailbox::open(&mbox)
+        let clean: Vec<Vec<u8>> = open_mailbox(&mbox)
             .expect("the mbox opens and writes its sidecar")
             .par_iter()
             .map(<[u8]>::to_vec)
@@ -1148,5 +1181,50 @@ body of message {number} {body}\n\
                 "repeat {repeat}: the rebuild rewrote the damaged sidecar"
             );
         }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_with(
+        builder: &MailboxBuilder,
+        path: impl AsRef<Path>,
+    ) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { builder.open(path) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary files and never writes them while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_cached(
+        path: impl AsRef<Path>,
+        index_path: impl AsRef<Path>,
+    ) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary files are not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open_cached(path, index_path) }
     }
 }

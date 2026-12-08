@@ -1,5 +1,9 @@
 //! The Arrow IPC sink writes a stream that reads back to the batches of a select of the same
 //! columns and positions, and leaves nothing behind when an export stops early.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 mod exporters;
 
@@ -7,15 +11,15 @@ mod exporters;
 mod export_ipc {
     use std::fs;
     use std::io::Cursor;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use arrow_array::RecordBatch;
     use arrow_ipc::reader::StreamReader;
     use arrow_schema::SchemaRef;
     use mboxturbo::{
-        CancelToken, Column, Destination, Export, IpcExporter, Mailbox, MboxTurboError, Pipeline,
-        Selection,
+        CancelToken, Column, Destination, Export, IpcExporter, Mailbox, MboxTurboError,
+        OwnedRecordBatchReader, Pipeline, Selection,
     };
     use tempfile::TempDir;
 
@@ -50,12 +54,12 @@ mod export_ipc {
     }
 
     impl Fixture {
-        fn export(&self, columns: Vec<Column>, destination: Destination) -> Export {
-            Export::new(
-                Arc::new(Pipeline::new(columns, BATCH_SIZE)),
-                Arc::clone(&self.mailbox),
-                destination,
-            )
+        fn export<'run>(
+            &'run self,
+            pipeline: &'run Pipeline,
+            destination: Destination,
+        ) -> Export<'run> {
+            Export::new(pipeline, &self.mailbox, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {
@@ -76,7 +80,7 @@ mod export_ipc {
             let path = input.path().join("inbox.mbox");
             fs::write(&path, MAILBOX).expect("fixture mbox is written");
             Self {
-                mailbox: Arc::new(Mailbox::open(&path).expect("fixture mbox opens")),
+                mailbox: Arc::new(open_mailbox(&path).expect("fixture mbox opens")),
                 _input: input,
                 output: tempfile::tempdir().expect("output directory creates"),
             }
@@ -100,11 +104,14 @@ mod export_ipc {
     }
 
     fn selected(fixture: &Fixture, columns: &[Column], positions: Vec<usize>) -> Vec<RecordBatch> {
-        Arc::new(Pipeline::new(columns.to_vec(), BATCH_SIZE))
-            .select(&fixture.mailbox, Selection::Positions(positions))
-            .expect("the selection is in range")
-            .map(|batch| batch.expect("the batch extracts"))
-            .collect()
+        OwnedRecordBatchReader::new(
+            Arc::new(Pipeline::new(columns.to_vec(), BATCH_SIZE)),
+            Arc::clone(&fixture.mailbox),
+            Selection::Positions(positions),
+        )
+        .expect("the selection is in range")
+        .map(|batch| batch.expect("the batch extracts"))
+        .collect()
     }
 
     fn read_stream(bytes: Vec<u8>) -> (SchemaRef, Vec<RecordBatch>) {
@@ -122,9 +129,12 @@ mod export_ipc {
         let positions = vec![2, 1, 0, 3];
         drop(
             fixture
-                .export(all_columns(), Destination::File(fixture.target()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(fixture.target()),
+                )
                 .selection(Selection::Positions(positions.clone()))
-                .commit(Box::new(IpcExporter::new()))
+                .commit(&mut IpcExporter::new())
                 .expect("the export succeeds"),
         );
 
@@ -148,16 +158,22 @@ mod export_ipc {
         let file_target = fixture.target();
         drop(
             fixture
-                .export(all_columns(), Destination::File(file_target.clone()))
-                .commit(Box::new(IpcExporter::new()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(file_target.clone()),
+                )
+                .commit(&mut IpcExporter::new())
                 .expect("the file export succeeds"),
         );
         let stream_target = fixture.output.path().join("stream.arrows");
         let stream = fs::File::create(&stream_target).expect("the stream file is created");
         drop(
             fixture
-                .export(all_columns(), Destination::Stream(Box::new(stream)))
-                .commit(Box::new(IpcExporter::new()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::Stream(Box::new(stream)),
+                )
+                .commit(&mut IpcExporter::new())
                 .expect("the stream export succeeds"),
         );
 
@@ -173,8 +189,11 @@ mod export_ipc {
         let fixture = Fixture::new();
         drop(
             fixture
-                .export(all_columns(), Destination::File(fixture.target()))
-                .commit(Box::new(IpcExporter::new()))
+                .export(
+                    &Pipeline::new(all_columns(), BATCH_SIZE),
+                    Destination::File(fixture.target()),
+                )
+                .commit(&mut IpcExporter::new())
                 .expect("the export succeeds"),
         );
         let bytes = fs::read(fixture.target()).expect("the target is readable");
@@ -195,8 +214,11 @@ mod export_ipc {
     fn a_directory_destination_is_refused() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(all_columns(), Destination::Directory(fixture.target()))
-            .commit(Box::new(IpcExporter::new()))
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::Directory(fixture.target()),
+            )
+            .commit(&mut IpcExporter::new())
             .expect_err("the sink refuses a directory");
 
         assert!(
@@ -212,10 +234,13 @@ mod export_ipc {
         let token = CancelToken::new();
         let hook_token = token.clone();
         let error = fixture
-            .export(all_columns(), Destination::File(fixture.target()))
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .commit(Box::new(IpcExporter::new()))
+            .commit(&mut IpcExporter::new())
             .expect_err("the export is cancelled");
 
         assert!(
@@ -232,11 +257,14 @@ mod export_ipc {
     fn a_failure_part_way_leaves_nothing_at_the_target() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(all_columns(), Destination::File(fixture.target()))
-            .commit(Box::new(FailAfter {
+            .export(
+                &Pipeline::new(all_columns(), BATCH_SIZE),
+                Destination::File(fixture.target()),
+            )
+            .commit(&mut FailAfter {
                 batches: 1,
                 inner: Box::new(IpcExporter::new()),
-            }))
+            })
             .expect_err("the sink fails on its second batch");
 
         assert!(
@@ -247,5 +275,18 @@ mod export_ipc {
             fixture.leftovers().is_empty(),
             "nothing is left at or beside the target"
         );
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

@@ -20,27 +20,6 @@ use pyo3::types::{PyCapsule, PyTuple};
 
 use crate::errors::MboxTurboError as PyMboxTurboError;
 
-#[derive(Debug, Default)]
-pub(crate) struct Failure {
-    raised: Mutex<Option<PyErr>>,
-}
-
-impl Failure {
-    fn record(&self, error: PyErr) {
-        let mut slot = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.is_none() {
-            *slot = Some(error);
-        }
-    }
-
-    pub(crate) fn take(&self) -> Option<PyErr> {
-        self.raised
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    }
-}
-
 /// The schema of an export, readable through the Arrow `PyCapsule` interface.
 #[pyclass(frozen, module = "mboxturbo", name = "ArrowSchema")]
 struct ArrowSchema {
@@ -106,41 +85,69 @@ impl ExportWriter {
 
 pub(crate) struct PythonExporter {
     carried: u64,
-    failure: Arc<Failure>,
     kind: DestinationKind,
     object: Py<PyAny>,
     options: Py<PyAny>,
+    raised: Option<PyErr>,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Last {
-    Options,
-    Out,
+enum Operation<'input> {
+    Begin(&'input SchemaRef),
+    Finish,
+    Write(&'input RecordBatch),
+}
+
+impl Operation<'_> {
+    const fn method(self) -> &'static str {
+        match self {
+            Self::Begin(_) => "begin",
+            Self::Finish => "finish",
+            Self::Write(_) => "write_batch",
+        }
+    }
 }
 
 type Out<'py> = (Bound<'py, PyAny>, Option<Bound<'py, ExportWriter>>);
 
 impl PythonExporter {
-    fn call(
+    fn arguments<'py>(
         &self,
+        py: Python<'py>,
+        operation: Operation<'_>,
+        out: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        match operation {
+            Operation::Begin(schema) => {
+                let wrapped = ArrowSchema {
+                    schema: Arc::clone(schema),
+                };
+                let subject = Bound::new(py, wrapped)?.into_any();
+                PyTuple::new(py, [subject, out, self.options.bind(py).clone()])
+            },
+            Operation::Write(batch) => {
+                let wrapped = ArrowBatch {
+                    batch: batch.clone(),
+                };
+                let subject = Bound::new(py, wrapped)?.into_any();
+                PyTuple::new(py, [subject, out])
+            },
+            Operation::Finish => PyTuple::new(py, [out]),
+        }
+    }
+
+    fn call(
+        &mut self,
         staged: &mut Staged,
-        method: &str,
-        first: Option<PyResult<Py<PyAny>>>,
-        last: Last,
+        operation: Operation<'_>,
     ) -> Result<u64, Box<MboxTurboError>> {
         let outcome = Python::attach(|py| {
             let (out, writer) = sink(py, staged)?;
-            let mut arguments = vec![out];
-            if let Some(subject) = first {
-                arguments.insert(0, subject?.into_bound(py));
-            }
-            if matches!(last, Last::Options) {
-                arguments.push(self.options.bind(py).clone());
-            }
+            let arguments = self.arguments(py, operation, out)?;
             drop(
                 self.object
                     .bind(py)
-                    .call_method1(method, PyTuple::new(py, arguments)?)?,
+                    .call_method1(operation.method(), arguments)?,
             );
             Ok(writer.map(|bound| drain(bound.get())))
         });
@@ -148,7 +155,9 @@ impl PythonExporter {
             Ok(Some(bytes)) => append(staged, &bytes),
             Ok(None) => Ok(0),
             Err(error) => {
-                self.failure.record(error);
+                if self.raised.is_none() {
+                    self.raised = Some(error);
+                }
                 Err(Box::new(MboxTurboError::write_failure(
                     staged.target(),
                     io::Error::other("the Python exporter raised"),
@@ -170,19 +179,18 @@ impl PythonExporter {
         }
     }
 
-    pub(crate) const fn new(
-        object: Py<PyAny>,
-        kind: DestinationKind,
-        failure: Arc<Failure>,
-        options: Py<PyAny>,
-    ) -> Self {
+    pub(crate) const fn new(object: Py<PyAny>, kind: DestinationKind, options: Py<PyAny>) -> Self {
         Self {
             carried: 0,
-            failure,
             kind,
             object,
             options,
+            raised: None,
         }
+    }
+
+    pub(crate) const fn take_raised(&mut self) -> Option<PyErr> {
+        self.raised.take()
     }
 }
 
@@ -192,21 +200,15 @@ impl Exporter for PythonExporter {
     }
 
     fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-        let subject = Python::attach(|py| {
-            let wrapped = ArrowSchema {
-                schema: Arc::clone(schema),
-            };
-            Py::new(py, wrapped).map(Py::into_any)
-        });
         self.carried = self
-            .call(staged, "begin", Some(subject), Last::Options)
+            .call(staged, Operation::Begin(schema))
             .map_err(|boxed| *boxed)?;
         Ok(())
     }
 
     fn finish(&mut self, staged: &mut Staged) -> Result<u64, MboxTurboError> {
         let written = self
-            .call(staged, "finish", None, Last::Out)
+            .call(staged, Operation::Finish)
             .map_err(|boxed| *boxed)?;
         Ok(written.saturating_add(take(&mut self.carried)))
     }
@@ -216,14 +218,8 @@ impl Exporter for PythonExporter {
         batch: &RecordBatch,
         staged: &mut Staged,
     ) -> Result<u64, MboxTurboError> {
-        let subject = Python::attach(|py| {
-            let wrapped = ArrowBatch {
-                batch: batch.clone(),
-            };
-            Py::new(py, wrapped).map(Py::into_any)
-        });
         let written = self
-            .call(staged, "write_batch", Some(subject), Last::Out)
+            .call(staged, Operation::Write(batch))
             .map_err(|boxed| *boxed)?;
         Ok(written.saturating_add(take(&mut self.carried)))
     }

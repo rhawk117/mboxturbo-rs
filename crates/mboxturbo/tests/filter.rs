@@ -1,15 +1,22 @@
 //! A predicate filter keeps the right messages in order, reads only the headers it names, and
 //! the predicate round-trips through its documented JSON form.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod filter {
+    use std::collections::HashSet;
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
 
     use arrow_array::cast::AsArray as _;
     use mboxturbo::{
-        CancelToken, Column, DateBounds, Filter, Mailbox, MboxTurboError, Narrowing, Pipeline,
-        Predicate, PredicateFault, Selection, TrustSet, VerdictMethod,
+        CancelToken, Column, DateBounds, Filter, Mailbox, MboxTurboError, Narrowing,
+        OwnedRecordBatchReader, Pipeline, Predicate, PredicateFault, Selection, TrustSet,
+        VerdictMethod,
     };
     use proptest::prelude::*;
     use tempfile::TempDir;
@@ -98,7 +105,7 @@ body\n";
             let directory = tempfile::tempdir().expect("temporary directory is created");
             let path = directory.path().join("inbox.mbox");
             fs::write(&path, contents).expect("fixture mbox is written");
-            let mailbox = Arc::new(Mailbox::open(&path).expect("fixture mbox opens"));
+            let mailbox = Arc::new(open_mailbox(&path).expect("fixture mbox opens"));
             Self {
                 _directory: directory,
                 mailbox,
@@ -359,19 +366,22 @@ body\n";
         let fixture = Fixture::with(MESSAGES);
         let found = positions(&fixture, &exists("x-spam-flag"));
         let pipeline = Arc::new(Pipeline::new(vec![Column::Subject], 2));
-        let subjects: Vec<String> = pipeline
-            .select(&fixture.mailbox, Selection::Positions(found))
-            .expect("every filtered position is in range")
-            .flat_map(|result| {
-                let assembled = result.expect("the batch is assembled");
-                assembled
-                    .column(0)
-                    .as_string::<i32>()
-                    .iter()
-                    .map(|subject| subject.expect("every message has a subject").to_owned())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let subjects: Vec<String> = OwnedRecordBatchReader::new(
+            Arc::clone(&pipeline),
+            Arc::clone(&fixture.mailbox),
+            Selection::Positions(found),
+        )
+        .expect("every filtered position is in range")
+        .flat_map(|result| {
+            let assembled = result.expect("the batch is assembled");
+            assembled
+                .column(0)
+                .as_string::<i32>()
+                .iter()
+                .map(|subject| subject.expect("every message has a subject").to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
         assert_eq!(
             subjects,
             ["Invoice 2024 due", "Re: lunch", "shouting"],
@@ -494,6 +504,25 @@ Subject: m{index}\n{flag}\nbody\n\n"
                 }
             ),
             "the first out-of-range position in the order given is named"
+        );
+    }
+
+    #[test]
+    fn the_first_out_of_range_position_is_named_before_any_sorting() {
+        let fixture = Fixture::with(VERDICTS);
+        let error = Narrowing::new()
+            .positions(vec![8, 0, 4])
+            .select(&fixture.mailbox, None)
+            .expect_err("positions 8 and 4 are past a mailbox of 3");
+        assert!(
+            matches!(
+                error,
+                MboxTurboError::PositionOutOfRange {
+                    position: 8,
+                    len: 3
+                }
+            ),
+            "position 8 is first in the order given, so it is named and not the smaller 4"
         );
     }
 
@@ -630,6 +659,73 @@ Subject: m{index}\n{flag}\nbody\n\n"
     }
 
     #[test]
+    fn a_borrowed_conjunction_selects_what_the_and_predicate_selects() {
+        let fixture = Fixture::with(MESSAGES);
+        let parts = vec![
+            exists("x-spam-flag"),
+            negated(equals("x-spam-flag", "NO")),
+            Predicate::or(vec![exists("list-id"), exists("subject")]).expect("or has arguments"),
+        ];
+        let owned = Predicate::and(parts.clone()).expect("and has arguments");
+        let borrowed = Filter::all(&parts).expect("the predicates are valid");
+        let alone: Vec<Vec<usize>> = parts.iter().map(|part| positions(&fixture, part)).collect();
+        assert!(
+            alone.iter().collect::<HashSet<_>>().len() == alone.len(),
+            "each predicate alone matches a different subset: {alone:?}"
+        );
+        assert_eq!(
+            selected(&fixture.mailbox, &borrowed),
+            positions(&fixture, &owned),
+            "the borrowed conjunction selects what the and selects"
+        );
+    }
+
+    #[test]
+    fn a_borrowed_conjunction_refuses_what_the_and_constructor_refuses() {
+        let broken = Predicate::Regex {
+            header: "s".to_owned(),
+            pattern: "(".to_owned(),
+        };
+        let parts = [exists("a"), broken];
+        let (owned_path, owned_fault) = invalid(
+            Predicate::and(parts.to_vec()).expect_err("the second predicate does not compile"),
+        );
+        let (path, fault) =
+            invalid(Filter::all(&parts).expect_err("the second predicate does not compile"));
+        assert_eq!(path, owned_path, "the path is the and constructor's");
+        assert!(
+            matches!(
+                (&fault, &owned_fault),
+                (PredicateFault::Regex { .. }, PredicateFault::Regex { .. })
+            ),
+            "the fault variant is the same"
+        );
+        let (empty_path, empty_fault) = invalid(
+            Filter::all(&[]).expect_err("an empty conjunction has no predicate to select with"),
+        );
+        assert_eq!(empty_path, "and", "an empty conjunction names the and");
+        assert!(
+            matches!(empty_fault, PredicateFault::EmptyList),
+            "the fault is the empty list"
+        );
+    }
+
+    #[test]
+    fn a_borrowed_single_predicate_reports_its_own_path() {
+        let broken = Predicate::Regex {
+            header: "s".to_owned(),
+            pattern: "(".to_owned(),
+        };
+        let (path, fault) =
+            invalid(Filter::all(&[broken]).expect_err("the only predicate does not compile"));
+        assert_eq!(path, "regex", "a lone predicate has no and[0] prefix");
+        assert!(
+            matches!(fault, PredicateFault::Regex { .. }),
+            "the fault is the pattern's"
+        );
+    }
+
+    #[test]
     fn text_that_is_not_a_predicate_is_a_json_fault() {
         let (path, fault) =
             invalid(Predicate::from_json(r#"{"op":"nope"}"#).expect_err("the operator is unknown"));
@@ -717,5 +813,18 @@ Subject: m{index}\n{flag}\nbody\n\n"
                 "positions {found:?} lie inside the seven-message mailbox"
             );
         }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

@@ -1,10 +1,14 @@
 //! The EML sink names each file by the message's position and never by its content, and lists
 //! the exported messages in a manifest.
+#![expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
+)]
 
 #[cfg(test)]
 mod export_eml {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use mboxturbo::{
@@ -61,12 +65,12 @@ mod export_eml {
     }
 
     impl Fixture {
-        fn export(&self, columns: Vec<Column>, destination: Destination) -> Export {
-            Export::new(
-                Arc::new(Pipeline::new(columns, BATCH_SIZE)),
-                Arc::clone(&self.mailbox),
-                destination,
-            )
+        fn export<'run>(
+            &'run self,
+            pipeline: &'run Pipeline,
+            destination: Destination,
+        ) -> Export<'run> {
+            Export::new(pipeline, &self.mailbox, destination)
         }
 
         fn manifest(&self) -> Vec<Value> {
@@ -97,7 +101,7 @@ mod export_eml {
             let path = input.path().join("inbox.mbox");
             fs::write(&path, mbox).expect("fixture mbox is written");
             Self {
-                mailbox: Arc::new(Mailbox::open(&path).expect("fixture mbox opens")),
+                mailbox: Arc::new(open_mailbox(&path).expect("fixture mbox opens")),
                 _input: input,
                 output: tempfile::tempdir().expect("output directory creates"),
             }
@@ -107,6 +111,14 @@ mod export_eml {
             let mbox: Vec<u8> = (0..count).flat_map(message).collect();
             Self::with_mbox(&mbox)
         }
+    }
+
+    fn all_pipeline() -> Pipeline {
+        pipeline(all_columns())
+    }
+
+    fn pipeline(columns: Vec<Column>) -> Pipeline {
+        Pipeline::new(columns, BATCH_SIZE)
     }
 
     fn all_columns() -> Vec<Column> {
@@ -157,9 +169,9 @@ mod export_eml {
         let fixture = Fixture::new();
         drop(
             fixture
-                .export(all_columns(), Destination::Directory(fixture.target()))
+                .export(&all_pipeline(), Destination::Directory(fixture.target()))
                 .selection(Selection::Positions(vec![7, 0]))
-                .commit(Box::new(EmlExporter::new(MESSAGES)))
+                .commit(&mut EmlExporter::new(MESSAGES))
                 .expect("the export succeeds"),
         );
 
@@ -188,26 +200,26 @@ mod export_eml {
     }
 
     #[test]
-    fn the_manifest_maps_positions_to_files_in_selection_order_with_nulls_for_missing_fields() {
+    fn the_manifest_maps_positions_to_files_in_mailbox_order_with_nulls_for_missing_fields() {
         let fixture = Fixture::new();
         drop(
             fixture
-                .export(all_columns(), Destination::Directory(fixture.target()))
-                .selection(Selection::Positions(vec![9, 5, 1]))
-                .commit(Box::new(EmlExporter::new(MESSAGES)))
+                .export(&all_pipeline(), Destination::Directory(fixture.target()))
+                .selection(Selection::Positions(vec![9, 5, 1, 5]))
+                .commit(&mut EmlExporter::new(MESSAGES))
                 .expect("the export succeeds"),
         );
 
         assert_eq!(
             fixture.manifest(),
             [
-                json!({"position": 9_u64, "file": "09.eml", "message_id": "m9@example.com",
-                    "date": "2024-01-01T08:00:09Z"}),
-                json!({"position": 5_u64, "file": "05.eml", "message_id": null, "date": null}),
                 json!({"position": 1_u64, "file": "01.eml", "message_id": "m1@example.com",
                     "date": "2024-01-01T08:00:01Z"}),
+                json!({"position": 5_u64, "file": "05.eml", "message_id": null, "date": null}),
+                json!({"position": 9_u64, "file": "09.eml", "message_id": "m9@example.com",
+                    "date": "2024-01-01T08:00:09Z"}),
             ],
-            "one object per message in selection order, null where the message has none"
+            "one object per message in mailbox order, null where the message has none"
         );
     }
 
@@ -217,11 +229,11 @@ mod export_eml {
         drop(
             fixture
                 .export(
-                    vec![Column::Raw, Column::Position],
+                    &pipeline(vec![Column::Raw, Column::Position]),
                     Destination::Directory(fixture.target()),
                 )
                 .selection(Selection::Positions(vec![2]))
-                .commit(Box::new(EmlExporter::new(MESSAGES)))
+                .commit(&mut EmlExporter::new(MESSAGES))
                 .expect("the export succeeds"),
         );
 
@@ -237,9 +249,9 @@ mod export_eml {
         let fixture = Fixture::new();
         drop(
             fixture
-                .export(all_columns(), Destination::Directory(fixture.target()))
+                .export(&all_pipeline(), Destination::Directory(fixture.target()))
                 .selection(Selection::Positions(vec![3]))
-                .commit(Box::new(EmlExporter::new(MESSAGES)))
+                .commit(&mut EmlExporter::new(MESSAGES))
                 .expect("the export succeeds"),
         );
 
@@ -271,11 +283,11 @@ mod export_eml {
             let fixture = Fixture::with_messages(count);
             drop(
                 Export::new(
-                    Arc::new(Pipeline::new(all_columns(), batch_size)),
-                    Arc::clone(&fixture.mailbox),
+                    &Pipeline::new(all_columns(), batch_size),
+                    &fixture.mailbox,
                     Destination::Directory(fixture.target()),
                 )
-                .commit(Box::new(EmlExporter::new(count)))
+                .commit(&mut EmlExporter::new(count))
                 .expect("the export succeeds"),
             );
             let files: Vec<(String, Vec<u8>)> = names(&fixture)
@@ -301,10 +313,10 @@ mod export_eml {
         drop(
             fixture
                 .export(
-                    vec![Column::Raw, Column::Position],
+                    &pipeline(vec![Column::Raw, Column::Position]),
                     Destination::Directory(fixture.target()),
                 )
-                .commit(Box::new(EmlExporter::new(QUOTED_FILES.len())))
+                .commit(&mut EmlExporter::new(QUOTED_FILES.len()))
                 .expect("the export succeeds"),
         );
 
@@ -328,8 +340,8 @@ mod export_eml {
         let fixture = Fixture::new();
         let target = fixture.output.path().join("out.eml");
         let error = fixture
-            .export(all_columns(), Destination::File(target.clone()))
-            .commit(Box::new(EmlExporter::new(MESSAGES)))
+            .export(&all_pipeline(), Destination::File(target.clone()))
+            .commit(&mut EmlExporter::new(MESSAGES))
             .expect_err("the sink refuses a file");
 
         assert!(
@@ -347,8 +359,11 @@ mod export_eml {
         ] {
             let fixture = Fixture::new();
             let error = fixture
-                .export(columns, Destination::Directory(fixture.target()))
-                .commit(Box::new(EmlExporter::new(MESSAGES)))
+                .export(
+                    &Pipeline::new(columns, BATCH_SIZE),
+                    Destination::Directory(fixture.target()),
+                )
+                .commit(&mut EmlExporter::new(MESSAGES))
                 .expect_err("the sink needs both columns");
 
             let MboxTurboError::UnsupportedColumn { column, sink, .. } = error else {
@@ -366,8 +381,8 @@ mod export_eml {
         let path = fixture.output.path().join("stream.out");
         let file = fs::File::create(&path).expect("the stream file is created");
         let error = fixture
-            .export(all_columns(), Destination::Stream(Box::new(file)))
-            .commit(Box::new(EmlExporter::new(MESSAGES)))
+            .export(&all_pipeline(), Destination::Stream(Box::new(file)))
+            .commit(&mut EmlExporter::new(MESSAGES))
             .expect_err("the sink refuses a stream");
 
         assert!(
@@ -387,10 +402,10 @@ mod export_eml {
         let token = CancelToken::new();
         let hook_token = token.clone();
         let error = fixture
-            .export(all_columns(), Destination::Directory(fixture.target()))
+            .export(&all_pipeline(), Destination::Directory(fixture.target()))
             .cancel_token(token)
             .on_progress(move |_progress| hook_token.cancel())
-            .commit(Box::new(EmlExporter::new(MESSAGES)))
+            .commit(&mut EmlExporter::new(MESSAGES))
             .expect_err("the export is cancelled");
 
         assert!(
@@ -410,9 +425,9 @@ mod export_eml {
     fn a_failing_export_leaves_nothing_at_the_target() {
         let fixture = Fixture::new();
         let error = fixture
-            .export(all_columns(), Destination::Directory(fixture.target()))
+            .export(&all_pipeline(), Destination::Directory(fixture.target()))
             .selection(Selection::Positions(vec![0, 1, 99]))
-            .commit(Box::new(EmlExporter::new(MESSAGES)))
+            .commit(&mut EmlExporter::new(MESSAGES))
             .expect_err("a position past the end fails the export");
 
         assert!(
@@ -429,5 +444,18 @@ mod export_eml {
                 .is_none(),
             "nothing is left at or beside the target"
         );
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged so tests can match its variants"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
     }
 }

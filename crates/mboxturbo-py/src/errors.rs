@@ -1,4 +1,6 @@
-use pyo3::exceptions::{PyException, PyFileExistsError, PyValueError};
+use std::path::PathBuf;
+
+use pyo3::exceptions::{PyException, PyFileExistsError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::{create_exception, intern};
 
@@ -22,25 +24,53 @@ create_exception!(
 );
 create_exception!(
     mboxturbo,
+    MailboxChangedError,
+    MboxTurboError,
+    "The mailbox file no longer matches the state it had when it was opened. The ``filename`` \
+     attribute is the mailbox path."
+);
+create_exception!(
+    mboxturbo,
+    MailboxLockedError,
+    MboxTurboError,
+    "Another open file description holds an exclusive lock on the mailbox file, as a mail delivery \
+     agent does while it writes. The ``filename`` attribute is the mailbox path."
+);
+create_exception!(
+    mboxturbo,
+    MailboxLockWarning,
+    PyUserWarning,
+    "The filesystem refused a lock style as unsupported, so a writer using it is not kept out of \
+     the mailbox."
+);
+create_exception!(
+    mboxturbo,
     Cancelled,
     MboxTurboError,
     "An export was stopped by a cancel token, Ctrl-C or a raising progress callback."
 );
 
+fn with_filename(py: Python<'_>, raised: PyErr, path: PathBuf) -> PyErr {
+    let tagged = raised.value(py).setattr(intern!(py, "filename"), path);
+    tagged.err().unwrap_or(raised)
+}
+
 pub(crate) fn into_py_err(py: Python<'_>, error: mboxturbo::MboxTurboError) -> PyErr {
     let message = error.to_string();
     match error {
         mboxturbo::MboxTurboError::Io { path, source } => {
-            let raised = PyErr::from(source);
-            let tagged = raised.value(py).setattr(intern!(py, "filename"), path);
-            tagged.err().unwrap_or(raised)
+            with_filename(py, PyErr::from(source), path)
         },
         mboxturbo::MboxTurboError::Stream { source } => PyErr::from(source),
         mboxturbo::MboxTurboError::TargetExists { path }
         | mboxturbo::MboxTurboError::TargetNotReplaceable { path, .. } => {
-            let raised = PyFileExistsError::new_err(message);
-            let tagged = raised.value(py).setattr(intern!(py, "filename"), path);
-            tagged.err().unwrap_or(raised)
+            with_filename(py, PyFileExistsError::new_err(message), path)
+        },
+        mboxturbo::MboxTurboError::MailboxChanged { path, .. } => {
+            with_filename(py, MailboxChangedError::new_err(message), path)
+        },
+        mboxturbo::MboxTurboError::MailboxLocked { path, .. } => {
+            with_filename(py, MailboxLockedError::new_err(message), path)
         },
         mboxturbo::MboxTurboError::CorruptIndex { .. } => CorruptIndexError::new_err(message),
         mboxturbo::MboxTurboError::StaleIndex { .. } => StaleIndexError::new_err(message),

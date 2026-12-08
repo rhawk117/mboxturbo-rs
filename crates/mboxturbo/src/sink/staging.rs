@@ -95,11 +95,18 @@ pub struct Staged {
     overwrite: Overwrite,
 }
 
+struct FailedCommit<'target> {
+    source: io::Error,
+    target: &'target Path,
+}
+
+struct StagedDirectory {
+    staging: TempDir,
+    target: PathBuf,
+}
+
 enum Kind {
-    Directory {
-        staging: TempDir,
-        target: PathBuf,
-    },
+    Directory(StagedDirectory),
     File {
         staging: NamedTempFile,
         target: PathBuf,
@@ -184,7 +191,7 @@ impl Destination {
                 refuse_existing(&target, overwrite, destination)?;
                 let staging = staging_directory(parent_of(&target))
                     .map_err(|source| MboxTurboError::io(&target, source))?;
-                Kind::Directory { staging, target }
+                Kind::Directory(StagedDirectory { staging, target })
             },
             Self::File(target) => {
                 refuse_existing(&target, overwrite, destination)?;
@@ -215,9 +222,7 @@ impl Staged {
     /// staged output is removed on failure.
     pub fn commit(self) -> Result<Option<PathBuf>, MboxTurboError> {
         match self.kind {
-            Kind::Directory { staging, target } => {
-                commit_directory(staging, target, self.overwrite).map(Some)
-            },
+            Kind::Directory(directory) => commit_directory(directory, self.overwrite).map(Some),
             Kind::File { staging, target } => {
                 commit_file(staging, target, self.overwrite).map(Some)
             },
@@ -232,7 +237,7 @@ impl Staged {
 
     const fn destination(&self) -> DestinationKind {
         match self.kind {
-            Kind::Directory { .. } => DestinationKind::Directory,
+            Kind::Directory(_) => DestinationKind::Directory,
             Kind::File { .. } => DestinationKind::File,
             Kind::Stream(_) => DestinationKind::Stream,
         }
@@ -244,7 +249,7 @@ impl Staged {
     /// yields [`DestinationSink::Writer`].
     pub fn sink(&mut self) -> DestinationSink<'_> {
         match &mut self.kind {
-            Kind::Directory { staging, .. } => DestinationSink::Directory(staging.path()),
+            Kind::Directory(directory) => DestinationSink::Directory(directory.staging.path()),
             Kind::File { staging, .. } => DestinationSink::Writer(staging),
             Kind::Stream(writer) => DestinationSink::Writer(writer.as_mut()),
         }
@@ -254,7 +259,9 @@ impl Staged {
     #[must_use]
     pub fn target(&self) -> Option<&Path> {
         match &self.kind {
-            Kind::Directory { target, .. } | Kind::File { target, .. } => Some(target),
+            Kind::Directory(StagedDirectory { target, .. }) | Kind::File { target, .. } => {
+                Some(target)
+            },
             Kind::Stream(_) => None,
         }
     }
@@ -271,27 +278,24 @@ impl Staged {
 }
 
 fn commit_directory(
-    directory: TempDir,
-    target: PathBuf,
+    directory: StagedDirectory,
     overwrite: Overwrite,
 ) -> Result<PathBuf, MboxTurboError> {
-    commit_directory_with(directory, target, overwrite, |from, to| {
-        fs::rename(from, to)
-    })
+    commit_directory_with(directory, overwrite, |from, to| fs::rename(from, to))
 }
 
 fn commit_directory_with(
-    directory: TempDir,
-    target: PathBuf,
+    directory: StagedDirectory,
     overwrite: Overwrite,
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<PathBuf, MboxTurboError> {
+    let StagedDirectory { staging, target } = directory;
     refuse_existing(&target, overwrite, DestinationKind::Directory)?;
     let set_aside = match overwrite {
         Overwrite::Replace => set_aside_existing(&target)?,
         Overwrite::Refuse => None,
     };
-    let staged = directory.keep();
+    let staged = staging.keep();
     let Err(source) = rename(&staged, &target) else {
         // The new output is in place; a leftover set-aside copy is not worth failing the commit.
         drop(set_aside);
@@ -300,31 +304,36 @@ fn commit_directory_with(
     // The rename error is the one worth reporting; leftovers are cleaned up best effort.
     drop(fs::remove_dir_all(&staged));
     Err(match set_aside {
-        Some(holder) => restore_previous(holder, &target, source, rename),
+        Some(holder) => restore_previous(
+            holder,
+            FailedCommit {
+                source,
+                target: &target,
+            },
+            rename,
+        ),
         None => MboxTurboError::io(&target, source),
     })
 }
 
 fn restore_previous(
     holder: TempDir,
-    target: &Path,
-    source: io::Error,
+    failed: FailedCommit<'_>,
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> MboxTurboError {
     let previous = holder.path().join(SET_ASIDE);
-    let Err(restore) = rename(&previous, target) else {
-        return MboxTurboError::io(target, source);
+    let Err(restore) = rename(&previous, failed.target) else {
+        return MboxTurboError::io(failed.target, failed.source);
     };
     // Dropping the holder would delete the previous output; keep it instead.
     drop(holder.keep());
-    restore_failure(&previous, target, &restore, &source)
+    restore_failure(&previous, &failed, &restore)
 }
 
 fn restore_failure(
     previous: &Path,
-    target: &Path,
+    failed: &FailedCommit<'_>,
     restore: &io::Error,
-    source: &io::Error,
 ) -> MboxTurboError {
     MboxTurboError::io(
         previous,
@@ -332,8 +341,9 @@ fn restore_failure(
             restore.kind(),
             format!(
                 "restoring the previous output to {} failed ({restore}) after the new output \
-                 could not be moved there ({source}); the previous output is at this path",
-                target.display()
+                 could not be moved there ({}); the previous output is at this path",
+                failed.target.display(),
+                failed.source
             ),
         ),
     )
@@ -456,7 +466,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{MANIFEST, Overwrite, commit_directory_with};
+    use super::{MANIFEST, Overwrite, StagedDirectory, commit_directory_with};
     use crate::error::MboxTurboError;
 
     #[test]
@@ -468,9 +478,14 @@ mod tests {
         fs::write(target.join(MANIFEST), b"").expect("previous manifest is written");
         let staged = TempDir::new_in(parent.path()).expect("staged directory creates");
 
-        let error = commit_directory_with(staged, target.clone(), Overwrite::Replace, |_, _| {
-            Err(io::Error::other("injected rename failure"))
-        })
+        let error = commit_directory_with(
+            StagedDirectory {
+                staging: staged,
+                target: target.clone(),
+            },
+            Overwrite::Replace,
+            |_, _| Err(io::Error::other("injected rename failure")),
+        )
         .expect_err("both renames fail");
 
         let MboxTurboError::Io { path, .. } = error else {

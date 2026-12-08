@@ -1,4 +1,5 @@
 use std::iter::repeat_n;
+use std::ops::Range;
 
 use xxhash_rust::xxh3::Xxh3;
 
@@ -47,6 +48,14 @@ impl Block {
 }
 
 impl Frame {
+    fn checksum(&self, payload: &[u8]) -> u64 {
+        let mut hasher = Xxh3::new();
+        hasher.update(&self.base.to_le_bytes());
+        hasher.update(&[self.width, self.flags]);
+        hasher.update(payload);
+        hasher.digest()
+    }
+
     #[inline]
     fn code(&self, payload: &[u8], index: usize) -> Option<u64> {
         let bit = index.checked_mul(usize::from(self.width))?;
@@ -61,7 +70,7 @@ impl Frame {
         if self.width > MAX_WIDTH || next.checked_add(width)?.div_ceil(8) > payload.len() {
             return None;
         }
-        load_pair(payload, 0, bit, self.width).or_else(|| {
+        load_pair(payload, bit, self.width).or_else(|| {
             Some((
                 read_code(payload, bit, self.width)?,
                 read_code(payload, next, self.width)?,
@@ -93,14 +102,12 @@ impl Frame {
     }
 
     #[inline]
-    pub(crate) fn start_at(&self, bytes: &[u8], payload: usize, index: usize) -> Option<u64> {
+    pub(crate) fn start_at(&self, window: &[u8], index: usize) -> Option<u64> {
         if self.flags != 0 || self.width > WORD_WIDTH {
             return None;
         }
         let (byte, shift) = split_bit(index.checked_mul(usize::from(self.width))?)?;
-        let word = bytes
-            .get(payload.checked_add(byte)?..)?
-            .first_chunk::<8>()?;
+        let word = window.get(byte..)?.first_chunk::<8>()?;
         let code = u64::from_le_bytes(*word).checked_shr(shift)? & mask(self.width);
         self.base.checked_add(code)
     }
@@ -118,17 +125,12 @@ impl Frame {
     }
 
     #[inline]
-    pub(crate) fn start_pair_at(
-        &self,
-        bytes: &[u8],
-        payload: usize,
-        index: usize,
-    ) -> Option<(u64, u64)> {
+    pub(crate) fn start_pair_at(&self, window: &[u8], index: usize) -> Option<(u64, u64)> {
         if self.flags != 0 || self.width > WORD_WIDTH {
             return None;
         }
         let bit = index.checked_mul(usize::from(self.width))?;
-        let (first, second) = load_pair(bytes, payload, bit, self.width)?;
+        let (first, second) = load_pair(window, bit, self.width)?;
         Some((
             self.base.checked_add(first)?,
             self.base.checked_add(second)?,
@@ -137,11 +139,9 @@ impl Frame {
 }
 
 #[inline]
-fn load_pair(bytes: &[u8], payload: usize, bit: usize, width: u8) -> Option<(u64, u64)> {
+fn load_pair(window: &[u8], bit: usize, width: u8) -> Option<(u64, u64)> {
     let (byte, shift) = split_bit(bit)?;
-    let chunk = bytes
-        .get(payload.checked_add(byte)?..)?
-        .first_chunk::<16>()?;
+    let chunk = window.get(byte..)?.first_chunk::<16>()?;
     let (first, second) = adjacent(chunk, shift, width)?;
     let low = mask(width);
     Some((first & low, second & low))
@@ -198,12 +198,14 @@ fn split_bit(bit: usize) -> Option<(usize, u32)> {
     Some((byte, shift))
 }
 
-fn put(buf: &mut [u8], bit: usize, width: u8, code: u64) -> Option<()> {
-    let end = bit.checked_add(usize::from(width))?;
-    if end.div_ceil(8) > buf.len() {
+fn put(buf: &mut [u8], field: Range<usize>, code: u64) -> Option<()> {
+    if field.end.div_ceil(8) > buf.len() {
         return None;
     }
-    let (byte, shift) = split_bit(bit)?;
+    let Ok(width) = u8::try_from(field.len()) else {
+        return None;
+    };
+    let (byte, shift) = split_bit(field.start)?;
     let spread = u128::from(code & mask(width)).checked_shl(shift)?;
     let dst = buf.get_mut(byte..)?;
     for (out, bits) in dst.iter_mut().zip(spread.to_le_bytes()) {
@@ -240,37 +242,30 @@ fn padded(bytes: &[u8]) -> u128 {
     u128::from_le_bytes(window)
 }
 
-fn pack(codes: impl Iterator<Item = u64>, count: usize, width: u8) -> Vec<u8> {
-    let Some(len) = payload_len(count, width) else {
+fn pack(codes: impl ExactSizeIterator<Item = u64>, width: u8) -> Vec<u8> {
+    let Some(len) = payload_len(codes.len(), width) else {
         return Vec::new();
     };
     let mut buf: Vec<u8> = repeat_n(0_u8, len).collect();
     let step = usize::from(width);
-    let packed = codes
-        .enumerate()
-        .try_for_each(|(index, code)| put(&mut buf, index.checked_mul(step)?, width, code));
+    let packed = codes.enumerate().try_for_each(|(index, code)| {
+        let bit = index.checked_mul(step)?;
+        put(&mut buf, bit..bit.checked_add(step)?, code)
+    });
     if packed.is_none() {
         buf.clear();
     }
     buf
 }
 
-fn checksum(base: u64, width: u8, flags: u8, payload: &[u8]) -> u64 {
-    let mut hasher = Xxh3::new();
-    hasher.update(&base.to_le_bytes());
-    hasher.update(&[width, flags]);
-    hasher.update(payload);
-    hasher.digest()
-}
-
-fn seal(layout: Frame, count: usize, codes: impl Iterator<Item = u64>, out: &mut Vec<u8>) -> Block {
-    let payload = pack(codes, count, layout.width);
+fn seal(frame: Frame, codes: impl ExactSizeIterator<Item = u64>, out: &mut Vec<u8>) -> Block {
+    let payload = pack(codes, frame.width);
     out.extend_from_slice(&payload);
     Block {
-        base: layout.base,
-        checksum: checksum(layout.base, layout.width, layout.flags, &payload),
-        flags: layout.flags,
-        width: layout.width,
+        base: frame.base,
+        checksum: frame.checksum(&payload),
+        flags: frame.flags,
+        width: frame.width,
     }
 }
 
@@ -285,7 +280,6 @@ pub(crate) fn encode_starts(values: &[u64], out: &mut Vec<u8>) -> Block {
             flags: 0,
             width,
         },
-        values.len(),
         codes,
         out,
     )
@@ -338,11 +332,11 @@ pub(crate) fn encode_dates(values: &[Option<i64>], out: &mut Vec<u8>) -> Option<
     let codes = values
         .iter()
         .map(|value| value.map_or(sentinel, |date| date.abs_diff(origin)));
-    Some(seal(layout, values.len(), codes, out))
+    Some(seal(layout, codes, out))
 }
 
 pub(crate) fn verify(block: &Block, payload: &[u8]) -> bool {
-    checksum(block.base, block.width, block.flags, payload) == block.checksum
+    block.frame().checksum(payload) == block.checksum
 }
 
 #[cfg(test)]
@@ -355,17 +349,10 @@ pub(crate) fn date(block: &Block, payload: &[u8], index: usize) -> DateLookup {
     block.frame().date(payload, index)
 }
 
-pub(crate) fn starts(
-    frame: &Frame,
-    payload: &[u8],
-    count: usize,
-    into: &mut Vec<u64>,
-) -> Option<()> {
-    if frame.flags != 0 || payload_len(count, frame.width)? > payload.len() {
+pub(crate) fn starts(frame: &Frame, payload: &[u8], into: &mut [u64]) -> Option<()> {
+    if frame.flags != 0 || payload_len(into.len(), frame.width)? > payload.len() {
         return None;
     }
-    into.clear();
-    into.resize(count, 0);
     if frame.width > WORD_WIDTH {
         return wide_starts(frame, payload, into);
     }
@@ -399,8 +386,6 @@ fn wide_starts(frame: &Frame, payload: &[u8], into: &mut [u64]) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Range;
-
     use proptest::collection::vec;
     use proptest::prelude::*;
     use xxhash_rust::xxh3::xxh3_64;
@@ -554,12 +539,23 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_output_is_accepted_with_an_empty_payload() {
+        let decoded = decode_starts(&[10, 300, 70_000]);
+        let mut none: [u64; 0] = [];
+        assert_eq!(
+            starts(&decoded.block.frame(), &[], &mut none),
+            Some(()),
+            "zero codes need zero bytes, so an empty output is accepted and written to nowhere"
+        );
+    }
+
+    #[test]
     fn a_one_pass_decode_refuses_a_payload_short_of_its_count() {
         let values = [10, 300, 70_000];
         let decoded = decode_starts(&values);
-        let mut all = Vec::new();
+        let mut all = vec![0; 3];
         assert_eq!(
-            starts(&decoded.block.frame(), &decoded.payload[..1], 3, &mut all),
+            starts(&decoded.block.frame(), &decoded.payload[..1], &mut all),
             None,
             "three 17-bit codes need seven bytes"
         );
@@ -678,6 +674,10 @@ mod tests {
         }
 
         #[test]
+        #[expect(
+            clippy::disallowed_types,
+            reason = "tests: proptest's prop_oneof! wraps strategies in Arc"
+        )]
         fn dates_roundtrip_for_any_block(
             values in vec(
                 prop_oneof![
@@ -708,8 +708,8 @@ mod tests {
         fn a_one_pass_decode_matches_every_single_read(values in vec(any::<u64>(), 0..=BLOCK)) {
             let ordered = sorted(values);
             let decoded = decode_starts(&ordered);
-            let mut all = vec![7];
-            let outcome = starts(&decoded.block.frame(), &decoded.payload, ordered.len(), &mut all);
+            let mut all = vec![7; ordered.len()];
+            let outcome = starts(&decoded.block.frame(), &decoded.payload, &mut all);
             prop_assert_eq!(outcome, Some(()), "a sound block decodes");
             prop_assert_eq!(
                 all.into_iter().map(Some).collect::<Vec<_>>(),
@@ -789,7 +789,12 @@ mod tests {
         bytes.extend_from_slice(&[7, 1]);
         bytes.extend_from_slice(&payload);
         assert_eq!(
-            checksum(0x0123_4567_89AB_CDEF, 7, 1, &payload),
+            Frame {
+                base: 0x0123_4567_89AB_CDEF,
+                flags: 1,
+                width: 7,
+            }
+            .checksum(&payload),
             xxh3_64(&bytes),
             "a sidecar sealed with the one-shot digest still verifies"
         );
