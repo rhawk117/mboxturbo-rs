@@ -9,6 +9,7 @@ unsound = "all"
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade available. It is required by arrow-array (parquet's Arrow stack) and is not used directly. Remove this ignore once arrow drops chrono." },
     { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.157 fixes this but was published 2026-12-07, inside the 14-day minimum package age. mboxturbo only writes JSON; the only parsing is in tests that read its own output. Bump serde_json to >=1.0.157 and remove this ignore on or after 2026-12-21." },
+    { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.157 fixes this but was published 2026-12-07, inside the 14-day minimum package age. mboxturbo never uses serde_json's RawValue type and does not enable the raw_value feature. Bump serde_json to >=1.0.157 and remove this ignore on or after 2026-12-21." },
 ]
 
 [licenses]
