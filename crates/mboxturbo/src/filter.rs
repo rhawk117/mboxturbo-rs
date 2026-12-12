@@ -152,18 +152,23 @@ impl Filter {
         for predicate in predicates {
             collect_names(predicate, &mut names);
         }
-        Ok(Self {
+        let compiled = match predicates {
+            [only] => Compiled::build(only, "")?,
+            _ => Compiled::conjunction(predicates, "")?,
+        };
+        Ok(Self::compiled(compiled, names))
+    }
+
+    const fn compiled(compiled: Compiled, names: Vec<String>) -> Self {
+        Self {
             #[cfg(feature = "test-probes")]
             collected: AtomicU64::new(0),
-            compiled: match predicates {
-                [only] => Compiled::build(only, "")?,
-                _ => Compiled::conjunction(predicates, "")?,
-            },
+            compiled,
             names,
             #[cfg(test)]
             probe: None,
             trust: None,
-        })
+        }
     }
 
     /// The number of header values handed to the predicate across every pass so far.
@@ -221,15 +226,8 @@ impl Filter {
     pub fn new(predicate: &Predicate) -> Result<Self, MboxTurboError> {
         let mut names = Vec::new();
         collect_names(predicate, &mut names);
-        Ok(Self {
-            #[cfg(feature = "test-probes")]
-            collected: AtomicU64::new(0),
-            compiled: Compiled::build(predicate, "")?,
-            names,
-            #[cfg(test)]
-            probe: None,
-            trust: None,
-        })
+        let compiled = Compiled::build(predicate, "")?;
+        Ok(Self::compiled(compiled, names))
     }
 
     fn scan(&self, run: Run<'_>, ranges: &[Range<usize>]) -> Result<Vec<usize>, MboxTurboError> {

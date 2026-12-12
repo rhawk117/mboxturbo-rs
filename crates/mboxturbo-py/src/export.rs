@@ -39,7 +39,7 @@ pub(crate) struct CancelToken {
 /// directly (``pyarrow.table``, ``polars.DataFrame``, ``DuckDB``), and ``use_exporter`` writes it.
 /// Each read extracts afresh, in parallel, parsing only what the columns need.
 #[pyclass(frozen, module = "mboxturbo")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct MailboxColumnSelection {
     columns: Arc<[Column]>,
     excluded_undated: usize,
@@ -147,16 +147,13 @@ impl MailboxColumnSelection {
             other => other.map(Arc::from),
         };
         Ok(Self {
-            columns: Arc::clone(&self.columns),
             excluded_undated: self
                 .excluded_undated
                 .saturating_add(narrowed.excluded_undated.unwrap_or(0)),
             filters,
-            mailbox: Arc::clone(&self.mailbox),
             messages: narrowed.count,
-            options: self.options.clone(),
-            pipeline: Arc::clone(&self.pipeline),
             rows,
+            ..self.clone()
         })
     }
 

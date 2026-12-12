@@ -69,15 +69,9 @@ impl MailboxColumnSelection {
         // with_batch_size consumes its receiver, and this selection keeps its own options.
         let options = self.options.clone().with_batch_size(rows)?;
         Ok(Self {
-            columns: Arc::clone(&self.columns),
-            excluded_undated: self.excluded_undated,
-            // Only the vector is cloned: its Arc handles stay shared with this selection.
-            filters: self.filters.clone(),
-            mailbox: Arc::clone(&self.mailbox),
-            messages: self.messages,
             pipeline: Arc::new(pipeline_for(&self.columns, &options)),
             options,
-            rows: self.rows.clone(),
+            ..self.clone()
         })
     }
 
