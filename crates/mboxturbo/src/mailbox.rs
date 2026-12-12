@@ -25,11 +25,32 @@ const SEPARATOR: &[u8; 5] = b"From ";
 
 const SEPARATOR_AFTER_LINE: &[u8; 6] = b"\nFrom ";
 
-/// One message read from a mailbox: its position, the span it fills and the bytes under it.
 pub(crate) struct Row<'bytes> {
-    pub(crate) position: usize,
-    pub(crate) span: Range<usize>,
-    pub(crate) bytes: &'bytes [u8],
+    bytes: &'bytes [u8],
+    position: usize,
+    span: Range<usize>,
+}
+
+impl<'bytes> Row<'bytes> {
+    pub(crate) const fn bytes(&self) -> &'bytes [u8] {
+        self.bytes
+    }
+
+    pub(crate) const fn into_span(self) -> Range<usize> {
+        self.span
+    }
+
+    pub(crate) const fn new(position: usize, span: Range<usize>, bytes: &'bytes [u8]) -> Self {
+        Self {
+            bytes,
+            position,
+            span,
+        }
+    }
+
+    pub(crate) const fn position(&self) -> usize {
+        self.position
+    }
 }
 
 #[derive(Debug)]
@@ -508,11 +529,7 @@ impl Mailbox {
         let mut walk = Walk::new(self.message_index().cursor());
         self.clamped(positions).map(move |position| {
             let (span, raw) = self.walk_row(&mut walk, position);
-            Row {
-                position,
-                span,
-                bytes: raw,
-            }
+            Row::new(position, span, raw)
         })
     }
 
@@ -557,7 +574,7 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
     use xxhash_rust::xxh3::xxh3_64;
 
-    use super::Mailbox;
+    use super::{Mailbox, Row};
     use crate::index::BlockSize;
     use crate::test_open;
 
@@ -576,7 +593,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     fn rows_in_range_yield_one_row_per_position_with_its_span_and_bytes() {
         let (_file, mailbox) = three_message_mailbox();
         let rows: Vec<_> = mailbox.rows(0..3).collect();
-        let positions: Vec<usize> = rows.iter().map(|row| row.position).collect();
+        let positions: Vec<usize> = rows.iter().map(Row::position).collect();
         assert_eq!(positions, [0, 1, 2], "one row per position, in order");
         let spans: Vec<_> = rows.iter().map(|row| row.span.clone()).collect();
         let indexed: Vec<_> = (0..3)
@@ -586,7 +603,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             spans, indexed,
             "each row span is the index span for its position"
         );
-        let row_bytes: Vec<&[u8]> = rows.iter().map(|row| row.bytes).collect();
+        let row_bytes: Vec<&[u8]> = rows.iter().map(Row::bytes).collect();
         let file_bytes: Vec<&[u8]> = spans.iter().map(|span| &MBOX[span.clone()]).collect();
         assert_eq!(
             row_bytes, file_bytes,
@@ -620,7 +637,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     #[test]
     fn rows_past_the_end_are_clamped_to_the_messages_that_exist() {
         let (_file, mailbox) = three_message_mailbox();
-        let positions: Vec<usize> = mailbox.rows(1..10).map(|row| row.position).collect();
+        let positions: Vec<usize> = mailbox.rows(1..10).map(|row| row.position()).collect();
         assert_eq!(positions, [1, 2], "only positions 1 and 2 exist in 1..10");
     }
 

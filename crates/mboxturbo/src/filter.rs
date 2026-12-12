@@ -245,8 +245,8 @@ impl Filter {
         let found = ranges
             .iter()
             .flat_map(|range| mailbox.rows(range.clone()))
-            .filter(|row| self.matches(row.bytes))
-            .map(|row| row.position)
+            .filter(|row| self.matches(row.bytes()))
+            .map(|row| row.position())
             .collect();
         #[cfg(test)]
         if let Some(probe) = &self.probe {

@@ -39,12 +39,14 @@ impl<'mail> Record<'mail> {
         mail: Option<&'mail Mail<'mail>>,
         trust: Option<&'mail TrustSet>,
     ) -> Self {
+        let position = row.position();
+        let raw = row.bytes();
         Self {
             date: OnceCell::new(),
             mail,
-            position: row.position,
-            raw: row.bytes,
-            span: row.span,
+            position,
+            raw,
+            span: row.into_span(),
             trust,
         }
     }
