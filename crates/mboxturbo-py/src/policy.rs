@@ -17,12 +17,27 @@ use pyo3::types::{
 };
 
 use crate::export::CancelToken;
-use crate::predicates::{Predicate, TrustedRelays};
+use crate::predicates::Predicate;
 
 const DEFAULT_BATCH_SIZE: NonZeroUsize = match NonZeroUsize::new(8192) {
     Some(size) => size,
     None => NonZeroUsize::MIN,
 };
+
+/// The relays you run, by host, IP range and authserv-id, whose ``Authentication-Results``
+/// headers count as evidence for the verdict columns and ``verdict`` predicates. An empty
+/// ``TrustedRelays()`` trusts nothing.
+#[pyclass(frozen, module = "mboxturbo")]
+#[derive(Debug, Clone)]
+pub(crate) struct TrustedRelays {
+    inner: mboxturbo::TrustSet,
+}
+
+impl TrustedRelays {
+    pub(crate) const fn trust_set(&self) -> &mboxturbo::TrustSet {
+        &self.inner
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct SelectionOptions {

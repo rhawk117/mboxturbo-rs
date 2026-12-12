@@ -10,8 +10,50 @@ use pyo3::prelude::*;
 use super::{
     CancelToken, DatetimeRange, HeaderFilters, MailboxExporterOptions, Overwrite, PathBuf,
     Positions, Predicate, PyDateTime, PyDict, PyMapping, PyTuple, PyType, PyTypeError,
-    PyValueError, Seconds, unix_seconds,
+    PyValueError, Seconds, TrustedRelays, unix_seconds,
 };
+
+#[pymethods]
+impl TrustedRelays {
+    /// Trusts the given hosts (and their subdomains), IP addresses or CIDR ranges and
+    /// authserv-ids; a malformed range raises ``ValueError`` naming it and the byte offset.
+    #[new]
+    #[pyo3(signature = (
+        *,
+        hosts = Vec::new(),
+        ip_ranges = Vec::new(),
+        authserv_ids = Vec::new(),
+        trust_idless_inside = false
+    ))]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Python's `trust_idless_inside=` keyword is a bool by the requested interface"
+    )]
+    fn new(
+        hosts: Vec<String>,
+        ip_ranges: Vec<String>,
+        authserv_ids: Vec<String>,
+        trust_idless_inside: bool,
+    ) -> PyResult<Self> {
+        let mut inner = mboxturbo::TrustSet::new();
+        for host in hosts {
+            let _chain = inner.add_host(&host);
+        }
+        for range in ip_ranges {
+            let _chain = inner.add_ip_range(&range).map_err(|fault| {
+                PyValueError::new_err(format!(
+                    "invalid IP range {range:?} at byte {}",
+                    fault.offset()
+                ))
+            })?;
+        }
+        for id in authserv_ids {
+            let _chain = inner.add_authserv_id(&id);
+        }
+        let _chain = inner.trust_idless_inside(trust_idless_inside);
+        Ok(Self { inner })
+    }
+}
 
 #[pymethods]
 impl DatetimeRange {

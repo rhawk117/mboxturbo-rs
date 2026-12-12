@@ -35,11 +35,12 @@ mod _core {
     #[pymodule_export]
     use super::message::{Address, Attachment, PyMboxMessage};
     #[pymodule_export]
-    use super::policy::{DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions};
+    use super::policy::{
+        DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions, TrustedRelays,
+    };
     #[pymodule_export]
     use super::predicates::{
-        AuthenticationMethod, HeaderBuilder, Predicate, TrustedRelays, VerdictBuilder, header,
-        verdict,
+        AuthenticationMethod, HeaderBuilder, Predicate, VerdictBuilder, header, verdict,
     };
 
     /// Registers ``Mailbox`` as a virtual subclass of ``collections.abc.Sequence``, so
