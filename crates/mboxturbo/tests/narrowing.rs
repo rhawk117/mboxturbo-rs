@@ -166,6 +166,63 @@ mod narrowing {
         );
     }
 
+    fn mixed_dates() -> Fixture {
+        let separator = "From a@example.com Mon Jan  1 00:00:00 2024\n";
+        let dates = [
+            Some("Sun, 31 Dec 2023 23:59:59 +0000"),
+            Some("Mon, 01 Jan 2024 00:00:00 +0000"),
+            Some("Tue, 02 Jan 2024 00:00:00 +0000"),
+            None,
+            None,
+            Some("Wed, 03 Jan 2024 00:00:00 +0000"),
+        ];
+        let mut contents = String::new();
+        for date in dates {
+            contents.push_str(separator);
+            if let Some(value) = date {
+                contents.push_str("Date: ");
+                contents.push_str(value);
+                contents.push('\n');
+            }
+            contents.push_str("Subject: s\n\nbody\n\n");
+        }
+        Fixture::with(&contents)
+    }
+
+    #[test]
+    fn the_date_step_keeps_only_the_given_positions_the_since_bound_admits() {
+        let fixture = mixed_dates();
+        let narrowed = Narrowing::new()
+            .positions(vec![0, 1, 3, 5])
+            .dates(DateBounds::new(Some(1_704_067_200), None))
+            .select(&fixture.mailbox, None)
+            .expect("every position is in range");
+        assert_eq!(
+            narrowed.excluded_undated,
+            Some(1),
+            "only the undated message among the given positions is counted, not the other one"
+        );
+        assert_eq!(narrowed.count, 2, "two dated given positions reach since");
+        assert!(
+            matches!(&narrowed.selection, Selection::Positions(kept) if kept == &[1, 5]),
+            "the message before since, the undated one and the unlisted ones are left out"
+        );
+    }
+
+    #[test]
+    fn no_date_bound_leaves_the_undated_count_unreported() {
+        let fixture = mixed_dates();
+        let narrowed = Narrowing::new()
+            .positions(vec![0, 3])
+            .select(&fixture.mailbox, None)
+            .expect("every position is in range");
+        assert_eq!(
+            narrowed.excluded_undated, None,
+            "without a bound the date step does not run"
+        );
+        assert_eq!(narrowed.count, 2, "the given positions are all kept");
+    }
+
     #[expect(
         unsafe_code,
         reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
