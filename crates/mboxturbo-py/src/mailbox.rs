@@ -327,9 +327,8 @@ mod tests {
              From b@example.com Mon Jan  1 00:00:00 2024\nSubject: two\n\nbody\n",
         )
         .expect("the fixture mbox is written to the temp dir");
-        let opened = open_mapped(&path, None);
-        remove_file(&path).expect("the fixture mbox is removed");
-        let mailbox: Shared = Arc::new(opened.expect("the two-message fixture mbox opens"));
+        let mailbox: Shared =
+            Arc::new(open_mapped(&path, None).expect("the two-message fixture mbox opens"));
         assert_eq!(mailbox.len(), 2, "the fixture holds exactly two messages");
 
         Python::initialize();
@@ -345,5 +344,7 @@ mod tests {
                 "the message names the position and the mailbox length, got {text:?}"
             );
         });
+        drop(mailbox);
+        remove_file(&path).expect("the fixture mbox is removed once the mailbox is closed");
     }
 }
