@@ -8,9 +8,8 @@
 use pyo3::prelude::*;
 
 use super::{
-    CancelToken, DatetimeRange, HeaderFilters, MailboxExporterOptions, Overwrite, PathBuf,
-    Positions, Predicate, PyDateTime, PyDict, PyMapping, PyTuple, PyType, PyTypeError,
-    PyValueError, Seconds, TrustedRelays, unix_seconds,
+    CancelToken, DatetimeRange, MailboxExporterOptions, Overwrite, PathBuf, Positions, PyDateTime,
+    PyDict, PyMapping, PyType, PyTypeError, PyValueError, Seconds, TrustedRelays, unix_seconds,
 };
 
 #[pymethods]
@@ -108,48 +107,6 @@ impl DatetimeRange {
     #[getter]
     fn until(&self, py: Python<'_>) -> Option<Py<PyDateTime>> {
         self.until.as_ref().map(|held| held.clone_ref(py))
-    }
-}
-
-#[pymethods]
-impl HeaderFilters {
-    /// ``HeaderFilters(<predicate>, ...)`` with each predicate's ``repr``.
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let shown = self
-            .predicates
-            .iter()
-            .map(|predicate| Ok(Bound::new(py, predicate.clone())?.repr()?.to_string()))
-            .collect::<PyResult<Vec<_>>>()?;
-        Ok(format!("HeaderFilters({})", shown.join(", ")))
-    }
-
-    /// Filters on every predicate given; ``ValueError`` when none is given, ``TypeError`` for
-    /// an argument that is not a ``Predicate``.
-    #[new]
-    #[pyo3(signature = (*predicates))]
-    fn new(predicates: &Bound<'_, PyTuple>) -> PyResult<Self> {
-        let held = predicates
-            .iter()
-            .map(|given| {
-                Ok(given
-                    .cast::<Predicate>()
-                    .map_err(PyErr::from)?
-                    .get()
-                    .clone())
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        if held.is_empty() {
-            return Err(PyValueError::new_err(
-                "HeaderFilters needs at least one predicate",
-            ));
-        }
-        Ok(Self { predicates: held })
-    }
-
-    /// The predicates, in the order given.
-    #[getter]
-    fn predicates(&self) -> Vec<Predicate> {
-        self.predicates.clone()
     }
 }
 

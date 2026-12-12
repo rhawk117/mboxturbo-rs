@@ -212,6 +212,21 @@ class TestTrust:
         assert column.to_pylist() == [None] * len(mailbox)
         assert 'trusted_relays' not in cleared.options
 
+    def test_clearing_the_relays_on_a_narrowed_selection_keeps_the_rows(
+        self, mailbox: Mailbox
+    ) -> None:
+        narrowed = (
+            mailbox
+            .select(['position', 'verdict_dmarc'])
+            .filter_messages(Positions([0, 1, 2, 3]), DatetimeRange(since=JAN_1))
+            .trusted_relays(self.RELAYS)
+        )
+        cleared = narrowed.trusted_relays(None)
+        table = pa.table(cleared)
+        assert table.column('position').to_pylist() == [0, 1, 2]
+        assert cleared.excluded_undated == narrowed.excluded_undated == 1
+        assert table.column('verdict_dmarc').to_pylist() == [None] * 3
+
 
 class TestArgumentTypes:
     def test_naive_bounds_ask_for_a_tzinfo(self) -> None:

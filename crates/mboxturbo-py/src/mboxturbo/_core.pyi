@@ -10,7 +10,6 @@ from mboxturbo._interfaces import ByteSink, MailboxExporter
 from mboxturbo._type_shed import ColumnSelectionOptions, ParquetOptions
 
 type StrPath = str | PathLike[str]
-type AuthMethodName = Literal['dmarc', 'spf', 'dkim', 'compauth']
 type MessageFilter = DatetimeRange | Positions
 
 class MboxTurboError(Exception): ...
@@ -171,199 +170,6 @@ class MboxMessage:
     def __hash__(self) -> int: ...
 
 @final
-class Predicate:
-    """A condition on headers or authentication verdicts.
-
-    Build one with ``header(...)`` or ``verdict(...)`` and combine predicates with
-    ``&``, ``|`` and ``~``. An invalid predicate fails when it is built.
-    """
-
-    # Predicates are unhashable: they compare by their JSON form.
-    __hash__: ClassVar[None]  # type: ignore[assignment]
-    def __and__(self, other: Predicate) -> Predicate: ...
-    def __or__(self, other: Predicate) -> Predicate: ...
-    def __invert__(self) -> Predicate: ...
-    def __eq__(self, other: object) -> bool: ...
-    def __ne__(self, other: object) -> bool: ...
-    @staticmethod
-    def from_json(json: str) -> Predicate:
-        """Parse and validate the JSON form of a predicate.
-
-        Parameters
-        ----------
-        json : str
-            The form ``to_json`` writes.
-
-        Returns
-        -------
-        Predicate
-            The validated predicate.
-
-        Raises
-        ------
-        MboxTurboError
-            When the JSON is malformed, an ``and``/``or`` is empty, or a pattern does not
-            compile.
-        """
-
-    def to_json(self) -> str:
-        """Return the compact JSON form, which ``from_json`` reads back."""
-
-@final
-class HeaderBuilder:
-    """Builds predicates on one header; made by ``header(name)``."""
-
-    def exists(self) -> Predicate:
-        """Return a predicate that holds when the header is present."""
-
-    def equals(self, value: str | bytes) -> Predicate:
-        """Return a predicate that holds when a value equals ``value`` exactly."""
-
-    def contains(self, value: str | bytes) -> Predicate:
-        """Return a predicate that holds when a value contains ``value``."""
-
-    def startswith(self, value: str | bytes) -> Predicate:
-        """Return a predicate that holds when a value starts with ``value``."""
-
-    def matches(self, pattern: str | bytes) -> Predicate:
-        """Return a predicate that holds when a value matches the regex ``pattern``.
-
-        Raises
-        ------
-        MboxTurboError
-            When the pattern does not compile or exceeds the size limit.
-        """
-
-@final
-class VerdictBuilder:
-    """Builds predicates on the authentication verdicts ``verdict(method)`` chose.
-
-    Use ``equals`` for one method and ``all_equal`` for several::
-
-        verdict(AuthenticationMethod.DMARC).equals('pass')
-        verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal('pass')
-
-    For "any of them", combine single-method predicates with ``|``.
-    """
-
-    def equals(self, result: str | bytes) -> Predicate:
-        """Return a predicate that holds when the one chosen verdict is ``result``.
-
-        Parameters
-        ----------
-        result : str or bytes
-            The result word, such as ``'pass'``, ``'fail'``, ``'softfail'`` or ``'none'``.
-
-        Returns
-        -------
-        Predicate
-            Holds when the topmost trusted ``Authentication-Results`` header gives that
-            result. Without trusted relays on the selection it never holds.
-
-        Raises
-        ------
-        ValueError
-            When ``verdict`` was given several methods; use ``all_equal`` to require
-            every one of them.
-        """
-
-    def all_equal(self, result: str | bytes) -> Predicate:
-        """Return a predicate that holds when every chosen verdict is ``result``.
-
-        Parameters
-        ----------
-        result : str or bytes
-            The result word every chosen method must have, such as ``'pass'``.
-
-        Returns
-        -------
-        Predicate
-            The AND of one verdict predicate per chosen method; for a single method the
-            same predicate ``equals`` gives.
-        """
-
-@final
-class AuthenticationMethod:
-    """A set of the authentication methods ``verdict`` reads, held in one byte.
-
-    Start from the class attributes and combine them with ``|``:
-    ``verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal('pass')``
-    holds only when both trusted verdicts are ``pass``. ``&`` intersects two sets,
-    iteration yields the single methods in the order below, and an empty set is falsy.
-    The class cannot be instantiated, so a set never holds an unknown method.
-
-    Attributes
-    ----------
-    DMARC
-        The ``dmarc`` result.
-    SPF
-        The ``spf`` result.
-    DKIM
-        The ``dkim`` result.
-    COMPAUTH
-        The ``compauth`` result of Microsoft's composite authentication.
-    ALL
-        Every method above.
-    """
-
-    DMARC: ClassVar[AuthenticationMethod]
-    SPF: ClassVar[AuthenticationMethod]
-    DKIM: ClassVar[AuthenticationMethod]
-    COMPAUTH: ClassVar[AuthenticationMethod]
-    ALL: ClassVar[AuthenticationMethod]
-    @property
-    def name(self) -> str | None:
-        """The member names joined by ``|``, such as ``'DMARC|SPF'``.
-
-        ``None`` for an empty set.
-        """
-    def __or__(self, other: AuthenticationMethod) -> AuthenticationMethod: ...
-    def __and__(self, other: AuthenticationMethod) -> AuthenticationMethod: ...
-    def __contains__(self, other: AuthenticationMethod) -> bool: ...
-    def __iter__(self) -> Iterator[AuthenticationMethod]: ...
-    def __len__(self) -> int: ...
-    def __bool__(self) -> bool: ...
-    def __eq__(self, other: object) -> bool: ...
-    def __hash__(self) -> int: ...
-
-def header(name: str) -> HeaderBuilder:
-    """Start a predicate on header ``name``.
-
-    Parameters
-    ----------
-    name : str
-        The header name, matched case-insensitively.
-
-    Returns
-    -------
-    HeaderBuilder
-        The builder whose methods return predicates.
-    """
-
-def verdict(method: AuthenticationMethod | AuthMethodName) -> VerdictBuilder:
-    """Start a predicate on one or more authentication verdicts.
-
-    Parameters
-    ----------
-    method : AuthenticationMethod or {'dmarc', 'spf', 'dkim', 'compauth'}
-        The methods to read: an ``AuthenticationMethod``, combined with ``|`` for
-        several (``AuthenticationMethod.ALL`` for every one), or one method name.
-
-    Returns
-    -------
-    VerdictBuilder
-        The builder: ``.equals(result)`` for one method, ``.all_equal(result)`` to
-        require every chosen method.
-
-    Raises
-    ------
-    ValueError
-        For an unknown method name or an empty flag.
-    TypeError
-        For anything but an ``AuthenticationMethod`` or a string.
-    """
-
-@final
 class Column:
     """A fixed column of the catalogue, for ``Mailbox.select``.
 
@@ -481,11 +287,11 @@ def disable_memory_leak_warnings() -> None:
 class TrustedRelays:
     """The relays you run, whose ``Authentication-Results`` headers count as evidence.
 
-    Any sender can forge an ``Authentication-Results`` header, so the verdict columns,
-    the ``trusted`` flags and ``verdict`` predicates only read headers your own relays
-    wrote, named here by host, IP range and authserv-id. An empty ``TrustedRelays()``
-    trusts nothing. Give it to a selection with ``MailboxColumnSelection.trusted_relays``
-    or the ``trusted_relays`` key of ``ColumnSelectionOptions``.
+    Any sender can forge an ``Authentication-Results`` header, so the verdict columns and
+    the ``trusted`` flags only read headers your own relays wrote, named here by host,
+    IP range and authserv-id. An empty ``TrustedRelays()`` trusts nothing. Give it to a
+    selection with ``MailboxColumnSelection.trusted_relays`` or the ``trusted_relays`` key
+    of ``ColumnSelectionOptions``.
     """
 
     def __init__(
@@ -547,31 +353,6 @@ class DatetimeRange:
     @property
     def until(self) -> datetime | None:
         """The exclusive upper bound, or ``None``."""
-
-@final
-class HeaderFilters:
-    """A filter keeping messages that every predicate holds for.
-
-    Despite the name, ``verdict`` predicates are accepted too; they are decided with
-    the selection's trusted relays.
-
-    Parameters
-    ----------
-    *predicates : Predicate
-        At least one predicate, all of which must hold.
-
-    Raises
-    ------
-    ValueError
-        When no predicate is given.
-    TypeError
-        For an argument that is not a ``Predicate``.
-    """
-
-    def __init__(self, *predicates: Predicate) -> None: ...
-    @property
-    def predicates(self) -> list[Predicate]:
-        """The predicates, in the order given."""
 
 @final
 class Positions:

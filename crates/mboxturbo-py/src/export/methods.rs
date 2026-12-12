@@ -92,10 +92,9 @@ impl MailboxColumnSelection {
 
     /// A new selection keeping the rows of this one that every filter admits: a
     /// ``DatetimeRange`` on the index date (a message with no date is dropped and counted in
-    /// ``excluded_undated``), and
-    /// ``Positions``. Filters of one kind intersect. ``TypeError`` for any other argument,
-    /// ``MboxTurboError`` for a position past the end. The interpreter is released while the
-    /// rows are found.
+    /// ``excluded_undated``), and ``Positions``. Filters of one kind intersect. ``TypeError``
+    /// for any other argument, ``MboxTurboError`` for a position past the end. The interpreter
+    /// is released while the rows are found.
     #[pyo3(signature = (*filters))]
     fn filter_messages(&self, py: Python<'_>, filters: &Bound<'_, PyTuple>) -> PyResult<Self> {
         let wanted = Wanted::from_python(filters)?;
