@@ -36,15 +36,20 @@ pub(crate) fn open(path: &Path, index: Option<&Path>, report: Report) -> Result<
     Ok(mailbox)
 }
 
-fn warn_when_unlocked(mailbox: &Mailbox, path: &Path, report: Report) -> Result<(), Failure> {
-    if mailbox.lock_state() != LockState::Unsupported || report != Report::Text {
-        return Ok(());
+fn unlocked_line(path: &Path, state: LockState, report: Report) -> Option<String> {
+    if state != LockState::Unsupported || report != Report::Text {
+        return None;
     }
-    let line = format!(
+    Some(format!(
         "mboxturbo: warning: {} could not be locked on this filesystem; writers are not kept out\n",
         path.display()
-    );
-    stdio::write_err(line.as_bytes())?;
+    ))
+}
+
+fn warn_when_unlocked(mailbox: &Mailbox, path: &Path, report: Report) -> Result<(), Failure> {
+    if let Some(line) = unlocked_line(path, mailbox.lock_state(), report) {
+        stdio::write_err(line.as_bytes())?;
+    }
     Ok(())
 }
 
@@ -54,4 +59,45 @@ fn is_missing(error: &MboxTurboError, mailbox: &Path) -> bool {
         MboxTurboError::Io { path, source }
             if path == mailbox && source.kind() == io::ErrorKind::NotFound
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAILBOX: &str = "/mail/inbox.mbox";
+
+    #[test]
+    fn an_unsupported_lock_prints_one_line_naming_the_mailbox_in_text_mode() {
+        let line = unlocked_line(Path::new(MAILBOX), LockState::Unsupported, Report::Text)
+            .expect("text mode warns about an unsupported lock");
+        assert!(
+            line.contains(MAILBOX),
+            "the warning names the mailbox path, got {line:?}"
+        );
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "exactly one newline-terminated line, got {line:?}"
+        );
+        assert!(line.ends_with('\n'), "the line is newline-terminated");
+    }
+
+    #[test]
+    fn an_unsupported_lock_prints_nothing_under_json() {
+        assert_eq!(
+            unlocked_line(Path::new(MAILBOX), LockState::Unsupported, Report::Events),
+            None,
+            "the event stream keeps stderr free of the text warning"
+        );
+    }
+
+    #[test]
+    fn a_held_lock_prints_nothing() {
+        assert_eq!(
+            unlocked_line(Path::new(MAILBOX), LockState::Held, Report::Text),
+            None,
+            "a held lock keeps writers out, so there is nothing to warn about"
+        );
+    }
 }

@@ -190,21 +190,30 @@ fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {
 
 /// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
 fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
+    unreadable_message(position, mailbox.len())
+}
+
+fn unreadable_message(position: usize, len: usize) -> PyErr {
     MboxTurboError::new_err(format!(
-        "message {position} of {} could not be read from the mailbox",
-        mailbox.len()
+        "message {position} of {len} could not be read from the mailbox"
+    ))
+}
+
+fn unlocked_warning(path: &Path, state: mboxturbo::LockState) -> Option<String> {
+    if !matches!(state, mboxturbo::LockState::Unsupported) {
+        return None;
+    }
+    Some(format!(
+        "mailbox {} could not be locked: the filesystem does not support the lock, so a writer \
+         is not kept out",
+        path.display()
     ))
 }
 
 fn warn_if_unlocked(py: Python<'_>, path: &Path, mailbox: &mboxturbo::Mailbox) -> PyResult<()> {
-    if !matches!(mailbox.lock_state(), mboxturbo::LockState::Unsupported) {
+    let Some(text) = unlocked_warning(path, mailbox.lock_state()) else {
         return Ok(());
-    }
-    let text = format!(
-        "mailbox {} could not be locked: the filesystem does not support the lock, so a writer \
-         is not kept out",
-        path.display()
-    );
+    };
     // Warned through Python so a path that cannot become a C string is still named.
     let category = py.get_type::<MailboxLockWarning>();
     py.import("warnings")?
@@ -280,4 +289,48 @@ fn sidecar(mbox: &Path) -> PathBuf {
     let mut name = mbox.as_os_str().to_owned();
     name.push(".mbxidx");
     PathBuf::from(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_lock_produces_no_warning() {
+        assert_eq!(
+            unlocked_warning(Path::new("/mail/inbox.mbox"), mboxturbo::LockState::Held),
+            None,
+            "a held lock keeps writers out, so there is nothing to warn about"
+        );
+    }
+
+    #[test]
+    fn an_unsupported_lock_warns_and_names_the_mailbox_path() {
+        let text = unlocked_warning(
+            Path::new("/mail/inbox.mbox"),
+            mboxturbo::LockState::Unsupported,
+        )
+        .expect("an unsupported lock must warn");
+        assert!(
+            text.contains("/mail/inbox.mbox"),
+            "the warning names the mailbox path, got {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_raises_mboxturbo_error_naming_the_position_and_length() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error = unreadable_message(7, 12);
+            assert!(
+                error.is_instance_of::<MboxTurboError>(py),
+                "a readable position that fails is MboxTurboError, not IndexError"
+            );
+            let text = error.value(py).to_string();
+            assert!(
+                text.contains("message 7 of 12"),
+                "the message names the position and the mailbox length, got {text:?}"
+            );
+        });
+    }
 }
