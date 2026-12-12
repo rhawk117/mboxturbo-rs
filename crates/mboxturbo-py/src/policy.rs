@@ -151,12 +151,6 @@ pub(crate) struct HeaderFilters {
     predicates: Vec<Predicate>,
 }
 
-impl HeaderFilters {
-    pub(crate) fn core(&self) -> impl Iterator<Item = &mboxturbo::Predicate> {
-        self.predicates.iter().map(Predicate::predicate)
-    }
-}
-
 /// Keeps only the messages at the given positions.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]

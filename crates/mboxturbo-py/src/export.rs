@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use mboxturbo::{
-    Column, Compression, Destination, DestinationKind, Export, Filter, MboxTurboError, Narrowing,
+    Column, Compression, Destination, DestinationKind, Export, MboxTurboError, Narrowing,
     OwnedRecordBatchReader, ParquetExporter as ParquetSink, Pipeline,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -24,8 +24,7 @@ use self::exporter::PythonExporter;
 use self::worker::run_export;
 use crate::errors::into_py_err;
 use crate::policy::{
-    DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions, Seconds, SelectionOptions,
-    relays_of,
+    DatetimeRange, MailboxExporterOptions, Positions, Seconds, SelectionOptions, relays_of,
 };
 
 /// Stops a running export from another thread; share one between exports to stop them together.
@@ -43,7 +42,6 @@ pub(crate) struct CancelToken {
 pub(crate) struct MailboxColumnSelection {
     columns: Arc<[Column]>,
     excluded_undated: usize,
-    filters: Vec<Arc<Wanted>>,
     mailbox: Arc<mboxturbo::Mailbox>,
     messages: usize,
     options: SelectionOptions,
@@ -55,7 +53,6 @@ pub(crate) struct MailboxColumnSelection {
 struct Wanted {
     dates: Seconds,
     positions: Vec<Vec<usize>>,
-    predicates: Vec<mboxturbo::Predicate>,
 }
 
 impl Wanted {
@@ -64,30 +61,15 @@ impl Wanted {
             self.dates = self.dates.intersect(range.get().seconds());
             return Ok(());
         }
-        if let Ok(headers) = filter.cast::<HeaderFilters>() {
-            self.predicates.extend(headers.get().core().cloned());
-            return Ok(());
-        }
         let Ok(positions) = filter.cast::<Positions>() else {
             return Err(PyTypeError::new_err(format!(
-                "filter_messages takes DatetimeRange, HeaderFilters or Positions, not {}",
+                "filter_messages takes DatetimeRange or Positions, not {}",
                 filter.get_type().name()?
             )));
         };
         // Wanted outlives the Python Positions object, so it stores its own copy of the positions.
         self.positions.push(positions.get().given().to_vec());
         Ok(())
-    }
-
-    fn filter(
-        &self,
-        trust: Option<&mboxturbo::TrustSet>,
-    ) -> Result<Option<Filter>, Box<MboxTurboError>> {
-        if self.predicates.is_empty() {
-            return Ok(None);
-        }
-        let filter = Filter::all(&self.predicates)?;
-        Ok(Some(trust.cloned().into_iter().fold(filter, Filter::trust)))
     }
 
     fn from_python(filters: &Bound<'_, PyTuple>) -> PyResult<Self> {
@@ -110,7 +92,6 @@ impl MailboxColumnSelection {
     }
 
     fn narrowed(&self, wanted: &Wanted) -> Result<mboxturbo::Narrowed, Box<MboxTurboError>> {
-        let filter = wanted.filter(self.options.trust_set())?;
         let mut narrowing = Narrowing::new().dates(wanted.dates.bounds());
         if let Some(rows) = self.rows.as_deref() {
             // Core Narrowing::positions takes ownership, and the selection may be read again.
@@ -119,16 +100,12 @@ impl MailboxColumnSelection {
         for given in &wanted.positions {
             narrowing = narrowing.positions(given.clone());
         }
-        if let Some(found) = &filter {
-            narrowing = narrowing.filter(found);
-        }
         Ok(narrowing.select(&self.mailbox, None)?)
     }
 
-    fn narrowed_by(&self, wanted: Arc<Wanted>) -> Result<Self, Box<MboxTurboError>> {
-        let narrowed = self.narrowed(&wanted)?;
+    fn narrowed_by(&self, wanted: &Wanted) -> Result<Self, Box<MboxTurboError>> {
+        let narrowed = self.narrowed(wanted)?;
         let mut selection = self.clone();
-        selection.filters.push(wanted);
         selection.excluded_undated = self
             .excluded_undated
             .saturating_add(narrowed.excluded_undated.unwrap_or(0));
@@ -145,21 +122,6 @@ impl MailboxColumnSelection {
         Export::new(&self.mailbox, &self.pipeline, destination)
             .overwrite(options.overwrite_policy())
             .selection(self.core_rows())
-    }
-
-    fn reread(&self, options: SelectionOptions) -> Result<Self, Box<MboxTurboError>> {
-        let start = unfiltered(
-            Arc::clone(&self.mailbox),
-            Arc::clone(&self.columns),
-            options,
-        );
-        let mut replayed = self.filters.iter().try_fold(start, |selection, wanted| {
-            selection.narrowed_by(Arc::clone(wanted))
-        })?;
-        if replayed.rows.as_deref() == self.rows.as_deref() {
-            replayed.rows.clone_from(&self.rows);
-        }
-        Ok(replayed)
     }
 }
 
@@ -197,29 +159,17 @@ pub(crate) fn select_columns(
     requested: Option<Vec<String>>,
     options: SelectionOptions,
 ) -> PyResult<MailboxColumnSelection> {
-    Ok(unfiltered(
-        mailbox,
-        // Derived selections share this one slice instead of each copying the columns.
-        Arc::from(checked_columns(requested)?),
-        options,
-    ))
-}
-
-fn unfiltered(
-    mailbox: Arc<mboxturbo::Mailbox>,
-    columns: Arc<[Column]>,
-    options: SelectionOptions,
-) -> MailboxColumnSelection {
-    MailboxColumnSelection {
+    // Derived selections share this one slice instead of each copying the columns.
+    let columns: Arc<[Column]> = Arc::from(checked_columns(requested)?);
+    Ok(MailboxColumnSelection {
         excluded_undated: 0,
-        filters: Vec::new(),
         messages: mailbox.len(),
         mailbox,
         pipeline: Arc::new(pipeline_for(&columns, &options)),
         columns,
         options,
         rows: None,
-    }
+    })
 }
 
 fn pipeline_for(columns: &[Column], options: &SelectionOptions) -> Pipeline {

@@ -11,7 +11,7 @@ from mboxturbo._type_shed import ColumnSelectionOptions, ParquetOptions
 
 type StrPath = str | PathLike[str]
 type AuthMethodName = Literal['dmarc', 'spf', 'dkim', 'compauth']
-type MessageFilter = DatetimeRange | HeaderFilters | Positions
+type MessageFilter = DatetimeRange | Positions
 
 class MboxTurboError(Exception): ...
 class CorruptIndexError(MboxTurboError): ...
@@ -710,10 +710,9 @@ class MailboxColumnSelection:
     def trusted_relays(self, relays: TrustedRelays | None, /) -> Self:
         """Return this selection deciding verdicts by ``relays``.
 
-        The relays decide the ``trusted`` flags, the verdict columns and every
-        ``verdict`` predicate. Every earlier ``filter_messages`` call is replayed under
-        the new relays, so it does not matter whether this is called before or after
-        filtering. The interpreter is released while the rows are found.
+        The relays decide the ``trusted`` flags and the verdict columns. The rows and
+        ``excluded_undated`` stay as they are, so it does not matter whether this is
+        called before or after filtering.
 
         Parameters
         ----------
@@ -723,7 +722,7 @@ class MailboxColumnSelection:
         Returns
         -------
         MailboxColumnSelection
-            The same columns and filters, read with the new relays.
+            The same columns and rows, read with the new relays.
 
         Raises
         ------
@@ -753,12 +752,12 @@ class MailboxColumnSelection:
         """Return a new selection keeping the rows every filter admits.
 
         This selection is left unchanged, so calls chain:
-        ``sel.filter_messages(DatetimeRange(since)).filter_messages(HeaderFilters(p))``.
+        ``sel.filter_messages(DatetimeRange(since)).filter_messages(Positions(p))``.
         Filters of one kind intersect.
 
         Parameters
         ----------
-        *filters : DatetimeRange, HeaderFilters or Positions
+        *filters : DatetimeRange or Positions
             The filters. With none, the result keeps the same rows.
 
         Returns
@@ -771,7 +770,7 @@ class MailboxColumnSelection:
         TypeError
             For an argument of any other type.
         MboxTurboError
-            For a position past the end, or a predicate that cannot be compiled.
+            For a position past the end.
 
         Notes
         -----

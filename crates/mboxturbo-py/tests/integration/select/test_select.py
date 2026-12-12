@@ -230,7 +230,9 @@ class TestArgumentTypes:
     def test_filter_messages_rejects_anything_but_a_filter(
         self, mailbox: Mailbox
     ) -> None:
-        with pytest.raises(TypeError, match='filter_messages takes DatetimeRange'):
+        with pytest.raises(
+            TypeError, match='filter_messages takes DatetimeRange or Positions, not str'
+        ):
             mailbox.select().filter_messages('subject')  # ty: ignore[invalid-argument-type]
 
     def test_a_zero_batch_size_is_refused(self, mailbox: Mailbox) -> None:

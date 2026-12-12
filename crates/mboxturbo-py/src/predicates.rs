@@ -72,10 +72,6 @@ impl Predicate {
             (single, Operator::And | Operator::Or) => vec![single.clone()],
         }
     }
-
-    pub(crate) const fn predicate(&self) -> &mboxturbo::Predicate {
-        &self.inner
-    }
 }
 
 /// Builds predicates over the values of one header, matched ASCII case-insensitively by name.
