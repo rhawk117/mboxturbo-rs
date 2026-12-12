@@ -13,8 +13,8 @@ use regex::{Regex, RegexBuilder};
 pub use self::predicates::{Predicate, VerdictMethod};
 use crate::error::{MboxTurboError, PredicateFault};
 use crate::export::CancelToken;
-pub use crate::mailbox::{DateBounds, Selection};
 use crate::mailbox::selection::checked_positions;
+pub use crate::mailbox::{DateBounds, Selection};
 use crate::mailbox::{DateRange, Mailbox};
 use crate::message::fields::{raw_headers, unfold};
 #[cfg(test)]
@@ -367,11 +367,11 @@ impl<'filter> Narrowing<'filter> {
     /// # Errors
     ///
     /// [`MboxTurboError::PositionOutOfRange`] for the first given position at or past the
-    /// mailbox length, in the order given (calls to [`Narrowing::positions`] checked in turn) and before the bounds are applied;
-    /// [`MboxTurboError::Cancelled`], with no target and nothing written, when `cancel` is
-    /// cancelled at the start, after the date step, or between scan chunks;
-    /// [`MboxTurboError::MailboxChanged`] when the mailbox file changed since it was opened,
-    /// checked before and after each scan chunk reads the messages.
+    /// mailbox length, in the order given (calls to [`Narrowing::positions`] checked in turn) and
+    /// before the bounds are applied; [`MboxTurboError::Cancelled`], with no target and nothing
+    /// written, when `cancel` is cancelled at the start, after the date step, or between scan
+    /// chunks; [`MboxTurboError::MailboxChanged`] when the mailbox file changed since it was
+    /// opened, checked before and after each scan chunk reads the messages.
     pub fn select(
         self,
         mailbox: &Mailbox,

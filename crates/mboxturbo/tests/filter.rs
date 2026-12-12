@@ -565,7 +565,10 @@ Subject: m{index}\n{flag}\nbody\n\n"
             .select(&fixture.mailbox, None)
             .expect_err("position 99 is past the mailbox");
         assert!(
-            matches!(error, MboxTurboError::PositionOutOfRange { position: 99, .. }),
+            matches!(
+                error,
+                MboxTurboError::PositionOutOfRange { position: 99, .. }
+            ),
             "each call is validated, not only the intersection"
         );
     }
