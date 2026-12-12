@@ -13,11 +13,14 @@
 //!
 //! What mboxturbo does when the mbox or its index changes while it reads them:
 //!
-//! - **Locks refuse cooperating writers at open.** On Unix, opening takes a shared
-//!   open-file-description lock and a shared `flock` lock; on Windows the file is opened with the
-//!   read-only share mode. A writer that already holds the file exclusively makes the open fail at
-//!   once with [`MboxTurboError::MailboxLocked`]. The locks are held until the last owner of the
-//!   mapping drops, and they bind only writers that ask for them.
+//! - **Locks refuse cooperating writers at open.** On Linux, Android, illumos and Apple targets,
+//!   opening takes a shared open-file-description lock and a shared `flock` lock; on other Unix
+//!   targets, such as FreeBSD, it takes the `flock` lock alone and reports
+//!   [`LockState::Unsupported`]; on Windows the file is opened with the read-only share mode; on a
+//!   target that is neither Unix nor Windows it is opened plainly and the state is
+//!   [`LockState::Unsupported`]. A writer that already holds the file exclusively makes the open
+//!   fail at once with [`MboxTurboError::MailboxLocked`]. The locks are held until the last owner
+//!   of the mapping drops, and they bind only writers that ask for them.
 //! - **Changes are detected, not prevented.** [`Mailbox::verify_unchanged`] and the checks before
 //!   and after each batch in export, the Arrow stream and the filter return
 //!   [`MboxTurboError::MailboxChanged`] when the length, modification time, change time,

@@ -7,11 +7,14 @@ use crate::error::MboxTurboError;
 
 /// Whether an open mailbox holds the shared advisory locks that keep cooperating writers out.
 ///
-/// On Unix, opening a mailbox takes a shared open-file-description lock (`F_OFD_SETLK`) and a
-/// shared `flock` lock on the mbox file and keeps both until the mailbox is dropped, so a mail
-/// delivery agent that locks the file exclusively with either call is refused while the mailbox
-/// is open. Advisory locks bind only writers that ask for them; a writer that takes no lock is not
-/// stopped, which is why [`Mailbox::verify_unchanged`](crate::Mailbox::verify_unchanged) exists.
+/// On Linux, Android, illumos and Apple targets, opening a mailbox takes a shared
+/// open-file-description lock (`F_OFD_SETLK`) and a shared `flock` lock on the mbox file and keeps
+/// both until the mailbox is dropped, so a mail delivery agent that locks the file exclusively
+/// with either call is refused while the mailbox is open. On any other Unix target, such as
+/// FreeBSD, the open-file-description lock does not exist: opening takes only the shared `flock`
+/// lock and the state is [`LockState::Unsupported`]. Advisory locks bind only writers that ask for
+/// them; a writer that takes no lock is not stopped, which is why
+/// [`Mailbox::verify_unchanged`](crate::Mailbox::verify_unchanged) exists.
 ///
 /// On Windows, the mbox is opened with `FILE_SHARE_READ` only, so no other program can open it for
 /// writing or deleting while the mailbox lives, and a file another program already holds open for
@@ -22,9 +25,10 @@ use crate::error::MboxTurboError;
 pub enum LockState {
     /// The locks (on Windows, the read-only share mode) are held for as long as the mailbox lives.
     Held,
-    /// The filesystem refused at least one of the two lock styles as unsupported (`ENOLCK`,
-    /// `EOPNOTSUPP`, `ENOTSUP` or `EINVAL`), so a writer using that style is not kept out. Always
-    /// the state on platforms other than Unix and Windows.
+    /// At least one of the two lock styles is unsupported, so a writer using that style is not
+    /// kept out: either the filesystem refused it (`ENOLCK`, `EOPNOTSUPP`, `ENOTSUP` or `EINVAL`),
+    /// or the target has no open-file-description lock (Unix other than Linux, Android, illumos
+    /// and Apple). Always the state on targets that are neither Unix nor Windows.
     Unsupported,
 }
 
@@ -61,7 +65,7 @@ pub(crate) const fn acquire(_file: &File, _path: &Path) -> Result<LockState, Mbo
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, not(any(unix, windows))))]
 pub(crate) fn open(path: &Path) -> Result<File, MboxTurboError> {
     File::open(path).map_err(|source| MboxTurboError::io(path, source))
 }
@@ -140,7 +144,25 @@ fn shared_flock(file: &File) -> io::Result<()> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "illumos",
+        target_vendor = "apple"
+    ))
+))]
+fn shared_ofd_lock(_file: &File) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "illumos",
+    target_vendor = "apple"
+))]
 fn shared_ofd_lock(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd as _;
 
