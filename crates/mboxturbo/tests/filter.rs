@@ -367,8 +367,8 @@ body\n";
         let found = positions(&fixture, &exists("x-spam-flag"));
         let pipeline = Arc::new(Pipeline::new(vec![Column::Subject], 2));
         let subjects: Vec<String> = OwnedRecordBatchReader::new(
-            Arc::clone(&pipeline),
             Arc::clone(&fixture.mailbox),
+            Arc::clone(&pipeline),
             Selection::Positions(found),
         )
         .expect("every filtered position is in range")

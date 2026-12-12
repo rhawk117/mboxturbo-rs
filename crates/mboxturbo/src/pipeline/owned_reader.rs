@@ -70,8 +70,8 @@ impl OwnedRecordBatchReader {
         reason = "detached execution: worker jobs and the Arrow C stream outlive the caller"
     )]
     pub fn new(
-        pipeline: Arc<Pipeline>,
         mailbox: Arc<Mailbox>,
+        pipeline: Arc<Pipeline>,
         selection: Selection,
     ) -> Result<Self, MboxTurboError> {
         Ok(Self {

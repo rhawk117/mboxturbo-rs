@@ -297,8 +297,8 @@ mod plan_allocation {
         let baseline = CURRENT.get();
         PEAK.set(baseline);
         let mut reader = OwnedRecordBatchReader::new(
-            Arc::clone(&pipeline),
             Arc::clone(mailbox),
+            Arc::clone(&pipeline),
             Selection::Positions(positions),
         )
         .expect("every position is inside the mailbox");
@@ -376,7 +376,7 @@ mod plan_allocation {
             // The CSV goes to a sink that keeps nothing, so the peak holds no output; the
             // selection and the export are input, built before the baseline.
             let destination = Destination::Stream(Box::new(io::sink()));
-            let export = Export::new(&pipeline, &mailbox, destination)
+            let export = Export::new(&mailbox, &pipeline, destination)
                 .selection(Selection::Positions(scattered(selected)));
             let (summary, peak) = metered.peak_of(|| {
                 export

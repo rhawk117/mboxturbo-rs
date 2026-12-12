@@ -416,8 +416,8 @@ body\n\n";
         assert_eq!(range.positions, vec![0, 1], "the range under test");
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position, Column::Subject], 10));
         let batch = OwnedRecordBatchReader::new(
-            Arc::clone(&pipeline),
             Arc::clone(&mailbox),
+            Arc::clone(&pipeline),
             Selection::from(range),
         )
         .expect("the positions are inside the mailbox")

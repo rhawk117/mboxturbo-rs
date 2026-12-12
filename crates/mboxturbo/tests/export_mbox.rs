@@ -36,7 +36,7 @@ mod export_mbox {
             pipeline: &'run Pipeline,
             destination: Destination,
         ) -> Export<'run> {
-            Export::new(pipeline, &self.mailbox, destination)
+            Export::new(&self.mailbox, pipeline, destination)
         }
 
         fn new() -> Self {
@@ -184,7 +184,7 @@ mod export_mbox {
                 &Pipeline::new(vec![Column::Raw], BATCH_SIZE),
                 Destination::File(fixture.target()),
             )
-            .cancel_token(token)
+            .cancel_token(&token)
             .on_progress(move |_progress| hook_token.cancel())
             .commit(&mut MboxExporter::new())
             .expect_err("the export is cancelled");

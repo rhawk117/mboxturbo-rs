@@ -249,8 +249,8 @@ pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Resu
     let pipeline = Pipeline::new(columns, BATCH_SIZE);
     let mut exporter = args.format.exporter(mailbox.len());
     let origin = mailbox.index_origin();
-    let export = Export::new(&pipeline, &mailbox, destination)
-        .cancel_token(watch.cancel.clone())
+    let export = Export::new(&mailbox, &pipeline, destination)
+        .cancel_token(&watch.cancel)
         .selection(selected.selection)
         .overwrite(args.overwrite_policy());
     let reported = Reported {

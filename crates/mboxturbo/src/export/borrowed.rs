@@ -17,7 +17,7 @@ type ProgressHook<'run> = Box<dyn FnMut(Progress) + Send + 'run>;
 ///
 /// The defaults are every message and [`Overwrite::Refuse`].
 pub struct Export<'run> {
-    cancel: Option<CancelToken>,
+    cancel: Option<&'run CancelToken>,
     destination: Destination,
     mailbox: &'run Mailbox,
     overwrite: Overwrite,
@@ -44,7 +44,7 @@ impl fmt::Debug for Export<'_> {
 impl<'run> Export<'run> {
     /// Stops the export once `token` is cancelled, after the batches already running finish.
     #[must_use]
-    pub fn cancel_token(mut self, token: CancelToken) -> Self {
+    pub const fn cancel_token(mut self, token: &'run CancelToken) -> Self {
         self.cancel = Some(token);
         self
     }
@@ -74,7 +74,6 @@ impl<'run> Export<'run> {
             });
         }
         let schema = self.pipeline.schema();
-        let cancel = self.cancel.clone();
         let mut run = Run {
             bytes: 0,
             cancel: self.cancel,
@@ -87,7 +86,7 @@ impl<'run> Export<'run> {
         run.exporter.begin(&schema, &mut run.staged)?;
         run.check_cancelled()?;
         let mut extraction = Extraction::new(self.mailbox, self.pipeline).planned(plan);
-        if let Some(token) = &cancel {
+        if let Some(token) = self.cancel {
             extraction = extraction.cancel_token(token);
         }
         run.extract(extraction)?;
@@ -96,7 +95,7 @@ impl<'run> Export<'run> {
 
     /// An export of every message of `mailbox` through `pipeline` to `destination`.
     #[must_use]
-    pub fn new(pipeline: &'run Pipeline, mailbox: &'run Mailbox, destination: Destination) -> Self {
+    pub fn new(mailbox: &'run Mailbox, pipeline: &'run Pipeline, destination: Destination) -> Self {
         Self {
             cancel: None,
             destination,
@@ -136,7 +135,7 @@ impl<'run> Export<'run> {
 
 struct Run<'run> {
     bytes: u64,
-    cancel: Option<CancelToken>,
+    cancel: Option<&'run CancelToken>,
     done: u64,
     exporter: &'run mut dyn Exporter,
     progress: Option<ProgressHook<'run>>,
@@ -153,7 +152,7 @@ impl Run<'_> {
     }
 
     fn check_cancelled(&self) -> Result<(), MboxTurboError> {
-        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+        if self.cancel.is_some_and(CancelToken::is_cancelled) {
             return Err(self.cancelled());
         }
         Ok(())

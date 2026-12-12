@@ -115,8 +115,8 @@ mod changes {
         let mut pending = Some(change);
         one_thread().install(|| {
             Export::new(
-                &pipeline,
                 &fixture.mailbox,
+                &pipeline,
                 Destination::Stream(Box::new(sink())),
             )
             .on_progress(|_progress| apply_once(&mut pending, &fixture.path))
@@ -130,7 +130,7 @@ mod changes {
         let pipeline = Arc::new(pipeline());
         let error = one_thread().install(|| {
             let mut reader =
-                OwnedRecordBatchReader::new(pipeline, Arc::clone(&fixture.mailbox), Selection::All)
+                OwnedRecordBatchReader::new(Arc::clone(&fixture.mailbox), pipeline, Selection::All)
                     .expect("the whole mailbox is a valid selection");
             let _first = reader
                 .next()

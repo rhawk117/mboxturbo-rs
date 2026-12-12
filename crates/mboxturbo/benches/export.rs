@@ -43,7 +43,7 @@ mod api {
     pub(crate) fn select_pass(pipeline: &Arc<Pipeline>, mailbox: &Arc<Mailbox>) -> Outcome<u64> {
         let mut rows = 0_usize;
         let reader =
-            OwnedRecordBatchReader::new(Arc::clone(pipeline), Arc::clone(mailbox), Selection::All)?;
+            OwnedRecordBatchReader::new(Arc::clone(mailbox), Arc::clone(pipeline), Selection::All)?;
         for batch in reader {
             rows = rows.saturating_add(black_box(batch?).num_rows());
         }
@@ -74,7 +74,7 @@ mod api {
         compression: Compression,
     ) -> Outcome<u64> {
         let destination = Destination::File(path.to_path_buf());
-        let summary = Export::new(pipeline, mailbox, destination)
+        let summary = Export::new(mailbox, pipeline, destination)
             .overwrite(Overwrite::Replace)
             .commit(&mut ParquetExporter::new(compression))?;
         Ok(summary.messages)
@@ -239,7 +239,7 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
     let defaults = Arc::new(Pipeline::new(Column::defaults(), BATCH_SIZE));
     let file = |name: &str| Destination::File(scratch.join(name));
     report("mbox", expected, || {
-        let export = Export::new(&raw, mailbox, file("export.mbox"));
+        let export = Export::new(mailbox, &raw, file("export.mbox"));
         export_pass(export, &mut MboxExporter::new())
     })?;
     let eml_directory = scratch.join("eml");
@@ -252,7 +252,7 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
         || {
             let directory = Destination::Directory(eml_directory.clone());
             let mut exporter = EmlExporter::new(mailbox.len());
-            export_pass(Export::new(&raw, mailbox, directory), &mut exporter)
+            export_pass(Export::new(mailbox, &raw, directory), &mut exporter)
         },
     )?;
     row("eml", eml)?;
@@ -271,16 +271,16 @@ fn sink_rows(mailbox: &Arc<Mailbox>, scratch: &Path, expected: u64) -> Outcome<(
     }
     row("eml-floor", floor)?;
     report("jsonl", expected, || {
-        let export = Export::new(&defaults, mailbox, file("export.jsonl"));
+        let export = Export::new(mailbox, &defaults, file("export.jsonl"));
         export_pass(export, &mut JsonlExporter::new())
     })?;
     report("csv", expected, || {
         let mut exporter = CsvExporter::new(FormulaEscaping::Prefix);
-        let export = Export::new(&defaults, mailbox, file("export.csv"));
+        let export = Export::new(mailbox, &defaults, file("export.csv"));
         export_pass(export, &mut exporter)
     })?;
     report("ipc", expected, || {
-        let export = Export::new(&defaults, mailbox, file("export.arrows"));
+        let export = Export::new(mailbox, &defaults, file("export.arrows"));
         export_pass(export, &mut IpcExporter::new())
     })?;
     // ab:new end

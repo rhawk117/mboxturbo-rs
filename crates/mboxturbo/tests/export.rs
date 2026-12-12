@@ -200,7 +200,7 @@ mod export {
 
     impl Fixture {
         fn export(&self, destination: Destination) -> Export<'_> {
-            Export::new(&self.pipeline, &self.mailbox, destination)
+            Export::new(&self.mailbox, &self.pipeline, destination)
         }
 
         fn leftovers(&self) -> Vec<String> {
@@ -423,7 +423,7 @@ mod export {
         let hook_token = token.clone();
         let error = fixture
             .export(Destination::Directory(fixture.target()))
-            .cancel_token(token.clone())
+            .cancel_token(&token)
             .on_progress(move |_progress| {
                 let remote = hook_token.clone();
                 thread::spawn(move || remote.cancel())
@@ -525,8 +525,8 @@ mod export {
         fixture.pipeline = Arc::new(Pipeline::new(Column::defaults(), BATCH_SIZE));
         let whole = Arc::new(Pipeline::new(Column::defaults(), MESSAGES));
         let expected = OwnedRecordBatchReader::new(
-            Arc::clone(&whole),
             Arc::clone(&fixture.mailbox),
+            Arc::clone(&whole),
             Selection::All,
         )
         .expect("the whole mailbox is selectable")

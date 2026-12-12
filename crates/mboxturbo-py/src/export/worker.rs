@@ -37,7 +37,7 @@ pub(super) fn run_export(
             wrapped.get().inner.clone()
         });
     let (raised_sender, raised) = mpsc::channel::<PyErr>();
-    let watched = export.cancel_token(token.clone());
+    let watched = export.cancel_token(&token);
     let armed = match settings.progress_callback(py) {
         Some(callback) => watched.on_progress(forwarding(callback, token.clone(), raised_sender)),
         None => watched,

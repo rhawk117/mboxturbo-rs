@@ -142,7 +142,7 @@ impl MailboxColumnSelection {
     }
 
     fn prepare(&self, destination: Destination, options: &MailboxExporterOptions) -> Export<'_> {
-        Export::new(&self.pipeline, &self.mailbox, destination)
+        Export::new(&self.mailbox, &self.pipeline, destination)
             .overwrite(options.overwrite_policy())
             .selection(self.core_rows())
     }

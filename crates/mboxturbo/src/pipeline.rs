@@ -413,7 +413,7 @@ mod tests {
         let (_file, mailbox) = numbered_mailbox(3);
         let mut pipeline = Pipeline::new(vec![Column::Position], 2);
         pipeline.schema = Arc::new(Schema::new(Vec::<Field>::new()));
-        let error = Export::new(&pipeline, &mailbox, Destination::Stream(Box::new(sink())))
+        let error = Export::new(&mailbox, &pipeline, Destination::Stream(Box::new(sink())))
             .selection(Selection::Positions(vec![1, 2]))
             .commit(&mut Discard)
             .expect_err("a batch that cannot be assembled fails the export");
@@ -424,7 +424,7 @@ mod tests {
     }
 
     fn whole_reader(pipeline: &Arc<Pipeline>, mailbox: &Arc<Mailbox>) -> OwnedRecordBatchReader {
-        OwnedRecordBatchReader::new(Arc::clone(pipeline), Arc::clone(mailbox), Selection::All)
+        OwnedRecordBatchReader::new(Arc::clone(mailbox), Arc::clone(pipeline), Selection::All)
             .expect("the whole mailbox is a valid selection")
     }
 
@@ -451,7 +451,7 @@ mod tests {
             held_start: 1,
         }));
         let mut reader =
-            OwnedRecordBatchReader::new(Arc::new(pipeline), Arc::clone(&mailbox), Selection::All)
+            OwnedRecordBatchReader::new(Arc::clone(&mailbox), Arc::new(pipeline), Selection::All)
                 .expect("the whole mailbox is a valid selection");
         let first = reader
             .next()
@@ -551,7 +551,7 @@ mod tests {
         let (file, mailbox) = fixed_mailbox();
         let pipeline = one_batch_altered_while_read(&file);
         let mut delivered = 0_u64;
-        let outcome = Export::new(&pipeline, &mailbox, Destination::Stream(Box::new(sink())))
+        let outcome = Export::new(&mailbox, &pipeline, Destination::Stream(Box::new(sink())))
             .on_progress(|progress| delivered = progress.messages)
             .commit(&mut Discard);
         assert!(

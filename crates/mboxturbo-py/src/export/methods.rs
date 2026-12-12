@@ -45,8 +45,8 @@ impl MailboxColumnSelection {
     ) -> PyResult<Bound<'py, PyCapsule>> {
         drop(requested_schema);
         let reader = OwnedRecordBatchReader::new(
-            Arc::clone(&self.pipeline),
             Arc::clone(&self.mailbox),
+            Arc::clone(&self.pipeline),
             self.core_rows(),
         )
         .map_err(|error| into_py_err(py, error))?;

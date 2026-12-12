@@ -210,8 +210,8 @@ body\n";
         fn batches(&self, columns: &[Column], batch_size: usize) -> Vec<RecordBatch> {
             let pipeline = Arc::new(Pipeline::new(columns.to_vec(), batch_size));
             OwnedRecordBatchReader::new(
-                Arc::clone(&pipeline),
                 Arc::clone(&self.mailbox),
+                Arc::clone(&pipeline),
                 Selection::All,
             )
             .expect("the whole mailbox is a valid selection")
@@ -221,8 +221,8 @@ body\n";
 
         fn export_parquet(&self, pipeline: &Arc<Pipeline>) -> u64 {
             Export::new(
-                pipeline,
                 &self.mailbox,
+                pipeline,
                 Destination::File(self.parquet_path()),
             )
             .commit(&mut ParquetExporter::new(Compression::Zstd))
@@ -439,8 +439,8 @@ body\n";
             DATE_MIX.len(),
         ));
         let batch = OwnedRecordBatchReader::new(
-            Arc::clone(&pipeline),
             Arc::clone(&fixture.mailbox),
+            Arc::clone(&pipeline),
             Selection::All,
         )
         .expect("the whole mailbox is selectable")
@@ -535,8 +535,8 @@ body\n";
         let pipeline = run.pipeline(vec![Column::Position]);
         run.pool().install(|| {
             OwnedRecordBatchReader::new(
-                Arc::clone(&pipeline),
                 Arc::clone(&fixture.mailbox),
+                Arc::clone(&pipeline),
                 selection.clone(),
             )
             .expect("selection is within the mailbox")
@@ -587,8 +587,8 @@ body\n";
         selection: Selection,
     ) -> OwnedRecordBatchReader {
         OwnedRecordBatchReader::new(
-            Arc::clone(pipeline),
             Arc::clone(&fixture.mailbox),
+            Arc::clone(pipeline),
             selection,
         )
         .expect("the selection is within the mailbox")
@@ -623,8 +623,8 @@ body\n";
         let pipeline = Arc::new(Pipeline::new(vec![Column::Position], 2));
         let rejected = |selection| {
             OwnedRecordBatchReader::new(
-                Arc::clone(&pipeline),
                 Arc::clone(&fixture.mailbox),
+                Arc::clone(&pipeline),
                 selection,
             )
             .expect_err("the selection reaches past the mailbox")
@@ -754,8 +754,8 @@ body\n";
             .expect("test thread pool builds");
         let first = pool.install(|| {
             let mut reader = OwnedRecordBatchReader::new(
-                Arc::clone(&pipeline),
                 Arc::clone(&fixture.mailbox),
+                Arc::clone(&pipeline),
                 Selection::All,
             )
             .expect("the whole mailbox is a valid selection");
@@ -780,8 +780,8 @@ body\n";
             None => base,
         });
         OwnedRecordBatchReader::new(
-            Arc::clone(&pipeline),
             Arc::clone(&fixture.mailbox),
+            Arc::clone(&pipeline),
             Selection::All,
         )
         .expect("the whole mailbox is a valid selection")
@@ -905,8 +905,8 @@ body\n";
             None => base,
         });
         OwnedRecordBatchReader::new(
-            Arc::clone(&pipeline),
             Arc::clone(&fixture.mailbox),
+            Arc::clone(&pipeline),
             Selection::All,
         )
         .expect("the whole mailbox is a valid selection")
@@ -1014,8 +1014,8 @@ body\n";
         ];
         let pipeline = Arc::new(Pipeline::new(columns, 8).trust(trust));
         OwnedRecordBatchReader::new(
-            Arc::clone(&pipeline),
             Arc::clone(&fixture.mailbox),
+            Arc::clone(&pipeline),
             Selection::All,
         )
         .expect("the whole mailbox is a valid selection")
@@ -1345,8 +1345,8 @@ body\n",
             None => base,
         });
         OwnedRecordBatchReader::new(
-            Arc::clone(&pipeline),
             Arc::clone(&fixture.mailbox),
+            Arc::clone(&pipeline),
             Selection::All,
         )
         .expect("the whole mailbox is a valid selection")

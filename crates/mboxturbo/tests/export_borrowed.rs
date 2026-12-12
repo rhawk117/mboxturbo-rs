@@ -64,8 +64,8 @@ mod export_borrowed {
         let pipeline = pipeline();
         let mut seen: Vec<Progress> = Vec::new();
         let summary = Export::new(
-            &pipeline,
             &mailbox,
+            &pipeline,
             Destination::Stream(Box::new(SharedBuffer(Arc::default()))),
         )
         .on_progress(|progress| seen.push(progress))
@@ -91,11 +91,11 @@ mod export_borrowed {
         let token = CancelToken::new();
         token.cancel();
         let error = Export::new(
-            &pipeline,
             &mailbox,
+            &pipeline,
             Destination::Stream(Box::new(SharedBuffer(Arc::default()))),
         )
-        .cancel_token(token)
+        .cancel_token(&token)
         .commit(&mut JsonlExporter::new())
         .expect_err("a cancelled token stops the export");
         assert!(

@@ -102,7 +102,7 @@ let january = DateBounds::new(Some(1_704_067_200), Some(1_706_745_600));
 let range = mailbox.date_range(january);
 let pipeline = Pipeline::new(Column::defaults(), 8192);
 let mut exporter = ParquetExporter::new(Compression::Zstd).batch_aligned_row_groups(8192);
-let summary = Export::new(&pipeline, &mailbox, Destination::File("inbox.parquet".into()))
+let summary = Export::new(&mailbox, &pipeline, Destination::File("inbox.parquet".into()))
     .selection(range.into())
     .commit(&mut exporter)?;
 ```

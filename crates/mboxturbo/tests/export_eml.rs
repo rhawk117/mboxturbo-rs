@@ -70,7 +70,7 @@ mod export_eml {
             pipeline: &'run Pipeline,
             destination: Destination,
         ) -> Export<'run> {
-            Export::new(pipeline, &self.mailbox, destination)
+            Export::new(&self.mailbox, pipeline, destination)
         }
 
         fn manifest(&self) -> Vec<Value> {
@@ -283,8 +283,8 @@ mod export_eml {
             let fixture = Fixture::with_messages(count);
             drop(
                 Export::new(
-                    &Pipeline::new(all_columns(), batch_size),
                     &fixture.mailbox,
+                    &Pipeline::new(all_columns(), batch_size),
                     Destination::Directory(fixture.target()),
                 )
                 .commit(&mut EmlExporter::new(count))
@@ -403,7 +403,7 @@ mod export_eml {
         let hook_token = token.clone();
         let error = fixture
             .export(&all_pipeline(), Destination::Directory(fixture.target()))
-            .cancel_token(token)
+            .cancel_token(&token)
             .on_progress(move |_progress| hook_token.cancel())
             .commit(&mut EmlExporter::new(MESSAGES))
             .expect_err("the export is cancelled");
