@@ -125,12 +125,12 @@ struct Restrictions {
 }
 
 impl Restrictions {
-    fn narrowing(&self, args: &ExportArgs, mailbox: &Mailbox) -> Result<Narrowing, Failure> {
+    fn narrowing(self, args: &ExportArgs, mailbox: &Mailbox) -> Result<Narrowing, Failure> {
         let mut narrowing = Narrowing::new();
         if !self.bounds.is_unbounded() {
             narrowing = narrowing.dates(self.bounds);
         }
-        if let Some(positions) = chosen_positions(args, &self.ranges, mailbox)? {
+        if let Some(positions) = chosen_positions(args, self.ranges, mailbox)? {
             narrowing = narrowing.positions(positions);
         }
         Ok(narrowing)
@@ -423,14 +423,12 @@ fn scan_failure(error: MboxTurboError, args: &ExportArgs, watch: &Watch) -> Fail
 
 fn chosen_positions(
     args: &ExportArgs,
-    chosen: &[Range<usize>],
+    mut ranges: Vec<Range<usize>>,
     mailbox: &Mailbox,
 ) -> Result<Option<Vec<usize>>, Failure> {
     if args.select.is_empty() && args.select_file.is_none() {
         return Ok(None);
     }
-    // `select::positions` consumes its ranges while `Restrictions` keeps `chosen` for later calls.
-    let mut ranges = chosen.to_vec();
     if let Some(path) = &args.select_file {
         ranges.extend(select_file(path)?);
         if ranges.is_empty() {

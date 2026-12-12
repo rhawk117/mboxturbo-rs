@@ -98,7 +98,7 @@ impl MailboxColumnSelection {
     #[pyo3(signature = (*filters))]
     fn filter_messages(&self, py: Python<'_>, filters: &Bound<'_, PyTuple>) -> PyResult<Self> {
         let wanted = Wanted::from_python(filters)?;
-        py.detach(|| self.narrowed_by(&wanted))
+        py.detach(|| self.narrowed_by(wanted))
             .map_err(|error| into_py_err(py, *error))
     }
 

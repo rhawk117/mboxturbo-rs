@@ -67,7 +67,7 @@ impl Wanted {
                 filter.get_type().name()?
             )));
         };
-        // Wanted outlives the Python Positions object, so it stores its own copy of the positions.
+        // Core Narrowing::positions takes ownership; the Python Positions keeps its own list.
         self.positions.push(positions.get().given().to_vec());
         Ok(())
     }
@@ -91,19 +91,19 @@ impl MailboxColumnSelection {
             })
     }
 
-    fn narrowed(&self, wanted: &Wanted) -> Result<mboxturbo::Narrowed, Box<MboxTurboError>> {
+    fn narrowed(&self, wanted: Wanted) -> Result<mboxturbo::Narrowed, Box<MboxTurboError>> {
         let mut narrowing = Narrowing::new().dates(wanted.dates.bounds());
         if let Some(rows) = self.rows.as_deref() {
             // Core Narrowing::positions takes ownership, and the selection may be read again.
             narrowing = narrowing.positions(rows.to_vec());
         }
-        for given in &wanted.positions {
-            narrowing = narrowing.positions(given.clone());
+        for given in wanted.positions {
+            narrowing = narrowing.positions(given);
         }
         Ok(narrowing.select(&self.mailbox, None)?)
     }
 
-    fn narrowed_by(&self, wanted: &Wanted) -> Result<Self, Box<MboxTurboError>> {
+    fn narrowed_by(&self, wanted: Wanted) -> Result<Self, Box<MboxTurboError>> {
         let narrowed = self.narrowed(wanted)?;
         let mut selection = self.clone();
         selection.excluded_undated = self
