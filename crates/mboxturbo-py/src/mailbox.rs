@@ -190,12 +190,9 @@ fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {
 
 /// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
 fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
-    unreadable_message(position, mailbox.len())
-}
-
-fn unreadable_message(position: usize, len: usize) -> PyErr {
     MboxTurboError::new_err(format!(
-        "message {position} of {len} could not be read from the mailbox"
+        "message {position} of {} could not be read from the mailbox",
+        mailbox.len()
     ))
 }
 
@@ -293,6 +290,10 @@ fn sidecar(mbox: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::env::temp_dir;
+    use std::fs::{remove_file, write};
+    use std::process::id;
+
     use super::*;
 
     #[test]
@@ -319,16 +320,28 @@ mod tests {
 
     #[test]
     fn a_failed_lookup_raises_mboxturbo_error_naming_the_position_and_length() {
+        let path = temp_dir().join(format!("mboxturbo-py-lookup-{}.mbox", id()));
+        write(
+            &path,
+            "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: one\n\nbody\n\n\
+             From b@example.com Mon Jan  1 00:00:00 2024\nSubject: two\n\nbody\n",
+        )
+        .expect("the fixture mbox is written to the temp dir");
+        let opened = open_mapped(&path, None);
+        remove_file(&path).expect("the fixture mbox is removed");
+        let mailbox: Shared = Arc::new(opened.expect("the two-message fixture mbox opens"));
+        assert_eq!(mailbox.len(), 2, "the fixture holds exactly two messages");
+
         Python::initialize();
         Python::attach(|py| {
-            let error = unreadable_message(7, 12);
+            let error = lookup_failed(&mailbox, 1);
             assert!(
                 error.is_instance_of::<MboxTurboError>(py),
                 "a readable position that fails is MboxTurboError, not IndexError"
             );
             let text = error.value(py).to_string();
             assert!(
-                text.contains("message 7 of 12"),
+                text.contains("message 1 of 2"),
                 "the message names the position and the mailbox length, got {text:?}"
             );
         });
