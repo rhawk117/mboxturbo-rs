@@ -2,8 +2,8 @@ use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::io::{Error, ErrorKind};
 use std::os::fd::AsRawFd as _;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
-use std::sync::{Once, OnceLock};
 use std::{hint, mem, ptr};
 
 use libc::{SA_ONSTACK, SA_SIGINFO, SIG_DFL, SIG_IGN, SIGBUS, siginfo_t};
@@ -18,7 +18,7 @@ const CLAIMED: usize = 1;
 const FREE: usize = 0;
 const LIVE: usize = 2;
 
-static INSTALL: Once = Once::new();
+static INSTALLED: OnceLock<bool> = OnceLock::new();
 static PREVIOUS: OnceLock<libc::sigaction> = OnceLock::new();
 static SLOTS: [Slot; CAPACITY] = [const { Slot::new() }; CAPACITY];
 
@@ -188,7 +188,7 @@ fn write_stderr(bytes: *const u8, len: usize) -> Result<usize, Error> {
 }
 
 pub(crate) fn register(file: &File, mapping: &[u8]) -> Registration {
-    INSTALL.call_once(install);
+    let _: &bool = INSTALLED.get_or_init(install);
     let mut message = message(file);
     let slot = if mapping.is_empty() {
         None
@@ -371,11 +371,11 @@ fn raise_pending() {
     unsafe_code,
     reason = "sigaction installs a process-wide handler and reads the action it replaces"
 )]
-fn install() {
+fn install() -> bool {
     let mut previous = default_action();
     // SAFETY: a null new action only reads the current one into `previous`.
     if unsafe { libc::sigaction(SIGBUS, ptr::null(), &raw mut previous) } != 0_i32 {
-        return;
+        return false;
     }
     // Stored before the handler is installed, so the handler always finds it.
     let _: &libc::sigaction = PREVIOUS.get_or_init(|| previous);
@@ -387,15 +387,20 @@ fn install() {
     // it had, and a truncated mapping dies without the message.
     // SAFETY: sigemptyset initialises the mask it is given.
     if unsafe { libc::sigemptyset(&raw mut action.sa_mask) } != 0_i32 {
-        return;
+        return false;
     }
     // SAFETY: sigaction copies `action`, whose handler has the SA_SIGINFO signature and lives for
     // the whole process.
     let installed = unsafe { libc::sigaction(SIGBUS, &raw const action, ptr::null_mut()) } == 0_i32;
     // A failure leaves the handler uninstalled, as with the two failures above; it can only be
-    // EINVAL for a bad signal number, so a debug build stops on it.
-    // In release a failed install leaves the previous SIGBUS behaviour and prints no line.
+    // EINVAL for a bad signal number, so a debug build stops on it. A release build records the
+    // failure for `installed`.
     debug_assert!(installed, "sigaction rejected SIGBUS");
+    installed
+}
+
+pub(crate) fn installed() -> bool {
+    matches!(INSTALLED.get(), Some(true))
 }
 
 #[expect(
@@ -458,7 +463,7 @@ mod tests {
     use std::io::{Error, ErrorKind};
     use std::slice;
 
-    use super::write_all;
+    use super::{installed, register, write_all};
 
     #[expect(
         unsafe_code,
@@ -496,6 +501,16 @@ mod tests {
             "the line is written after the interruptions"
         );
         assert_eq!(calls, 3, "each interrupted call is retried");
+    }
+
+    #[test]
+    fn registering_a_mapping_records_an_installed_handler() {
+        let file = tempfile::tempfile().expect("a temporary file opens");
+        let _registration = register(&file, b"mapped");
+        assert!(
+            installed(),
+            "a normal Unix host accepts sigaction for SIGBUS"
+        );
     }
 
     #[test]

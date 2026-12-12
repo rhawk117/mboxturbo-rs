@@ -15,7 +15,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use mboxturbo::{IndexPolicy, MailboxBuilder};
 use pyo3::IntoPyObjectExt as _;
-use pyo3::exceptions::{PyIndexError, PyOverflowError, PyResourceWarning, PyValueError};
+use pyo3::exceptions::{
+    PyIndexError, PyOverflowError, PyResourceWarning, PyRuntimeWarning, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PySlice, PyTuple};
 use rayon::prelude::*;
@@ -207,12 +209,38 @@ fn unlocked_warning(path: &Path, state: mboxturbo::LockState) -> Option<String> 
     ))
 }
 
+// The one open-time warning entry point: the lock warning, then the crash-message warning.
 fn warn_if_unlocked(py: Python<'_>, path: &Path, mailbox: &mboxturbo::Mailbox) -> PyResult<()> {
-    let Some(text) = unlocked_warning(path, mailbox.lock_state()) else {
+    if let Some(text) = unlocked_warning(path, mailbox.lock_state()) {
+        // Warned through Python so a path that cannot become a C string is still named.
+        let category = py.get_type::<MailboxLockWarning>();
+        py.import("warnings")?
+            .call_method1("warn", (text, category, 1_i32))
+            .map(drop)?;
+    }
+    warn_if_no_crash_message(py, path, mailbox)
+}
+
+fn crash_message_warning(path: &Path, state: mboxturbo::CrashMessage) -> Option<String> {
+    if !matches!(state, mboxturbo::CrashMessage::Failed) {
+        return None;
+    }
+    Some(format!(
+        "the SIGBUS handler could not be installed: if mailbox {} is truncated while it is read, \
+         the process dies without a message",
+        path.display()
+    ))
+}
+
+fn warn_if_no_crash_message(
+    py: Python<'_>,
+    path: &Path,
+    mailbox: &mboxturbo::Mailbox,
+) -> PyResult<()> {
+    let Some(text) = crash_message_warning(path, mailbox.crash_message()) else {
         return Ok(());
     };
-    // Warned through Python so a path that cannot become a C string is still named.
-    let category = py.get_type::<MailboxLockWarning>();
+    let category = py.get_type::<PyRuntimeWarning>();
     py.import("warnings")?
         .call_method1("warn", (text, category, 1))
         .map(drop)
@@ -295,6 +323,33 @@ mod tests {
     use std::process::id;
 
     use super::*;
+
+    #[test]
+    fn an_installed_or_unsupported_handler_produces_no_warning() {
+        for state in [
+            mboxturbo::CrashMessage::Installed,
+            mboxturbo::CrashMessage::Unsupported,
+        ] {
+            assert_eq!(
+                crash_message_warning(Path::new("/mail/inbox.mbox"), state),
+                None,
+                "{state:?} leaves nothing to warn about"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_handler_warns_and_names_the_mailbox_path() {
+        let text = crash_message_warning(
+            Path::new("/mail/inbox.mbox"),
+            mboxturbo::CrashMessage::Failed,
+        )
+        .expect("a failed handler must warn");
+        assert!(
+            text.contains("/mail/inbox.mbox"),
+            "the warning names the mailbox path, got {text:?}"
+        );
+    }
 
     #[test]
     fn a_held_lock_produces_no_warning() {

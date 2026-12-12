@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 
-use mboxturbo::{IndexPolicy, LockState, Mailbox, MailboxBuilder, MboxTurboError};
+use mboxturbo::{CrashMessage, IndexPolicy, LockState, Mailbox, MailboxBuilder, MboxTurboError};
 
 use crate::process::exit::Stage;
 use crate::process::failure::Failure;
@@ -33,7 +33,30 @@ pub(crate) fn open(path: &Path, index: Option<&Path>, report: Report) -> Result<
         }
     })?;
     warn_when_unlocked(&mailbox, path, report)?;
+    warn_when_no_crash_message(&mailbox, path, report)?;
     Ok(mailbox)
+}
+
+fn crash_message_line(path: &Path, state: CrashMessage, report: Report) -> Option<String> {
+    if state != CrashMessage::Failed || report != Report::Text {
+        return None;
+    }
+    Some(format!(
+        "mboxturbo: warning: the SIGBUS handler could not be installed; if {} is truncated while \
+         it is read, the process dies without a message\n",
+        path.display()
+    ))
+}
+
+fn warn_when_no_crash_message(
+    mailbox: &Mailbox,
+    path: &Path,
+    report: Report,
+) -> Result<(), Failure> {
+    if let Some(line) = crash_message_line(path, mailbox.crash_message(), report) {
+        stdio::write_err(line.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn unlocked_line(path: &Path, state: LockState, report: Report) -> Option<String> {
@@ -66,6 +89,42 @@ mod tests {
     use super::*;
 
     const MAILBOX: &str = "/mail/inbox.mbox";
+
+    #[test]
+    fn a_failed_handler_prints_one_line_naming_the_mailbox_in_text_mode() {
+        let line = crash_message_line(Path::new(MAILBOX), CrashMessage::Failed, Report::Text)
+            .expect("text mode warns about a failed handler");
+        assert!(
+            line.contains(MAILBOX),
+            "the warning names the mailbox path, got {line:?}"
+        );
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "exactly one newline-terminated line, got {line:?}"
+        );
+        assert!(line.ends_with('\n'), "the line is newline-terminated");
+    }
+
+    #[test]
+    fn a_failed_handler_prints_nothing_under_json() {
+        assert_eq!(
+            crash_message_line(Path::new(MAILBOX), CrashMessage::Failed, Report::Events),
+            None,
+            "the event stream keeps stderr free of the text warning"
+        );
+    }
+
+    #[test]
+    fn an_installed_or_unsupported_handler_prints_nothing() {
+        for state in [CrashMessage::Installed, CrashMessage::Unsupported] {
+            assert_eq!(
+                crash_message_line(Path::new(MAILBOX), state, Report::Text),
+                None,
+                "{state:?} leaves nothing to warn about"
+            );
+        }
+    }
 
     #[test]
     fn an_unsupported_lock_prints_one_line_naming_the_mailbox_in_text_mode() {

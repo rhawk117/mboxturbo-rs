@@ -74,8 +74,8 @@ pub use export::{CancelToken, Exporter, Progress};
 pub use filter::{DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod};
 pub use index::{BlockSize, Fingerprint, IndexBytes, MessageIndexView};
 pub use mailbox::{
-    BoundaryCheck, DateRange, IndexOrigin, IndexPolicy, IndexSource, LockState, Mailbox,
-    MailboxBuilder, ParsedBatch,
+    BoundaryCheck, CrashMessage, DateRange, IndexOrigin, IndexPolicy, IndexSource, LockState,
+    Mailbox, MailboxBuilder, ParsedBatch,
 };
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{Address, Attachment, MboxMessage, Timestamp};

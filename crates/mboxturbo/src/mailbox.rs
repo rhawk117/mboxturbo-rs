@@ -20,10 +20,27 @@ use crate::error::MboxTurboError;
 use crate::index::{BlockSize, Cursor, Fingerprint, MessageIndex, MessageIndexView};
 use crate::mapped_file::{Advice, MappedFile};
 use crate::message::MboxMessage;
+#[cfg(unix)]
+use crate::sigbus;
 
 const SEPARATOR: &[u8; 5] = b"From ";
 
 const SEPARATOR_AFTER_LINE: &[u8; 6] = b"\nFrom ";
+
+/// Whether the one-line message printed when a mapped mailbox is truncated can be relied on.
+///
+/// Read through [`Mailbox::crash_message`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CrashMessage {
+    /// Installing the handler failed, so such a fault kills the process without the line.
+    Failed,
+    /// The SIGBUS handler is installed: a fault on a truncated mapping prints one line naming the
+    /// mailbox before the process dies.
+    Installed,
+    /// The target has no SIGBUS handler, so there is no message to rely on and nothing failed.
+    Unsupported,
+}
 
 pub(crate) struct Row<'bytes> {
     bytes: &'bytes [u8],
@@ -251,6 +268,33 @@ impl Mailbox {
         let inside = span?;
         self.trusted(inside, None)
             .or_else(|| self.rebuilt(position))
+    }
+
+    /// Whether the process-wide handler that turns a SIGBUS from a truncated mapping into one
+    /// line naming the mailbox is installed. The handler is installed once, when the first mailbox
+    /// maps its file, and stays for the life of the process. [`CrashMessage::Failed`] means the
+    /// handler could not be installed, so a truncated file kills the process by SIGBUS without the
+    /// line; the open still succeeded and reads are unaffected until the file is truncated.
+    /// [`CrashMessage::Unsupported`] is the value on targets that have no such handler (every
+    /// target but Unix), where it is never a failure.
+    #[must_use]
+    #[expect(
+        clippy::unused_self,
+        reason = "the handler is process-wide; the receiver ties the question to an open mailbox"
+    )]
+    pub fn crash_message(&self) -> CrashMessage {
+        #[cfg(unix)]
+        {
+            if sigbus::installed() {
+                CrashMessage::Installed
+            } else {
+                CrashMessage::Failed
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            CrashMessage::Unsupported
+        }
     }
 
     /// Unix seconds of the Date header of the message at `position`, as the index recorded it,
