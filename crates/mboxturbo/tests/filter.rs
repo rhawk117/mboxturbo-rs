@@ -527,6 +527,33 @@ Subject: m{index}\n{flag}\nbody\n\n"
     }
 
     #[test]
+    fn an_unnarrowed_selection_has_no_positions_to_list() {
+        let fixture = Fixture::with(MESSAGES);
+        let narrowed = Narrowing::new()
+            .select(&fixture.mailbox, None)
+            .expect("nothing narrows, so nothing can be out of range");
+        assert_eq!(
+            narrowed.into_positions(),
+            None,
+            "None means every message is kept"
+        );
+    }
+
+    #[test]
+    fn a_position_selection_lists_its_positions_ascending_and_distinct() {
+        let fixture = Fixture::with(MESSAGES);
+        let narrowed = Narrowing::new()
+            .positions(vec![4, 1, 4, 2])
+            .select(&fixture.mailbox, None)
+            .expect("every position is in range");
+        assert_eq!(
+            narrowed.into_positions(),
+            Some(vec![1, 2, 4]),
+            "the given order and repeat are gone"
+        );
+    }
+
+    #[test]
     fn repeated_position_calls_keep_only_the_overlap_in_ascending_order() {
         let fixture = Fixture::with(MESSAGES);
         let narrowed = Narrowing::new()

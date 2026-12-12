@@ -287,13 +287,13 @@ pub struct Narrowed {
 }
 
 impl Narrowed {
-    /// The kept positions, ascending and without repeats; `None` when nothing narrowed, so
-    /// every message is kept.
+    /// `None` when every message is kept; otherwise the kept positions, ascending, each once.
     #[must_use]
     pub fn into_positions(self) -> Option<Vec<usize>> {
         match self.selection {
             Selection::All => None,
             Selection::Positions(positions) => Some(positions),
+            // `select` never yields ranges, but `Selection` is matched exhaustively in core.
             Selection::Ranges(ranges) => {
                 let mut positions: Vec<usize> = ranges.into_iter().flatten().collect();
                 positions.sort_unstable();
@@ -504,7 +504,7 @@ mod tests {
 
     use tempfile::NamedTempFile;
 
-    use super::{Filter, Narrowing, Predicate, SCAN_CHUNK};
+    use super::{Filter, Narrowed, Narrowing, Predicate, SCAN_CHUNK, Selection};
     use crate::error::{MailboxChange, MboxTurboError};
     use crate::export::CancelToken;
     use crate::mailbox::Mailbox;
@@ -732,6 +732,20 @@ mod tests {
             windows.try_iter().count(),
             1,
             "no window started after the one that was scanned when the token was cancelled"
+        );
+    }
+
+    #[test]
+    fn ranges_flatten_into_ascending_distinct_positions() {
+        let narrowed = Narrowed {
+            count: 5,
+            excluded_undated: None,
+            selection: Selection::Ranges(vec![4..6, 0..2, 1..3]),
+        };
+        assert_eq!(
+            narrowed.into_positions(),
+            Some(vec![0, 1, 2, 4, 5]),
+            "ranges in any order and overlap become sorted distinct positions"
         );
     }
 }
