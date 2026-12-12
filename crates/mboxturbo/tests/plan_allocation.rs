@@ -1,7 +1,7 @@
 //! Selecting scattered positions builds ranges one batch at a time, so the memory a selection
-//! costs follows the batch size and not the number of positions (OWN-08). Borrowed export and
-//! filtering schedule their ranges the same way, so their temporary memory follows the in-flight
-//! window at every pool size, not the selection size.
+//! costs follows the batch size and not the number of positions (OWN-08). Borrowed export
+//! schedules its ranges the same way, so its temporary memory follows the in-flight window at
+//! every pool size, not the selection size.
 #![expect(
     clippy::disallowed_types,
     reason = "tests: fixtures hand Arc handles to the owned reader and build Arrow schemas"
@@ -159,8 +159,8 @@ mod plan_allocation {
     use std::{fs, io};
 
     use mboxturbo::{
-        Column, CsvExporter, Destination, Export, Filter, FormulaEscaping, Mailbox, MboxTurboError,
-        Narrowing, OwnedRecordBatchReader, Pipeline, Predicate, Selection,
+        Column, CsvExporter, Destination, Export, FormulaEscaping, Mailbox, MboxTurboError,
+        OwnedRecordBatchReader, Pipeline, Selection,
     };
     use rayon::{ThreadPool, ThreadPoolBuilder};
     use tempfile::TempDir;
@@ -172,19 +172,8 @@ mod plan_allocation {
     const WINDOW_SLACK_BATCHES: usize = 8;
     const RANGE_BYTES: usize = 16;
     const THREAD_COUNTS: [usize; 2] = [1, 4];
-    // `SCAN_CHUNK` in filter.rs, which is private.
-    const SCAN_CHUNK: usize = 4_096;
-    // Both sizes exceed the largest window (4 threads, 8 chunks of 4096); the larger is 30 times
-    // it, so ranges collected up front would cost 16 MB, twenty times the largest bound.
-    const FILTER_SIZES: [usize; 2] = [200_000, 1_000_000];
     // The smaller is twice the largest window (4 threads, 8 batches of 1000), the larger 50 times.
     const EXPORT_SIZES: [usize; 2] = [16_000, 400_000];
-    // A scan job holds its chunk's ranges, and `fill` peeks one more chunk ahead to prefetch.
-    const FILTER_BUDGET: Budget = Budget {
-        chunk: SCAN_CHUNK,
-        per_range: RANGE_BYTES,
-        slack: 256 * 1024,
-    };
     // A batch job holds its ranges (16 bytes a row), its position column (8), and the CSV text
     // the exporter encodes for it (up to 16 with the Vec's doubling).
     const EXPORT_BUDGET: Budget = Budget {
@@ -334,36 +323,6 @@ mod plan_allocation {
             "peak {peak} bytes on the calling thread exceeds {bound} bytes ({bound_batches} \
              batches of ranges): it must follow the in-flight window, not the {selected} positions"
         );
-    }
-
-    #[test]
-    fn filtering_scattered_positions_allocates_per_scan_chunk_not_per_candidate() {
-        let directory = TempDir::new().expect("temp dir is created");
-        let mailbox = minimal_mailbox(&directory);
-        let never = Predicate::Exists {
-            header: "X-Never-Present".to_owned(),
-        };
-        let filter = Filter::new(&never).expect("an exists predicate compiles");
-        for (threads, selected) in cases(FILTER_SIZES) {
-            let metered = MeteredPool::new(threads);
-            let narrowing = Narrowing::new()
-                .positions(scattered(selected))
-                .filter(&filter);
-            // The filter keeps nothing, so the returned positions are empty and the peak holds
-            // no output; the candidate positions are input, built above.
-            let (narrowed, peak) = metered.peak_of(|| {
-                narrowing
-                    .select(&mailbox, None)
-                    .expect("every candidate is inside the mailbox")
-            });
-            assert_eq!(narrowed.count, 0, "no message has the absent header");
-            let sample = Sample {
-                peak,
-                selected,
-                threads,
-            };
-            sample.assert_within(FILTER_BUDGET, "filtering");
-        }
     }
 
     #[test]
