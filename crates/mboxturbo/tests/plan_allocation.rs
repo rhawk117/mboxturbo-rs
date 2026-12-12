@@ -210,16 +210,16 @@ mod plan_allocation {
     }
 
     impl Sample {
-        fn assert_within(self, budget: Budget, what: &str) {
+        fn assert_within(self) {
             let Self {
                 peak,
                 selected,
                 threads,
             } = self;
-            let bound = budget.bytes(threads);
+            let bound = EXPORT_BUDGET.bytes(threads);
             assert!(
                 peak <= bound,
-                "{what} of {selected} positions on {threads} threads peaked at {peak} temporary \
+                "exporting of {selected} positions on {threads} threads peaked at {peak} temporary \
                  bytes, over the {bound} bytes the in-flight window allows: temporary memory must \
                  follow the window, not the selection"
             );
@@ -260,10 +260,12 @@ mod plan_allocation {
     }
 
     // Every pool size paired with every selection size, as (threads, selected).
-    fn cases(sizes: [usize; 2]) -> impl Iterator<Item = (usize, usize)> {
-        THREAD_COUNTS
-            .into_iter()
-            .flat_map(move |threads| sizes.into_iter().map(move |selected| (threads, selected)))
+    fn cases() -> impl Iterator<Item = (usize, usize)> {
+        THREAD_COUNTS.into_iter().flat_map(|threads| {
+            EXPORT_SIZES
+                .into_iter()
+                .map(move |selected| (threads, selected))
+        })
     }
 
     fn scattered(selected: usize) -> Vec<usize> {
@@ -330,7 +332,7 @@ mod plan_allocation {
         let directory = TempDir::new().expect("temp dir is created");
         let mailbox = minimal_mailbox(&directory);
         let pipeline = Pipeline::new(vec![Column::Position], BATCH_SIZE);
-        for (threads, selected) in cases(EXPORT_SIZES) {
+        for (threads, selected) in cases() {
             let metered = MeteredPool::new(threads);
             // The CSV goes to a sink that keeps nothing, so the peak holds no output; the
             // selection and the export are input, built before the baseline.
@@ -352,7 +354,7 @@ mod plan_allocation {
                 selected,
                 threads,
             };
-            sample.assert_within(EXPORT_BUDGET, "exporting");
+            sample.assert_within();
         }
     }
 

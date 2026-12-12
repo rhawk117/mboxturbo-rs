@@ -3,7 +3,7 @@ use mboxturbo_headers::{
     parse_authentication_results, parse_received_hops,
 };
 
-pub(crate) const AUTHENTICATION_RESULTS: &str = "authentication-results";
+const AUTHENTICATION_RESULTS: &str = "authentication-results";
 
 pub(crate) const RECEIVED: &str = "received";
 

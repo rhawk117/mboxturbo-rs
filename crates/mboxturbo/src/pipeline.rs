@@ -6,7 +6,7 @@
 
 mod builders;
 mod owned_reader;
-pub(crate) mod scoped;
+mod scoped;
 mod stream;
 
 use std::fmt::Debug;
