@@ -45,12 +45,6 @@ impl<'run> Run<'run> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Settings<'run> {
-    pipeline: &'run Pipeline,
-    run: Run<'run>,
-}
-
 #[derive(Debug)]
 pub(crate) struct Schedule<'run> {
     chunk: usize,
@@ -79,14 +73,15 @@ enum Chosen {
 #[derive(Debug)]
 pub struct Extraction<'run> {
     chosen: Chosen,
-    settings: Settings<'run>,
+    pipeline: &'run Pipeline,
+    run: Run<'run>,
 }
 
 impl<'run> Extraction<'run> {
     /// Stops the extraction once `token` is cancelled, after the batches already running finish.
     #[must_use]
     pub const fn cancel_token(mut self, token: &'run CancelToken) -> Self {
-        self.settings.run.cancel = Some(token);
+        self.run.cancel = Some(token);
         self
     }
 
@@ -106,9 +101,13 @@ impl<'run> Extraction<'run> {
     where
         Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
     {
-        let Settings { pipeline, run } = self.settings;
+        let Self {
+            chosen,
+            pipeline,
+            run,
+        } = self;
         let mailbox = run.mailbox;
-        let plan = match self.chosen {
+        let plan = match chosen {
             Chosen::Plan(plan) => plan,
             Chosen::Selection(selection) => selection.plan(mailbox.len())?,
         };
@@ -129,10 +128,8 @@ impl<'run> Extraction<'run> {
     pub const fn new(mailbox: &'run Mailbox, pipeline: &'run Pipeline) -> Self {
         Self {
             chosen: Chosen::Selection(Selection::All),
-            settings: Settings {
-                pipeline,
-                run: Run::new(None, mailbox),
-            },
+            pipeline,
+            run: Run::new(None, mailbox),
         }
     }
 
