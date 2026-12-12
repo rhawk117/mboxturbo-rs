@@ -376,6 +376,7 @@ mod tests {
         html_body, joined, micros, text_body,
     };
     use crate::columns::Column;
+    use crate::mailbox::Row;
     use crate::message::fields;
     use crate::message::fields::Mail;
     use crate::message::record::Record;
@@ -537,7 +538,15 @@ Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filen
 
     fn built(column: &Column, raw: &[u8]) -> ArrayRef {
         let mail = parse(raw);
-        let record = Record::new(0, 0..raw.len(), raw).with_mail(Some(&mail));
+        let record = Record::new(
+            Row {
+                position: 0,
+                span: 0..raw.len(),
+                bytes: raw,
+            },
+            Some(&mail),
+            None,
+        );
         let mut builder = column_builder(column, 1);
         builder.append(&record);
         builder.finish().expect("fixture column finishes")

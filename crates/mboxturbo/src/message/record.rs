@@ -6,6 +6,7 @@ use arrow_array::ArrayRef;
 use arrow_schema::ArrowError;
 use mboxturbo_headers::TrustSet;
 
+use crate::mailbox::Row;
 use crate::message::Timestamp;
 use crate::message::fields::{self, Mail};
 
@@ -33,14 +34,18 @@ impl<'mail> Record<'mail> {
         self.mail
     }
 
-    pub(crate) const fn new(position: usize, span: Range<usize>, raw: &'mail [u8]) -> Self {
+    pub(crate) const fn new(
+        row: Row<'mail>,
+        mail: Option<&'mail Mail<'mail>>,
+        trust: Option<&'mail TrustSet>,
+    ) -> Self {
         Self {
             date: OnceCell::new(),
-            mail: None,
-            position,
-            raw,
-            span,
-            trust: None,
+            mail,
+            position: row.position,
+            raw: row.bytes,
+            span: row.span,
+            trust,
         }
     }
 
@@ -58,15 +63,5 @@ impl<'mail> Record<'mail> {
 
     pub(crate) const fn trust(&self) -> Option<&'mail TrustSet> {
         self.trust
-    }
-
-    pub(crate) const fn with_mail(mut self, mail: Option<&'mail Mail<'mail>>) -> Self {
-        self.mail = mail;
-        self
-    }
-
-    pub(crate) const fn with_trust(mut self, trust: Option<&'mail TrustSet>) -> Self {
-        self.trust = trust;
-        self
     }
 }
