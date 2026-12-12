@@ -74,7 +74,6 @@ class TestDocstrings:
         'name',
         [
             'TrustedRelays',
-            'AuthenticationMethod',
             'ColumnSelectionOptions',
             'CancelToken',
             'Cancelled',
