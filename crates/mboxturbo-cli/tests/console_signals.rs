@@ -72,7 +72,11 @@ mod console_signals {
             )
             .expect("a message is written");
         }
-        file.flush().expect("the mailbox is flushed");
+        // The CLI opens the mailbox with a read-only share mode, which a live write handle refuses.
+        drop(
+            file.into_inner()
+                .expect("the mailbox is flushed and closed"),
+        );
         let out = dir.path().join("out");
         fs::create_dir_all(&out).expect("the output directory is created");
         let target = out.join("out.parquet");

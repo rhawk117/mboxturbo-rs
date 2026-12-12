@@ -355,6 +355,10 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::borrow::Cow;
     use std::iter;
@@ -372,6 +376,7 @@ mod tests {
         html_body, joined, micros, text_body,
     };
     use crate::columns::Column;
+    use crate::mailbox::Row;
     use crate::message::fields;
     use crate::message::fields::Mail;
     use crate::message::record::Record;
@@ -533,7 +538,7 @@ Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filen
 
     fn built(column: &Column, raw: &[u8]) -> ArrayRef {
         let mail = parse(raw);
-        let record = Record::new(0, 0..raw.len(), raw, Some(&mail));
+        let record = Record::new(Row::new(0, 0..raw.len(), raw), Some(&mail), None);
         let mut builder = column_builder(column, 1);
         builder.append(&record);
         builder.finish().expect("fixture column finishes")

@@ -2,6 +2,8 @@
 # Interleaved A/B of a bench: a git-archive copy of REF against the working tree.
 # Usage: scripts/bench-ab.sh [REF] [ROUNDS] [BENCH]   (defaults: main, 3, export)
 # BENCH is export or index; index runs REF's own benches/index.rs and prints the index rows.
+# The ab:api block of benches/export.rs: HEAD uses the working tree's; REF uses its own when its
+# bench has the markers, else scripts/ab/export_main.rs when it lacks src/export.rs, else HEAD's.
 # MBOXTURBO_BENCH_MESSAGES and MBOXTURBO_BENCH_SEED size the shared fixture.
 
 set -euo pipefail
@@ -28,11 +30,19 @@ case ${BENCH} in
     ;;
 esac
 
+# How many lines of FILE open with the ab marker MARKER, matched as the awk programs below match
+# it: the ab:api markers at column 0, the ab:new markers after optional indentation.
+marker_count() {
+  local file=$1 marker=$2 indent=
+  [[ ${marker} == ab:new* ]] && indent=' *'
+  grep -c "^${indent}// ${marker}" "${file}" || true
+}
+
 if [[ ${BENCH} == export ]]; then
   for marker in 'ab:api begin' 'ab:api end' 'ab:new begin' 'ab:new end'; do
-    count=$(grep -c "^ *// ${marker}" "${ROOT}/crates/mboxturbo/benches/export.rs" || true)
+    count=$(marker_count "${ROOT}/crates/mboxturbo/benches/export.rs" "${marker}")
     if ((count != 1)); then
-      log::error "crates/mboxturbo/benches/export.rs must contain '// ${marker}' exactly once"
+      log::error "HEAD (working tree) crates/mboxturbo/benches/export.rs has '// ${marker}' ${count} times, expected exactly once"
       exit 2
     fi
   done
@@ -101,7 +111,34 @@ cp "${ROOT}/${BENCH_COMMON}/mod.rs" "${WORK}/ref/${BENCH_COMMON}/mod.rs"
 if [[ ${BENCH} == index ]]; then
   :
 elif git -C "${ROOT}" cat-file -e "${REF}:crates/mboxturbo/src/export.rs" 2>/dev/null; then
-  strip_new <"${ROOT}/${BENCH_SRC}" >"${WORK}/ref/${BENCH_SRC}"
+  ref_markers=0
+  if git -C "${ROOT}" show "${REF}:${BENCH_SRC}" 2>/dev/null >"${WORK}/ref-bench.rs"; then
+    begin=$(marker_count "${WORK}/ref-bench.rs" 'ab:api begin')
+    end=$(marker_count "${WORK}/ref-bench.rs" 'ab:api end')
+    if ((begin == 0 && end == 0)); then
+      ref_markers=0
+    elif ((begin == 1 && end == 1)); then
+      ref_markers=1
+    else
+      log::error "${REF} ${BENCH_SRC} has '// ab:api begin' ${begin} times and '// ab:api end' ${end} times, expected none or exactly once each"
+      exit 2
+    fi
+  fi
+  if ((ref_markers == 1)); then
+    # REF's bench has its own API block: swap it in for HEAD's, which may call a newer API.
+    awk '
+      /^\/\/ ab:api begin/ { inblock = 1; next }
+      /^\/\/ ab:api end/ { inblock = 0; next }
+      inblock { print }
+    ' "${WORK}/ref-bench.rs" >"${WORK}/ref-api.rs"
+    awk -v ref_side="${WORK}/ref-api.rs" '
+      /^\/\/ ab:api begin/ { print; while ((getline line < ref_side) > 0) print line; skip = 1; next }
+      /^\/\/ ab:api end/ { skip = 0 }
+      !skip { print }
+    ' "${ROOT}/${BENCH_SRC}" | strip_new >"${WORK}/ref/${BENCH_SRC}"
+  else
+    strip_new <"${ROOT}/${BENCH_SRC}" >"${WORK}/ref/${BENCH_SRC}"
+  fi
 else
   # REF lacks the export driver the bench's API block calls: give REF's copy the block in
   # scripts/ab/export_main.rs, which calls write_parquet instead.

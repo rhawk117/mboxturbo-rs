@@ -164,6 +164,10 @@ pub(crate) fn write_stream(staged: &mut Staged, bytes: &[u8]) -> Result<u64, Mbo
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 pub(crate) mod fixtures {
     use std::sync::Arc;
 
@@ -249,6 +253,10 @@ pub(crate) mod fixtures {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::sync::Arc;
 

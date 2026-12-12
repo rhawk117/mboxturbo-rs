@@ -21,6 +21,8 @@ arrow-array = { version = "60.1", features = ["ffi"] }
 arrow-schema = "60.1"
 mboxturbo = { path = "../mboxturbo" }
 pyo3 = "0.30.1"
+rayon = "1.12.0"
+self_cell = "1.3.0"
 
 [lints]
 workspace = true

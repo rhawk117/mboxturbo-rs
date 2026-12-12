@@ -12,7 +12,7 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::extract;
-    use crate::Mailbox;
+    use crate::{Mailbox, test_open};
 
     const FOLDED: &[u8] = b"From a\nDate: Mon, 01 Jan 2024\n 12:00:00 +0000\nSubject: s\n\nb\n";
     const LOWER: &[u8] = b"From a\ndAtE: Mon, 01 Jan 2024 12:00:00 -0500\n\nb\n";
@@ -31,7 +31,7 @@ mod tests {
         for message in messages {
             file.write_all(message).expect("fixture is written");
         }
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         (file, mailbox)
     }
 

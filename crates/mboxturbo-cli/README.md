@@ -56,7 +56,7 @@ These flags are accepted before or after the subcommand.
 | Flag | Meaning |
 |------|---------|
 | `--json` | Write a versioned JSON Lines event stream on standard output instead of human text. See [JSON events](#json-events). |
-| `-q`, `--quiet` | Print no progress bar, summary line or index note on standard error. Errors still print. `--json` implies it. |
+| `-q`, `--quiet` | Print no progress bar, summary line or index note on standard error. Errors and the warning that an input could not be locked still print. `--json` implies it. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the version. |
 
@@ -296,10 +296,13 @@ $ mboxturbo export mail.mbox --format jsonl --columns position,verdict_dmarc -o 
 | 65 | Corrupt or stale index. |
 | 66 | The mailbox does not exist. |
 | 73 | The export target exists and `--overwrite` was not given, or `--overwrite` may not replace it: it is of the other kind (file or directory) or a directory with no `manifest.jsonl` that is not empty. |
-| 74 | Any other I/O error, including a path not found after the mailbox is open, such as a missing output directory. |
+| 74 | Any other I/O error, including a path not found after the mailbox is open, such as a missing output directory, or an input that changed while it was read. |
+| 75 | The input is locked by a writer, as a mail delivery agent does while it writes; try again once the writer is done. |
 | 129 | Interrupted by SIGHUP. |
 | 130 | Interrupted by SIGINT (Ctrl-C), or cancelled with no signal. |
 | 143 | Interrupted by SIGTERM. |
+
+An input that changed while it was read exits 74, and an input locked by a writer exits 75. A file truncated in the middle of a read cannot exit with a code: the process prints `mboxturbo: <path> was truncated or could not be read while it was being read; the process cannot continue` and ends by SIGBUS.
 
 <!-- Source: crates/mboxturbo-cli/src/main.rs (module docs) and crates/mboxturbo-cli/src/process/exit.rs; tests in crates/mboxturbo-cli/tests/export.rs, show_info.rs and json.rs. -->
 

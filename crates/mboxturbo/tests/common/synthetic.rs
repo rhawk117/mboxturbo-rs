@@ -32,12 +32,9 @@ const FIRST_UNIX_SECONDS: u64 = 1_422_958_272;
 const LINE_BYTES: usize = 72;
 const JITTER_SECONDS: u64 = 120;
 
-/// What to generate: `messages` messages from the PRNG stream started by `seed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Spec {
-    /// Number of messages written.
     pub messages: u64,
-    /// Seed of the splitmix64 stream; equal specs produce byte-identical files.
     pub seed: u64,
 }
 
@@ -50,20 +47,14 @@ impl Default for Spec {
     }
 }
 
-/// What [`generate`] wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Summary {
-    /// File length in bytes.
     pub bytes: u64,
-    /// Messages that carry a `Date:` header.
     pub dated: u64,
-    /// Positions of the messages that carry a `Date:` header, in file order.
     pub dated_positions: Vec<u64>,
-    /// Messages written, equal to the separator count a scan finds.
     pub messages: u64,
 }
 
-/// Calendar fields of a Unix timestamp, with English day and month abbreviations.
 struct Civil {
     day: u64,
     hour: u64,
@@ -75,7 +66,6 @@ struct Civil {
 }
 
 impl Civil {
-    /// Splits Unix seconds into proleptic Gregorian fields.
     fn from_unix(seconds: u64) -> Self {
         let days = seconds / 86_400;
         let (year, month, day) = mboxturbo_headers::civil_from_days(days.cast_signed());
@@ -91,7 +81,6 @@ impl Civil {
     }
 }
 
-/// Splitmix64 pseudo-random stream; equal seeds give equal draws.
 struct Rng {
     state: u64,
 }
@@ -113,35 +102,65 @@ impl Rng {
         mixed ^ (mixed >> 31)
     }
 
-    /// A standard normal draw by the Box-Muller transform.
     fn normal(&mut self) -> f64 {
         let radius = (-2.0 * self.unit().ln()).sqrt();
         radius * (TAU * self.unit()).cos()
     }
 
-    /// A uniform draw in (0, 1].
     fn unit(&mut self) -> f64 {
         let [first, second, third, fourth, ..] = self.next_u64().to_le_bytes();
         (f64::from(u32::from_le_bytes([first, second, third, fourth])) + 1.0) / 4_294_967_297.0
     }
 }
 
-/// A file name that encodes the spec, such as `synthetic-10000-1.mbox`.
-/// A file name that encodes the spec, such as `synthetic-10000-1.mbox`.
+struct Generator {
+    message: Vec<u8>,
+    rng: Rng,
+}
+
+impl Generator {
+    fn build_message(&mut self, number: u64, utc: Option<u64>) -> io::Result<()> {
+        let Self { message: out, rng } = self;
+        out.clear();
+        let target = sample_size(rng);
+        out.extend_from_slice(
+            format!("From sender{number}@example.com {}\n", asctime(utc)).as_bytes(),
+        );
+        out.extend_from_slice(
+            format!("From: Sender {number} <sender{number}@example.com>\n").as_bytes(),
+        );
+        out.extend_from_slice(b"To: reader@example.org\n");
+        out.extend_from_slice(format!("Subject: synthetic message {number}\n").as_bytes());
+        out.extend_from_slice(format!("Message-ID: <{number}@synthetic.example.com>\n").as_bytes());
+        if let Some(seconds) = utc {
+            let offset = zone(rng);
+            out.extend_from_slice(format!("Date: {}\n", rfc2822(seconds, offset)).as_bytes());
+        }
+        out.push(b'\n');
+        let body = usize::try_from(target)
+            .map_err(io::Error::other)?
+            .saturating_sub(out.len());
+        push_body(out, rng, body);
+        out.push(b'\n');
+        Ok(())
+    }
+
+    const fn new(seed: u64) -> Self {
+        Self {
+            message: Vec::new(),
+            rng: Rng::new(seed),
+        }
+    }
+}
+
 pub(crate) fn file_name(spec: &Spec) -> String {
     format!("synthetic-{}-{}.mbox", spec.messages, spec.seed)
 }
 
-/// Writes the mailbox for `spec` to `path`, one message at a time through a buffered writer.
-///
-/// # Errors
-///
-/// Returns the I/O error from creating, writing or flushing the file.
 pub(crate) fn generate(path: &Path, spec: &Spec) -> io::Result<Summary> {
     let mut out = BufWriter::new(File::create(path)?);
-    let mut rng = Rng::new(spec.seed);
+    let mut generator = Generator::new(spec.seed);
     let mut clock = FIRST_UNIX_SECONDS;
-    let mut message = Vec::new();
     let mut summary = Summary {
         messages: 0,
         bytes: 0,
@@ -149,12 +168,12 @@ pub(crate) fn generate(path: &Path, spec: &Spec) -> io::Result<Summary> {
         dated_positions: Vec::new(),
     };
     for number in 0..spec.messages {
-        clock = clock.saturating_add(60 + rng.below(600));
-        let dated = rng.below(UNDATED_ONE_IN) != 0;
-        let shown = clock.saturating_add(rng.below(JITTER_SECONDS + 1));
-        message.clear();
-        build_message(&mut message, &mut rng, number, dated.then_some(shown))?;
-        out.write_all(&message)?;
+        clock = clock.saturating_add(60 + generator.rng.below(600));
+        let dated = generator.rng.below(UNDATED_ONE_IN) != 0;
+        let shown = clock.saturating_add(generator.rng.below(JITTER_SECONDS + 1));
+        generator.build_message(number, dated.then_some(shown))?;
+        let message = &generator.message;
+        out.write_all(message)?;
         summary.messages = summary.messages.saturating_add(1);
         summary.dated = summary.dated.saturating_add(u64::from(dated));
         if dated {
@@ -168,33 +187,6 @@ pub(crate) fn generate(path: &Path, spec: &Spec) -> io::Result<Summary> {
     Ok(summary)
 }
 
-fn build_message(
-    out: &mut Vec<u8>,
-    rng: &mut Rng,
-    number: u64,
-    utc: Option<u64>,
-) -> io::Result<()> {
-    let target = sample_size(rng);
-    out.extend_from_slice(format!("From sender{number}@example.com {}\n", asctime(utc)).as_bytes());
-    out.extend_from_slice(
-        format!("From: Sender {number} <sender{number}@example.com>\n").as_bytes(),
-    );
-    out.extend_from_slice(b"To: reader@example.org\n");
-    out.extend_from_slice(format!("Subject: synthetic message {number}\n").as_bytes());
-    out.extend_from_slice(format!("Message-ID: <{number}@synthetic.example.com>\n").as_bytes());
-    if let Some(seconds) = utc {
-        let offset = zone(rng);
-        out.extend_from_slice(format!("Date: {}\n", rfc2822(seconds, offset)).as_bytes());
-    }
-    out.push(b'\n');
-    let body = usize::try_from(target)
-        .map_err(io::Error::other)?
-        .saturating_sub(out.len());
-    push_body(out, rng, body);
-    out.push(b'\n');
-    Ok(())
-}
-
 const fn zone(rng: &mut Rng) -> i64 {
     match rng.below(5) {
         0 => 0,
@@ -205,7 +197,6 @@ const fn zone(rng: &mut Rng) -> i64 {
     }
 }
 
-/// Appends about `bytes` bytes of lowercase filler lines, none of which can start with `From `.
 fn push_body(out: &mut Vec<u8>, rng: &mut Rng, bytes: usize) {
     let end = out.len().saturating_add(bytes);
     while out.len() < end {
@@ -225,7 +216,6 @@ const fn filler(byte: u8) -> u8 {
     if value < 26 { b'a' + value } else { b' ' }
 }
 
-/// Draws a message size in bytes: log-normal, with the occasional 256 KB to 4 MB outlier.
 fn sample_size(rng: &mut Rng) -> u64 {
     if rng.below(OUTLIER_ONE_IN) == 0 {
         return OUTLIER_MIN_BYTES.saturating_add(rng.below(OUTLIER_SPAN_BYTES));
@@ -238,7 +228,6 @@ const fn to_bytes(size: f64) -> u64 {
     size as u64
 }
 
-/// `Tue Feb  3 10:11:12 2015`-style text for the separator line; undated messages get the epoch.
 fn asctime(utc: Option<u64>) -> String {
     let civil = Civil::from_unix(utc.unwrap_or(0));
     format!(
@@ -247,7 +236,6 @@ fn asctime(utc: Option<u64>) -> String {
     )
 }
 
-/// `Tue, 03 Feb 2015 10:11:12 +0000`-style header value for `utc` shown at `offset_minutes`.
 fn rfc2822(utc: u64, offset_minutes: i64) -> String {
     let local = utc.saturating_add_signed(offset_minutes * 60);
     let civil = Civil::from_unix(local);

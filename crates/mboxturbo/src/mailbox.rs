@@ -1,27 +1,91 @@
 mod builder;
 mod date_bounds;
+mod lock;
 pub(crate) mod selection;
+mod stability;
 
-use std::fs::File;
-use std::ops::Range;
+use std::ops::{Deref, Range};
 use std::path::Path;
-use std::sync::Arc;
+#[cfg(test)]
+use std::time::SystemTime;
 
-use memmap2::Mmap;
 use rayon::prelude::*;
 
 pub use self::builder::{BoundaryCheck, IndexOrigin, IndexPolicy, IndexSource, MailboxBuilder};
 pub use self::date_bounds::DateBounds;
+pub use self::lock::LockState;
 pub use self::selection::Selection;
+use self::stability::Stability;
 use crate::error::MboxTurboError;
-use crate::hint;
-use crate::index::{BlockSize, Cursor, Fingerprint, Index};
-use crate::mapping::map_read_only;
+use crate::index::{BlockSize, Cursor, Fingerprint, MessageIndex, MessageIndexView};
+use crate::mapped_file::{Advice, MappedFile};
 use crate::message::MboxMessage;
+#[cfg(unix)]
+use crate::sigbus;
 
 const SEPARATOR: &[u8; 5] = b"From ";
 
 const SEPARATOR_AFTER_LINE: &[u8; 6] = b"\nFrom ";
+
+/// Whether the one-line message printed when a mapped mailbox is truncated can be relied on.
+///
+/// Read through [`Mailbox::crash_message`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CrashMessage {
+    /// Installing the handler failed, so such a fault kills the process without the line.
+    Failed,
+    /// The SIGBUS handler is installed: a fault on a truncated mapping prints one line naming the
+    /// mailbox before the process dies.
+    Installed,
+    /// The target has no SIGBUS handler, so there is no message to rely on and nothing failed.
+    Unsupported,
+}
+
+impl CrashMessage {
+    fn of_process() -> Self {
+        #[cfg(unix)]
+        {
+            if sigbus::installed() {
+                Self::Installed
+            } else {
+                Self::Failed
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self::Unsupported
+        }
+    }
+}
+
+pub(crate) struct Row<'bytes> {
+    bytes: &'bytes [u8],
+    position: usize,
+    span: Range<usize>,
+}
+
+impl<'bytes> Row<'bytes> {
+    pub(crate) const fn bytes(&self) -> &'bytes [u8] {
+        self.bytes
+    }
+
+    pub(crate) const fn into_span(self) -> Range<usize> {
+        self.span
+    }
+
+    pub(crate) const fn new(position: usize, span: Range<usize>, bytes: &'bytes [u8]) -> Self {
+        Self {
+            bytes,
+            position,
+            span,
+        }
+    }
+
+    pub(crate) const fn position(&self) -> usize {
+        self.position
+    }
+}
 
 #[derive(Debug)]
 struct Walk<'index> {
@@ -40,14 +104,15 @@ impl<'index> Walk<'index> {
 
 /// An mbox file mapped read-only, with the byte offset of every message.
 ///
-/// The file must not be modified or truncated while the mailbox, or any [`MboxMessage`] taken
-/// from it, is alive. The same holds for an index file passed to [`Mailbox::open_cached`], which
-/// this crate only ever replaces by renaming a new file over it.
+/// The file must not be modified or truncated while the mailbox is alive. The same holds for an
+/// index file passed to [`Mailbox::open_cached`], which this crate only ever replaces by renaming
+/// a new file over it. Every [`MboxMessage`] taken from the mailbox borrows from it, so it cannot
+/// outlive it.
 #[derive(Debug)]
 pub struct Mailbox {
     check: BoundaryCheck,
-    contents: Arc<Mmap>,
-    index: Index,
+    contents: Mapped,
+    index: MessageIndex,
     origin: IndexOrigin,
     source: IndexSource,
 }
@@ -55,9 +120,9 @@ pub struct Mailbox {
 /// The result of [`Mailbox::parse_batch`]: the parsed messages and the positions that failed.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct ParsedBatch {
+pub struct ParsedBatch<'mailbox> {
     /// Every existing message in the requested range, in position order, failed parses included.
-    pub messages: Vec<MboxMessage>,
+    pub messages: Vec<MboxMessage<'mailbox>>,
     /// Mailbox positions, ascending, whose full parse produced nothing. This includes a message
     /// whose parser panicked, which is contained and reported the same way as a message with no
     /// MIME part.
@@ -84,59 +149,110 @@ impl From<DateRange> for Selection {
 
 #[derive(Debug)]
 pub(crate) struct Mapped {
-    contents: Arc<Mmap>,
+    contents: MappedFile,
+    crash_message: CrashMessage,
     fingerprint: Fingerprint,
+    lock: LockState,
+    stability: Stability,
+}
+
+impl Deref for Mapped {
+    type Target = MappedFile;
+
+    fn deref(&self) -> &MappedFile {
+        &self.contents
+    }
 }
 
 impl Mapped {
-    pub(crate) fn build(&self, block_size: BlockSize) -> Index {
-        Index::build_in_blocks(Arc::clone(&self.contents), self.fingerprint, block_size)
+    pub(crate) fn build(&self, block_size: BlockSize) -> MessageIndex {
+        MessageIndex::build_in_blocks(self, block_size)
     }
 
-    pub(crate) fn load(&self, index_path: &Path) -> Result<Index, MboxTurboError> {
-        Index::load(index_path, Arc::clone(&self.contents), self.fingerprint)
+    pub(crate) const fn fingerprint(&self) -> Fingerprint {
+        self.fingerprint
+    }
+
+    pub(crate) fn load(&self, index_path: &Path) -> Result<MessageIndex, MboxTurboError> {
+        MessageIndex::load(index_path, self.fingerprint)
     }
 
     pub(crate) fn load_sidecar(
         &self,
         sidecar: &Path,
         mbox: &Path,
-    ) -> Result<Index, MboxTurboError> {
-        Index::load_trusted(sidecar, mbox, Arc::clone(&self.contents), self.fingerprint)
+    ) -> Result<MessageIndex, MboxTurboError> {
+        MessageIndex::load_trusted(sidecar, mbox, self.fingerprint)
     }
 
-    pub(crate) fn open(path: &Path) -> Result<Self, MboxTurboError> {
-        let file = File::open(path).map_err(|source| MboxTurboError::io(path, source))?;
+    #[cfg(test)]
+    pub(crate) fn new(mapped: MappedFile, modified: Option<SystemTime>) -> Self {
+        let metadata = mapped
+            .file()
+            .metadata()
+            .expect("the fixture file reports its metadata");
+        let lock = lock::acquire(mapped.file(), Path::new(""))
+            .expect("the fixture file takes the shared mailbox locks");
+        Self {
+            crash_message: CrashMessage::of_process(),
+            fingerprint: Fingerprint::new(&mapped, modified),
+            contents: mapped,
+            lock,
+            stability: Stability::capture(&metadata, Path::new("fixture.mbox"))
+                .expect("the fixture path is non-empty, so it has an absolute form"),
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "the caller promises the file stays unchanged while the mapping lives"
+    )]
+    pub(crate) unsafe fn open(path: &Path) -> Result<Self, MboxTurboError> {
+        let file = lock::open(path)?;
+        let lock = lock::acquire(&file, path)?;
+        let metadata = file
+            .metadata()
+            .map_err(|source| MboxTurboError::io(path, source))?;
         #[expect(
             clippy::disallowed_methods,
             reason = "a missing modification time becomes mtime 0: the length and sample hash in \
                       the fingerprint still guard a cached index, and a platform or filesystem \
                       without mtime support must still open"
         )]
-        let modified = file
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok();
-        let contents =
-            Arc::new(map_read_only(&file).map_err(|source| MboxTurboError::io(path, source))?);
-        let fingerprint = Fingerprint::new(&contents, modified);
+        let modified = metadata.modified().ok();
+        let stability = Stability::capture(&metadata, path)?;
+        // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
+        let opened = unsafe { MappedFile::open_owned(file) };
+        let mapped = opened.map_err(|source| MboxTurboError::io(path, source))?;
         Ok(Self {
-            contents,
-            fingerprint,
+            crash_message: CrashMessage::of_process(),
+            fingerprint: Fingerprint::new(&mapped, modified),
+            contents: mapped,
+            lock,
+            stability,
         })
     }
 
-    pub(crate) fn with_index(
-        self,
-        index: Index,
-        source: IndexSource,
-        origin: IndexOrigin,
-    ) -> Mailbox {
+    pub(crate) fn verify_unchanged(&self) -> Result<(), MboxTurboError> {
+        self.stability.verify(self.contents.file())
+    }
+
+    pub(crate) const fn with_loaded(self, index: MessageIndex, source: IndexSource) -> Mailbox {
         Mailbox {
-            contents: self.contents,
+            contents: self,
             index,
             source,
-            origin,
+            origin: IndexOrigin::Loaded,
+            check: BoundaryCheck::Verified,
+        }
+    }
+
+    pub(crate) const fn with_rebuilt(self, index: MessageIndex, source: IndexSource) -> Mailbox {
+        Mailbox {
+            contents: self,
+            index,
+            source,
+            origin: IndexOrigin::Rebuilt,
             check: BoundaryCheck::Verified,
         }
     }
@@ -154,7 +270,7 @@ impl Mailbox {
     }
 
     fn checked_span(&self, position: usize) -> Option<Range<usize>> {
-        self.confirmed(position, self.index.span(position), None)
+        self.confirmed(position, self.message_index().span(position))
     }
 
     pub(crate) const fn checking(mut self, check: BoundaryCheck) -> Self {
@@ -168,25 +284,29 @@ impl Mailbox {
     }
 
     #[inline]
-    fn confirmed(
-        &self,
-        position: usize,
-        span: Option<Range<usize>>,
-        checked: Option<&Range<usize>>,
-    ) -> Option<Range<usize>> {
+    fn confirmed(&self, position: usize, span: Option<Range<usize>>) -> Option<Range<usize>> {
         let inside = span?;
-        if self.check == BoundaryCheck::Trusted || self.on_boundaries(&inside, checked) {
-            return Some(inside);
-        }
-        self.index.force_rebuild();
-        self.index.span(position)
+        self.trusted(inside, None)
+            .or_else(|| self.rebuilt(position))
+    }
+
+    /// Whether the process-wide handler that turns a SIGBUS from a truncated mapping into one
+    /// line naming the mailbox was installed, as of this mailbox's open. The handler is installed
+    /// once, when the first mailbox maps its file, and stays for the life of the process.
+    /// [`CrashMessage::Failed`] means the handler could not be installed, so a truncated file
+    /// kills the process by SIGBUS without the line; the open still succeeded and reads are
+    /// unaffected until the file is truncated. [`CrashMessage::Unsupported`] is the value on
+    /// targets that have no such handler (every target but Unix), where it is never a failure.
+    #[must_use]
+    pub const fn crash_message(&self) -> CrashMessage {
+        self.contents.crash_message
     }
 
     /// Unix seconds of the Date header of the message at `position`, as the index recorded it,
     /// or `None` when the message has no parsable Date or `position` is past the last message.
     #[must_use]
     pub fn date(&self, position: usize) -> Option<i64> {
-        self.index.date(position)
+        self.message_index().date(position)
     }
 
     /// The positions of the messages whose index date `d` satisfies `since <= d < until`, in
@@ -227,12 +347,6 @@ impl Mailbox {
         range
     }
 
-    /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
-    #[must_use]
-    pub const fn index(&self) -> &Index {
-        &self.index
-    }
-
     /// Whether opening this mailbox loaded its index from a file or rebuilt it. A block rebuilt
     /// later by a lookup does not change the answer.
     #[must_use]
@@ -257,7 +371,7 @@ impl Mailbox {
     /// Whether the mailbox holds no messages.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
+        self.message_index().is_empty()
     }
 
     #[inline]
@@ -274,7 +388,7 @@ impl Mailbox {
 
     /// Raw bytes of every message, in file order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> + DoubleEndedIterator {
-        let mut walk = Walk::new(self.index.cursor());
+        let mut walk = Walk::new(self.message_index().cursor());
         (0..self.len()).map(move |position| self.walk_row(&mut walk, position).1)
     }
 
@@ -282,14 +396,31 @@ impl Mailbox {
     /// once a rebuild ran.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.index.len()
+        self.message_index().len()
+    }
+
+    /// Whether this mailbox holds shared advisory locks on its mbox file, taken at open and
+    /// released when the mailbox is dropped. [`LockState::Unsupported`] means the filesystem
+    /// refused a lock style as unsupported, the target is a Unix other than Linux, Android,
+    /// illumos and Apple (which has no open-file-description lock), or the target is neither Unix
+    /// nor Windows, so a cooperating writer using that style is not kept out; the open still
+    /// succeeded. On Windows the state is always [`LockState::Held`], because the open itself
+    /// refuses other writers.
+    #[must_use]
+    pub const fn lock_state(&self) -> LockState {
+        self.contents.lock
     }
 
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
-    pub fn message(&self, position: usize) -> Option<MboxMessage> {
-        let span = self.checked_span(position)?;
-        Some(MboxMessage::new(Arc::clone(&self.contents), span))
+    pub fn message(&self, position: usize) -> Option<MboxMessage<'_>> {
+        self.raw(position).map(MboxMessage::new)
+    }
+
+    /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
+    #[must_use]
+    pub const fn message_index(&self) -> MessageIndexView<'_> {
+        MessageIndexView::new(&self.index, &self.contents)
     }
 
     #[inline]
@@ -313,12 +444,30 @@ impl Mailbox {
     ///
     /// # Errors
     ///
-    /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped.
-    pub fn open<P>(path: P) -> Result<Self, MboxTurboError>
+    /// [`MboxTurboError::Io`] when the mbox cannot be opened or mapped, and
+    /// [`MboxTurboError::MailboxLocked`] at once, without waiting, when a writer holds an
+    /// exclusive lock on it.
+    ///
+    /// # Safety
+    ///
+    /// The file at `path` must not be written to or truncated by this or any other process
+    /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
+    /// file in place, so a concurrent change is undefined behavior.
+    ///
+    /// The same holds for the index sidecar `<path>.mbxidx`, which the mailbox maps too and which
+    /// this crate only ever replaces by renaming a new file over it. What is detected and what
+    /// ends the process with the SIGBUS handler's message is described under "File stability" in
+    /// the [crate documentation](crate).
+    #[expect(
+        unsafe_code,
+        reason = "the caller promises the file stays unchanged while the mailbox lives"
+    )]
+    pub unsafe fn open<P>(path: P) -> Result<Self, MboxTurboError>
     where
         P: AsRef<Path>,
     {
-        MailboxBuilder::new().open(path)
+        // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
+        unsafe { MailboxBuilder::new().open(path) }
     }
 
     /// Maps the mbox at `path`, reusing the index saved at `index_path` when it still matches
@@ -327,25 +476,41 @@ impl Mailbox {
     /// # Errors
     ///
     /// [`MboxTurboError::Io`] when either file cannot be read or the new index cannot be written,
+    /// [`MboxTurboError::MailboxLocked`] at once when a writer holds an exclusive lock on the mbox,
     /// and [`MboxTurboError::CorruptIndex`] when the header of `index_path` is damaged; that file
     /// is left in place for inspection rather than overwritten. Only the header is checked here:
     /// a damaged block is found by the first lookup that reaches it, which rescans the mailbox
     /// and rewrites `index_path` with the repaired index when its directory is writable.
-    pub fn open_cached<P, Q>(path: P, index_path: Q) -> Result<Self, MboxTurboError>
+    ///
+    /// # Safety
+    ///
+    /// The file at `path` must not be written to or truncated by this or any other process
+    /// while the returned mailbox, or any message borrowed from it, is alive; the map reads the
+    /// file in place, so a concurrent change is undefined behavior.
+    ///
+    /// The same holds for the index file at `index_path`, which the mailbox maps too. What is
+    /// detected and what ends the process with the SIGBUS handler's message is described under
+    /// "File stability" in the [crate documentation](crate).
+    #[expect(
+        unsafe_code,
+        reason = "the caller promises the files stay unchanged while the mailbox lives"
+    )]
+    pub unsafe fn open_cached<P, Q>(path: P, index_path: Q) -> Result<Self, MboxTurboError>
     where
         P: AsRef<Path>,
         Q: AsRef<Path>,
     {
-        MailboxBuilder::new()
-            .index(IndexPolicy::Path(index_path.as_ref().to_path_buf()))
-            .open(path)
+        let builder =
+            MailboxBuilder::new().index(IndexPolicy::Path(index_path.as_ref().to_path_buf()));
+        // SAFETY: the caller of this function upholds the same no-write, no-truncate contract.
+        unsafe { builder.open(path) }
     }
 
     /// Raw bytes of every message, split across rayon threads.
     #[must_use]
     pub fn par_iter(&self) -> impl IndexedParallelIterator<Item = &[u8]> {
         (0..self.len()).into_par_iter().map_init(
-            || Walk::new(self.index.cursor()),
+            || Walk::new(self.message_index().cursor()),
             |walk, position| self.walk_row(walk, position).1,
         )
     }
@@ -356,13 +521,13 @@ impl Mailbox {
     /// that failed to parse; `unparsed` lists the positions among them whose full parse
     /// produced nothing.
     #[must_use]
-    pub fn parse_batch(&self, positions: Range<usize>) -> ParsedBatch {
-        let parsed: Vec<(usize, bool, MboxMessage)> = self
+    pub fn parse_batch(&self, positions: Range<usize>) -> ParsedBatch<'_> {
+        let parsed: Vec<(usize, bool, MboxMessage<'_>)> = self
             .clamped(positions)
             .into_par_iter()
             .map(|position| {
-                let (span, _raw) = self.row(position);
-                let message = MboxMessage::new(Arc::clone(&self.contents), span);
+                let (_span, raw) = self.row(position);
+                let message = MboxMessage::new(raw);
                 (position, message.parse(), message)
             })
             .collect();
@@ -381,35 +546,80 @@ impl Mailbox {
 
     /// Asks the kernel to start reading the messages at `positions` in the background.
     pub fn prefetch(&self, positions: Range<usize>) {
-        if let Some(span) = self.index.span_of(positions) {
-            hint::read_ahead(&self.contents, span);
+        if let Some(range) = self.message_index().span_of(positions) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "read-ahead is a hint, so a refused request only costs speed and the \
+                          later reads of the mapping are unaffected"
+            )]
+            self.contents
+                .advise(Advice::WillNeed, range)
+                .unwrap_or_default();
         }
     }
 
     /// Raw bytes of the message at `position`, including its `From ` separator line.
     #[must_use]
     pub fn raw(&self, position: usize) -> Option<&[u8]> {
-        self.contents.get(self.checked_span(position)?)
+        Some(self.contents.span(self.checked_span(position)?)?.bytes())
+    }
+
+    // The checks bracket every read of mapped bytes, so a read that overlapped a change to the
+    // file never reaches the caller.
+    pub(crate) fn read_unchanged<T>(
+        &self,
+        read: impl FnOnce(&Self) -> T,
+    ) -> Result<T, MboxTurboError> {
+        self.contents.verify_unchanged()?;
+        let value = read(self);
+        self.contents.verify_unchanged()?;
+        Ok(value)
+    }
+
+    fn rebuilt(&self, position: usize) -> Option<Range<usize>> {
+        let index = self.message_index();
+        index.force_rebuild();
+        index.span(position)
     }
 
     fn row(&self, position: usize) -> (Range<usize>, &[u8]) {
         self.bounded(self.checked_span(position))
     }
 
-    pub(crate) fn rows(
-        &self,
-        positions: Range<usize>,
-    ) -> impl Iterator<Item = (usize, Range<usize>, &[u8])> {
-        let mut walk = Walk::new(self.index.cursor());
+    pub(crate) fn rows(&self, positions: Range<usize>) -> impl Iterator<Item = Row<'_>> {
+        let mut walk = Walk::new(self.message_index().cursor());
         self.clamped(positions).map(move |position| {
             let (span, raw) = self.walk_row(&mut walk, position);
-            (position, span, raw)
+            Row::new(position, span, raw)
         })
     }
 
     #[inline]
+    fn trusted(&self, span: Range<usize>, checked: Option<&Range<usize>>) -> Option<Range<usize>> {
+        (self.check == BoundaryCheck::Trusted || self.on_boundaries(&span, checked)).then_some(span)
+    }
+
+    /// Compares the mailbox file with the state it had when this mailbox was opened.
+    ///
+    /// Reads the metadata of the held file descriptor and of the mailbox path, never the mapped
+    /// bytes. On Unix a change is reported for a different length, modification time, change
+    /// time or permissions, and when the path no longer names the opened file. Elsewhere only
+    /// the length and modification time are compared.
+    ///
+    /// # Errors
+    ///
+    /// [`MboxTurboError::MailboxChanged`] naming the file and what differed, and
+    /// [`MboxTurboError::Io`] when the metadata cannot be read.
+    pub fn verify_unchanged(&self) -> Result<(), MboxTurboError> {
+        self.contents.verify_unchanged()
+    }
+
+    #[inline]
     fn walk_row(&self, walk: &mut Walk<'_>, position: usize) -> (Range<usize>, &[u8]) {
-        let span = self.confirmed(position, walk.cursor.span(position), walk.checked.as_ref());
+        let span = walk.cursor.span(position).and_then(|inside| {
+            self.trusted(inside, walk.checked.as_ref())
+                .or_else(|| self.rebuilt(position))
+        });
         walk.checked = span.as_ref().and_then(|inside| self.as_checked(inside));
         self.bounded(span)
     }
@@ -425,8 +635,9 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
     use xxhash_rust::xxh3::xxh3_64;
 
-    use super::Mailbox;
+    use super::{Mailbox, Row};
     use crate::index::BlockSize;
+    use crate::test_open;
 
     const MBOX: &[u8] = b"From a@x Mon Jan  1 00:00:00 2024\nSubject: one\n\nfirst\n\
 From b@x Mon Jan  1 00:00:01 2024\nSubject: two\n\nsecond\n\
@@ -435,7 +646,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     fn three_message_mailbox() -> (NamedTempFile, Mailbox) {
         let mut file = NamedTempFile::new().expect("temp file is created");
         file.write_all(MBOX).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         (file, mailbox)
     }
 
@@ -443,17 +654,17 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     fn rows_in_range_yield_one_row_per_position_with_its_span_and_bytes() {
         let (_file, mailbox) = three_message_mailbox();
         let rows: Vec<_> = mailbox.rows(0..3).collect();
-        let positions: Vec<usize> = rows.iter().map(|(position, ..)| *position).collect();
+        let positions: Vec<usize> = rows.iter().map(Row::position).collect();
         assert_eq!(positions, [0, 1, 2], "one row per position, in order");
-        let spans: Vec<_> = rows.iter().map(|(_, span, _)| span.clone()).collect();
+        let spans: Vec<_> = rows.iter().map(|row| row.span.clone()).collect();
         let indexed: Vec<_> = (0..3)
-            .filter_map(|position| mailbox.index().span(position))
+            .filter_map(|position| mailbox.message_index().span(position))
             .collect();
         assert_eq!(
             spans, indexed,
             "each row span is the index span for its position"
         );
-        let row_bytes: Vec<&[u8]> = rows.iter().map(|(_, _, raw)| *raw).collect();
+        let row_bytes: Vec<&[u8]> = rows.iter().map(Row::bytes).collect();
         let file_bytes: Vec<&[u8]> = spans.iter().map(|span| &MBOX[span.clone()]).collect();
         assert_eq!(
             row_bytes, file_bytes,
@@ -487,10 +698,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     #[test]
     fn rows_past_the_end_are_clamped_to_the_messages_that_exist() {
         let (_file, mailbox) = three_message_mailbox();
-        let positions: Vec<usize> = mailbox
-            .rows(1..10)
-            .map(|(position, _span, _raw)| position)
-            .collect();
+        let positions: Vec<usize> = mailbox.rows(1..10).map(|row| row.position()).collect();
         assert_eq!(positions, [1, 2], "only positions 1 and 2 exist in 1..10");
     }
 
@@ -510,7 +718,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let mbox = dir.path().join("mbox");
         let cache = dir.path().join("mbox.idx");
         fs::write(&mbox, MBOX).expect("fixture mbox is written");
-        drop(Mailbox::open_cached(&mbox, &cache).expect("the first open builds the cache"));
+        drop(test_open::open_cached(&mbox, &cache).expect("the first open builds the cache"));
         let mut bytes = fs::read(&cache).expect("the saved index reads back");
         let count: [u8; 8] = bytes[48..56]
             .try_into()
@@ -519,7 +727,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let checksum = xxh3_64(&bytes[..64]);
         bytes[64..72].copy_from_slice(&checksum.to_le_bytes());
         fs::write(&cache, bytes).expect("the forged index is written");
-        let mailbox = Mailbox::open_cached(&mbox, &cache).expect("the forged header is accepted");
+        let mailbox = test_open::open_cached(&mbox, &cache).expect("the forged header is accepted");
         let raws: Vec<&[u8]> = mailbox.iter().collect();
         assert_eq!(
             raws.len(),
@@ -573,22 +781,22 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let cache = dir.path().join("mbox.idx");
         let original = long_mbox();
         fs::write(&mbox, &original).expect("fixture mbox is written");
-        drop(Mailbox::open_cached(&mbox, &cache).expect("the first open builds the cache"));
+        drop(test_open::open_cached(&mbox, &cache).expect("the first open builds the cache"));
         move_message_sixty(&mbox, original);
-        let mailbox = Mailbox::open_cached(&mbox, &cache).expect("the stale index loads");
+        let mailbox = test_open::open_cached(&mbox, &cache).expect("the stale index loads");
         let stale = mailbox
-            .index()
+            .message_index()
             .span(60)
             .expect("the stale index holds position 60");
         assert!(
             !mailbox.on_boundaries(&stale, None),
             "the stored span of position 60 fails the check",
         );
-        mailbox.index().force_rebuild();
-        let rebuilt = mailbox.index().span(60);
+        mailbox.message_index().force_rebuild();
+        let rebuilt = mailbox.message_index().span(60);
         assert_ne!(rebuilt, Some(stale.clone()), "the rescan moved position 60");
         assert_eq!(
-            mailbox.confirmed(60, Some(stale), None),
+            mailbox.confirmed(60, Some(stale)),
             rebuilt,
             "the stale span is answered by the rebuilt index after a rebuild",
         );
@@ -604,7 +812,7 @@ Subject: two\n\nsecond\n\
 From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
         let mut file = NamedTempFile::new().expect("temp file is created");
         file.write_all(DATED).expect("fixture mbox is written");
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         for position in 0..mailbox.len() {
             let parsed = mailbox
                 .message(position)
@@ -639,10 +847,10 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             )
             .expect("fixture message is written");
         }
-        let mailbox = Mailbox::open(file.path()).expect("fixture mbox opens");
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
         assert_eq!(mailbox.iter().count(), messages, "one item per message");
         assert_eq!(
-            mailbox.index().decoded_blocks(),
+            mailbox.message_index().decoded_blocks(),
             messages.div_ceil(BlockSize::default().entries()),
             "a cursor pass decodes each block's starts once, not once per message"
         );

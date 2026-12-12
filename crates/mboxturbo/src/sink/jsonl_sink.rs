@@ -82,6 +82,10 @@ fn write_json(buffer: &mut Vec<u8>, value: &Value) -> Result<(), ArrowError> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "tests: fixtures build Arrow handles and share probes through Arc"
+)]
 mod tests {
     use std::sync::Arc;
 

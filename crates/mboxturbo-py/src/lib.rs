@@ -24,7 +24,10 @@ mod _core {
     #[pymodule_export]
     use super::columns::CatalogueColumn;
     #[pymodule_export]
-    use super::errors::{Cancelled, CorruptIndexError, MboxTurboError, StaleIndexError};
+    use super::errors::{
+        Cancelled, CorruptIndexError, MailboxChangedError, MailboxLockWarning, MailboxLockedError,
+        MboxTurboError, StaleIndexError,
+    };
     #[pymodule_export]
     use super::export::{CancelToken, MailboxColumnSelection, ParquetExporter};
     #[pymodule_export]

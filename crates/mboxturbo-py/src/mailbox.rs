@@ -3,13 +3,8 @@
     reason = "#[pymethods] must sit alone in its impl block, and the crate-internal helpers \
               cannot join it"
 )]
-#![expect(
-    clippy::too_many_arguments,
-    reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
-              the raw argument arrays as parameters; the lint fires at the macro call site, so an \
-              expectation on the impl block is unfulfilled and it must stay at module scope; no \
-              signature in this module has that many"
-)]
+mod methods;
+
 use std::convert::identity;
 use std::ffi::{CStr, CString};
 use std::iter::successors;
@@ -20,12 +15,16 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use mboxturbo::{IndexPolicy, MailboxBuilder};
 use pyo3::IntoPyObjectExt as _;
-use pyo3::exceptions::{PyIndexError, PyOverflowError, PyResourceWarning, PyValueError};
+use pyo3::exceptions::{
+    PyIndexError, PyOverflowError, PyResourceWarning, PyRuntimeWarning, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PySlice, PyTuple};
+use rayon::prelude::*;
 
+pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
 use crate::columns::requested_name;
-use crate::errors::{closed, into_py_err};
+use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
 use crate::export::{MailboxColumnSelection, select_columns};
 use crate::message::PyMboxMessage;
 use crate::policy::SelectionOptions;
@@ -40,7 +39,7 @@ const LEAK_ADVICE: &str = concat!(
 const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)` or call close(); \
     mboxturbo.disable_memory_leak_warnings() silences this";
 
-type Shared = Arc<mboxturbo::Mailbox>;
+pub(crate) type Shared = Arc<mboxturbo::Mailbox>;
 
 #[derive(Debug)]
 struct Slot(RwLock<Option<Shared>>);
@@ -98,12 +97,14 @@ impl Cursor {
 /// Without ``index``, the index is saved beside the mailbox as ``<path>.mbxidx`` and reused
 /// while it matches; a directory that cannot be written leaves nothing behind and the index stays
 /// in memory. ``index`` names a cache file instead: it is reused while it matches the mailbox
-/// and rebuilt and rewritten when it is missing or stale. The file must not be modified while the
-/// mailbox, or any message taken from it, is alive. Parallel work uses a thread pool that does not
-/// survive ``os.fork()``; use the ``forkserver`` or ``spawn`` start method for multiprocessing.
-/// An open mailbox that is garbage-collected, including by the final collection when the
-/// interpreter exits, raises ``ResourceWarning`` naming its path (as an unclosed file does)
-/// unless ``disable_memory_leak_warnings()`` was called.
+/// and rebuilt and rewritten when it is missing or stale. Neither the mbox file nor its index
+/// file (the ``<path>.mbxidx`` sidecar, or ``index``) may be written or truncated while the
+/// mailbox, or any message taken from it, is alive. Python cannot enforce this: a violation is
+/// undefined behaviour, typically a crash of the process, not an exception. Parallel work uses a
+/// thread pool that does not survive ``os.fork()``; use the ``forkserver`` or ``spawn`` start
+/// method for multiprocessing. An open mailbox that is garbage-collected, including by the final
+/// collection when the interpreter exits, raises ``ResourceWarning`` naming its path (as an
+/// unclosed file does) unless ``disable_memory_leak_warnings()`` was called.
 #[pyclass(frozen, sequence, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Mailbox {
@@ -140,165 +141,6 @@ impl Mailbox {
     }
 }
 
-#[pymethods]
-impl Mailbox {
-    /// Whether a message with ``item``'s raw bytes is in the mailbox; ``False`` for anything
-    /// that is not a ``MboxMessage``, ``ValueError`` once closed.
-    fn __contains__(&self, item: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let len = self.__len__()?;
-        Ok(self.find(item, 0..len)?.is_some())
-    }
-
-    /// Returns the mailbox itself so ``with`` closes it on exit.
-    const fn __enter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    /// Closes the mailbox; never suppresses the exception in flight.
-    #[pyo3(signature = (*_exc_info))]
-    fn __exit__(&self, _exc_info: &Bound<'_, PyTuple>) {
-        self.slot.clear();
-    }
-
-    /// The message at an integer position (negative counts from the end) or a list for a slice;
-    /// ``IndexError`` when the position is out of range, ``ValueError`` once closed.
-    fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        let mailbox = self.slot.get()?;
-        if let Ok(slice) = key.cast::<PySlice>() {
-            return select(&mailbox, slice)?.into_py_any(py);
-        }
-        let position = key
-            .extract::<isize>()
-            .map_err(|error| overflow_as_out_of_range(py, error))?;
-        let message = resolve(position, mailbox.len())
-            .and_then(|resolved| mailbox.message(resolved))
-            .ok_or_else(out_of_range)?;
-        PyMboxMessage::from(message).into_py_any(py)
-    }
-
-    /// A fresh iterator over every message; ``ValueError`` once closed.
-    fn __iter__(&self) -> PyResult<MessageIterator> {
-        Ok(MessageIterator {
-            mailbox: self.slot.get()?,
-            cursor: Cursor::new(),
-        })
-    }
-
-    /// The number of messages; ``ValueError`` once closed.
-    fn __len__(&self) -> PyResult<usize> {
-        Ok(self.slot.get()?.len())
-    }
-
-    /// ``Mailbox(messages=N)``, or ``Mailbox(closed)`` once closed.
-    fn __repr__(&self) -> String {
-        self.slot.get().map_or_else(
-            |_| "Mailbox(closed)".to_owned(),
-            |mailbox| format!("Mailbox(messages={})", mailbox.len()),
-        )
-    }
-
-    /// A fresh iterator over every message, last first; ``ValueError`` once closed.
-    fn __reversed__(&self) -> PyResult<ReversedIterator> {
-        let mailbox = self.slot.get()?;
-        Ok(ReversedIterator {
-            cursor: Cursor::new(),
-            remaining: mailbox.len(),
-            mailbox,
-        })
-    }
-
-    /// Yields lists of up to ``size`` messages whose bodies and attachments are already decoded,
-    /// in parallel in Rust, while the next batch is read ahead. For passes that read only
-    /// header fields, plain iteration is faster: it never decodes bodies.
-    fn batches(&self, size: usize) -> PyResult<BatchIterator> {
-        if size == 0 {
-            return Err(PyValueError::new_err("batch size must be positive"));
-        }
-        Ok(BatchIterator {
-            mailbox: self.slot.get()?,
-            size,
-            cursor: Cursor::new(),
-        })
-    }
-
-    /// Releases this handle's mapping. Messages and iterators already taken keep it alive.
-    fn close(&self) {
-        self.slot.clear();
-    }
-
-    /// The number of messages whose raw bytes are ``item``'s; ``ValueError`` once closed.
-    fn count(&self, item: &Bound<'_, PyAny>) -> PyResult<usize> {
-        let mailbox = self.slot.get()?;
-        let Ok(message) = item.cast::<PyMboxMessage>() else {
-            return Ok(0);
-        };
-        let raw = message.get().raw_bytes();
-        Ok((0..mailbox.len())
-            .filter(|&position| mailbox.raw(position) == Some(raw))
-            .count())
-    }
-
-    /// The first position in ``start:stop`` (slice rules, negative counting from the end) of a
-    /// message whose raw bytes are ``item``'s; ``ValueError`` when there is none or once closed.
-    #[pyo3(signature = (item, start = 0, stop = None))]
-    fn index(&self, item: &Bound<'_, PyAny>, start: isize, stop: Option<isize>) -> PyResult<usize> {
-        let len = self.__len__()?;
-        let from = clamp(start, len);
-        let to = stop.map_or(len, |end| clamp(end, len));
-        self.find(item, from..to.max(from))?
-            .ok_or_else(|| PyValueError::new_err("message is not in the mailbox"))
-    }
-
-    /// Opens ``path`` with its index, kept where the class documentation says.
-    #[new]
-    #[pyo3(signature = (path, *, index = None))]
-    fn new(py: Python<'_>, path: PathBuf, index: Option<PathBuf>) -> PyResult<Self> {
-        let given = &path;
-        let opened = py.detach(move || {
-            index.as_deref().map_or_else(
-                || mboxturbo::Mailbox::open(given).map_err(Box::new),
-                |cache| mboxturbo::Mailbox::open_cached(given, cache).map_err(Box::new),
-            )
-        });
-        let mailbox = opened.map_err(|error| into_py_err(py, *error))?;
-        Ok(Self {
-            path,
-            slot: Slot(RwLock::new(Some(Arc::new(mailbox)))),
-        })
-    }
-
-    /// Writes the message index to ``path`` atomically.
-    fn save_index(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
-        let mailbox = self.slot.get()?;
-        py.detach(move || mailbox.index().save(&path).map_err(Box::new))
-            .map_err(|error| into_py_err(py, *error))
-    }
-
-    /// Selects columns over every message, read as ``options`` (a ``ColumnSelectionOptions``
-    /// mapping) says; ``None`` columns selects every column that needs only headers. Name columns
-    /// with ``Column`` members, catalogue names (``subject``, ``received``…) or ``header:<Name>``
-    /// for any header's raw values; ``ValueError`` for an unknown column or option key,
-    /// ``TypeError`` for a column that is neither a member nor a string. Narrow the rows with
-    /// ``filter_messages``.
-    #[pyo3(signature = (columns = None, *, options = None))]
-    fn select(
-        &self,
-        columns: Option<Vec<Bound<'_, PyAny>>>,
-        options: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<MailboxColumnSelection> {
-        let chosen = SelectionOptions::from_python(options)?;
-        let names = columns
-            .map(|requested| {
-                requested
-                    .iter()
-                    .map(requested_name)
-                    .collect::<PyResult<Vec<_>>>()
-            })
-            .transpose()?;
-        select_columns(self.slot.get()?, names, chosen)
-    }
-}
-
 /// Iterates messages in file order; safe to share between threads, each ``next`` claiming a
 /// distinct message.
 #[pyclass(frozen, module = "mboxturbo")]
@@ -306,26 +148,6 @@ impl Mailbox {
 pub(crate) struct MessageIterator {
     cursor: Cursor,
     mailbox: Shared,
-}
-
-#[pymethods]
-impl MessageIterator {
-    /// Returns the iterator itself.
-    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    /// The messages not yet claimed; a hint only, since other threads may claim concurrently.
-    fn __length_hint__(&self) -> usize {
-        self.mailbox.len().saturating_sub(self.cursor.position())
-    }
-
-    /// The next unclaimed message, or ``None`` (ending iteration) after the last.
-    fn __next__(&self) -> Option<PyMboxMessage> {
-        self.mailbox
-            .message(self.cursor.advance(1))
-            .map(PyMboxMessage::from)
-    }
 }
 
 /// Iterates lists of parsed messages; safe to share between threads, each ``next`` claiming a
@@ -338,29 +160,6 @@ pub(crate) struct BatchIterator {
     size: usize,
 }
 
-#[pymethods]
-impl BatchIterator {
-    /// Returns the iterator itself.
-    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    /// The next unclaimed batch, shorter at the end of the file, or ``None`` (ending iteration)
-    /// once all are claimed. The interpreter is released while the batch is parsed.
-    fn __next__(&self, py: Python<'_>) -> Option<Vec<PyMboxMessage>> {
-        let start = self.cursor.advance(self.size);
-        if start >= self.mailbox.len() {
-            return None;
-        }
-        let end = start.saturating_add(self.size);
-        let parsed = py.detach(|| {
-            self.mailbox.prefetch(end..end.saturating_add(self.size));
-            self.mailbox.parse_batch(start..end).messages
-        });
-        Some(parsed.into_iter().map(PyMboxMessage::from).collect())
-    }
-}
-
 /// Iterates messages from last to first; safe to share between threads, each ``next`` claiming a
 /// distinct message.
 #[pyclass(frozen, module = "mboxturbo")]
@@ -370,39 +169,80 @@ pub(crate) struct ReversedIterator {
     remaining: usize,
 }
 
-#[pymethods]
-impl ReversedIterator {
-    /// The iterator itself.
-    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    /// The previous message, or ``StopIteration`` past the first.
-    fn __next__(&self) -> Option<PyMboxMessage> {
-        let claimed = self.cursor.advance(1);
-        let position = self.remaining.checked_sub(claimed)?.checked_sub(1)?;
-        self.mailbox.message(position).map(PyMboxMessage::from)
-    }
-}
-
 #[expect(
     clippy::disallowed_methods,
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
               index, so every index is non-negative and below len and none is dropped"
 )]
-fn select(
-    mailbox: &mboxturbo::Mailbox,
-    slice: &Bound<'_, PySlice>,
-) -> PyResult<Vec<PyMboxMessage>> {
+fn select(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<PyMboxMessage>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
-    Ok(
-        successors(Some(selection.start), |at| at.checked_add(selection.step))
-            .take(selection.slicelength)
-            .filter_map(|at| usize::try_from(at).ok())
-            .filter_map(|at| mailbox.message(at))
-            .map(PyMboxMessage::from)
-            .collect(),
-    )
+    successors(Some(selection.start), |at| at.checked_add(selection.step))
+        .take(selection.slicelength)
+        .filter_map(|at| usize::try_from(at).ok())
+        .map(|at| {
+            PyMboxMessage::at(Arc::clone(mailbox), at).ok_or_else(|| lookup_failed(mailbox, at))
+        })
+        .collect()
+}
+
+fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {
+    PyMboxMessage::parsed_at(Arc::clone(mailbox), position)
+        .ok_or_else(|| lookup_failed(mailbox, position))
+}
+
+/// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
+fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
+    MboxTurboError::new_err(format!(
+        "message {position} of {} could not be read from the mailbox",
+        mailbox.len()
+    ))
+}
+
+fn unlocked_warning(path: &Path, state: mboxturbo::LockState) -> Option<String> {
+    if !matches!(state, mboxturbo::LockState::Unsupported) {
+        return None;
+    }
+    Some(format!(
+        "mailbox {} could not be locked: the filesystem does not support the lock, so a writer \
+         is not kept out",
+        path.display()
+    ))
+}
+
+fn warn_if_unlocked(py: Python<'_>, path: &Path, mailbox: &mboxturbo::Mailbox) -> PyResult<()> {
+    let Some(text) = unlocked_warning(path, mailbox.lock_state()) else {
+        return Ok(());
+    };
+    // Warned through Python so a path that cannot become a C string is still named.
+    let category = py.get_type::<MailboxLockWarning>();
+    py.import("warnings")?
+        .call_method1("warn", (text, category, 1_i32))
+        .map(drop)
+}
+
+fn crash_message_warning(path: &Path, state: mboxturbo::CrashMessage) -> Option<String> {
+    if !matches!(state, mboxturbo::CrashMessage::Failed) {
+        return None;
+    }
+    Some(format!(
+        "the SIGBUS handler could not be installed: if mailbox {} is truncated while it is read, \
+         the process dies without a message",
+        path.display()
+    ))
+}
+
+fn warn_if_no_crash_message(
+    py: Python<'_>,
+    path: &Path,
+    mailbox: &mboxturbo::Mailbox,
+) -> PyResult<()> {
+    let Some(text) = crash_message_warning(path, mailbox.crash_message()) else {
+        return Ok(());
+    };
+    let category = py.get_type::<PyRuntimeWarning>();
+    py.import("warnings")?
+        .call_method1("warn", (text, category, 1_i32))
+        .map(drop)
 }
 
 fn out_of_range() -> PyErr {
@@ -438,38 +278,127 @@ fn clamp(at: isize, len: usize) -> usize {
     len.saturating_sub(at.unsigned_abs())
 }
 
-/// Indexes the mbox at ``path`` afresh and writes the index to ``dest`` (``<path>.mbxidx`` when
-/// ``None``) atomically; both arguments are positional-only; returns the index path. ``OSError``
-/// when the mbox cannot be read or the index cannot be written. The interpreter is released while
-/// it works.
-#[pyfunction]
-#[pyo3(signature = (path, dest = None, /))]
-pub(crate) fn index_mbox_file(
-    py: Python<'_>,
-    path: PathBuf,
-    dest: Option<PathBuf>,
-) -> PyResult<PathBuf> {
-    let target = dest.unwrap_or_else(|| sidecar(&path));
-    py.detach(move || {
-        let mailbox = MailboxBuilder::new()
-            .index(IndexPolicy::Memory)
-            .open(&path)
-            .map_err(Box::new)?;
-        mailbox.index().save(&target).map_err(Box::new)?;
-        Ok(target)
-    })
-    .map_err(|error: Box<mboxturbo::MboxTurboError>| into_py_err(py, *error))
+#[expect(
+    unsafe_code,
+    reason = "the Python caller accepts the documented no-write contract for the mapped file"
+)]
+fn open_mapped(
+    path: &Path,
+    index: Option<&Path>,
+) -> Result<mboxturbo::Mailbox, Box<mboxturbo::MboxTurboError>> {
+    index.map_or_else(
+        // SAFETY: `Mailbox` documents that the mbox must not be written or truncated while the
+        // mailbox is open; the Python caller accepts that contract, which Python cannot
+        // enforce, so it stays the caller's responsibility.
+        || unsafe { mboxturbo::Mailbox::open(path) }.map_err(Box::new),
+        // SAFETY: as above, and the same holds for the index file.
+        |cache| unsafe { mboxturbo::Mailbox::open_cached(path, cache) }.map_err(Box::new),
+    )
 }
 
-/// Stops every ``Mailbox`` from warning when it is garbage-collected while open, for the rest of
-/// the process.
-#[pyfunction]
-pub(crate) fn disable_memory_leak_warnings() {
-    LEAK_WARNINGS.store(false, Ordering::Relaxed);
+#[expect(
+    unsafe_code,
+    reason = "the Python caller accepts the documented no-write contract for the mapped file"
+)]
+fn open_builder(
+    builder: &MailboxBuilder,
+    path: &Path,
+) -> Result<mboxturbo::Mailbox, Box<mboxturbo::MboxTurboError>> {
+    // SAFETY: the mailbox lives only inside `index_mbox_file`, which reads the mbox once, and the
+    // Python caller accepts that the file must not be written or truncated meanwhile.
+    unsafe { builder.open(path) }.map_err(Box::new)
 }
 
 fn sidecar(mbox: &Path) -> PathBuf {
     let mut name = mbox.as_os_str().to_owned();
     name.push(".mbxidx");
     PathBuf::from(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env::temp_dir;
+    use std::fs::{remove_file, write};
+    use std::process::id;
+
+    use super::*;
+
+    #[test]
+    fn an_installed_or_unsupported_handler_produces_no_warning() {
+        for state in [
+            mboxturbo::CrashMessage::Installed,
+            mboxturbo::CrashMessage::Unsupported,
+        ] {
+            assert_eq!(
+                crash_message_warning(Path::new("/mail/inbox.mbox"), state),
+                None,
+                "{state:?} leaves nothing to warn about"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_handler_warns_and_names_the_mailbox_path() {
+        let text = crash_message_warning(
+            Path::new("/mail/inbox.mbox"),
+            mboxturbo::CrashMessage::Failed,
+        )
+        .expect("a failed handler must warn");
+        assert!(
+            text.contains("/mail/inbox.mbox"),
+            "the warning names the mailbox path, got {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_lock_produces_no_warning() {
+        assert_eq!(
+            unlocked_warning(Path::new("/mail/inbox.mbox"), mboxturbo::LockState::Held),
+            None,
+            "a held lock keeps writers out, so there is nothing to warn about"
+        );
+    }
+
+    #[test]
+    fn an_unsupported_lock_warns_and_names_the_mailbox_path() {
+        let text = unlocked_warning(
+            Path::new("/mail/inbox.mbox"),
+            mboxturbo::LockState::Unsupported,
+        )
+        .expect("an unsupported lock must warn");
+        assert!(
+            text.contains("/mail/inbox.mbox"),
+            "the warning names the mailbox path, got {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_raises_mboxturbo_error_naming_the_position_and_length() {
+        let path = temp_dir().join(format!("mboxturbo-py-lookup-{}.mbox", id()));
+        write(
+            &path,
+            "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: one\n\nbody\n\n\
+             From b@example.com Mon Jan  1 00:00:00 2024\nSubject: two\n\nbody\n",
+        )
+        .expect("the fixture mbox is written to the temp dir");
+        let mailbox: Shared =
+            Arc::new(open_mapped(&path, None).expect("the two-message fixture mbox opens"));
+        assert_eq!(mailbox.len(), 2, "the fixture holds exactly two messages");
+
+        Python::initialize();
+        Python::attach(|py| {
+            let error = lookup_failed(&mailbox, 1);
+            assert!(
+                error.is_instance_of::<MboxTurboError>(py),
+                "a readable position that fails is MboxTurboError, not IndexError"
+            );
+            let text = error.value(py).to_string();
+            assert!(
+                text.contains("message 1 of 2"),
+                "the message names the position and the mailbox length, got {text:?}"
+            );
+        });
+        drop(mailbox);
+        remove_file(&path).expect("the fixture mbox is removed once the mailbox is closed");
+    }
 }

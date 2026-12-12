@@ -28,12 +28,12 @@ impl Parsed {
 
     #[inline]
     pub(super) fn start(&self, bytes: &[u8], index: usize) -> Option<u64> {
-        self.frame.start_at(bytes, self.payload, index)
+        self.frame.start_at(bytes.get(self.payload..)?, index)
     }
 
     #[inline]
     pub(super) fn start_pair(&self, bytes: &[u8], index: usize) -> Option<(u64, u64)> {
-        self.frame.start_pair_at(bytes, self.payload, index)
+        self.frame.start_pair_at(bytes.get(self.payload..)?, index)
     }
 }
 
