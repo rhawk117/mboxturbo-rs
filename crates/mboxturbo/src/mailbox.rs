@@ -324,9 +324,11 @@ impl Mailbox {
 
     /// Whether this mailbox holds shared advisory locks on its mbox file, taken at open and
     /// released when the mailbox is dropped. [`LockState::Unsupported`] means the filesystem
-    /// refused a lock style as unsupported, or the platform is neither Unix nor Windows, so a
-    /// cooperating writer using that style is not kept out; the open still succeeded. On Windows
-    /// the state is always [`LockState::Held`], because the open itself refuses other writers.
+    /// refused a lock style as unsupported, the target is a Unix other than Linux, Android,
+    /// illumos and Apple (which has no open-file-description lock), or the target is neither Unix
+    /// nor Windows, so a cooperating writer using that style is not kept out; the open still
+    /// succeeded. On Windows the state is always [`LockState::Held`], because the open itself
+    /// refuses other writers.
     #[must_use]
     pub const fn lock_state(&self) -> LockState {
         self.contents.lock

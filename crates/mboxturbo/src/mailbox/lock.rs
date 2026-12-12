@@ -154,6 +154,7 @@ fn shared_flock(file: &File) -> io::Result<()> {
     ))
 ))]
 fn shared_ofd_lock(_file: &File) -> io::Result<()> {
+    // ENOTSUP is what makes `settled` report this half as Unsupported without failing the open.
     Err(io::Error::from_raw_os_error(libc::ENOTSUP))
 }
 
