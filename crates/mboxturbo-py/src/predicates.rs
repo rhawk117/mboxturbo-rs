@@ -2,8 +2,7 @@
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
               the raw argument arrays as parameters; the lint fires at the macro call site, so an \
-              expectation on the impl block is unfulfilled and it must stay at module scope; no \
-              signature in this module has that many"
+              expectation on the impl block is unfulfilled and it must stay at module scope"
 )]
 #![expect(
     clippy::multiple_inherent_impl,
@@ -49,14 +48,9 @@ pub(crate) struct Predicate {
 }
 
 impl Predicate {
-    fn combine(
-        &self,
-        py: Python<'_>,
-        rhs: &Bound<'_, PyAny>,
-        operator: Operator,
-    ) -> PyResult<Py<PyAny>> {
+    fn combine(&self, rhs: &Bound<'_, PyAny>, operator: Operator) -> PyResult<Option<Self>> {
         let Ok(right) = rhs.cast::<Self>() else {
-            return Ok(py.NotImplemented());
+            return Ok(None);
         };
         let mut args = self.operands(operator);
         args.extend(right.get().operands(operator));
@@ -65,7 +59,7 @@ impl Predicate {
             Operator::Or => mboxturbo::Predicate::or(args),
         };
         let inner = combined.map_err(|error| invalid(&error))?;
-        Ok(Self { inner }.into_pyobject(py)?.into_any().unbind())
+        Ok(Some(Self { inner }))
     }
 
     fn json(&self) -> PyResult<String> {
@@ -91,7 +85,7 @@ impl Predicate {
 impl Predicate {
     /// ``self & other``: both hold.
     fn __and__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        self.combine(py, other, Operator::And)
+        combined(py, self.combine(other, Operator::And)?)
     }
 
     /// ``~self``: the predicate does not hold.
@@ -105,7 +99,7 @@ impl Predicate {
 
     /// ``self | other``: at least one holds.
     fn __or__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        self.combine(py, other, Operator::Or)
+        combined(py, self.combine(other, Operator::Or)?)
     }
 
     /// ``Predicate(<json>)``.
@@ -394,6 +388,13 @@ impl AuthenticationMethod {
     fn name(&self) -> Option<String> {
         let names: Vec<&str> = self.members().map(|(_, name, _)| name).collect();
         (!names.is_empty()).then(|| names.join("|"))
+    }
+}
+
+fn combined(py: Python<'_>, predicate: Option<Predicate>) -> PyResult<Py<PyAny>> {
+    match predicate {
+        Some(found) => Ok(found.into_pyobject(py)?.into_any().unbind()),
+        None => Ok(py.NotImplemented()),
     }
 }
 

@@ -99,6 +99,31 @@ enum Operation<'input> {
 }
 
 impl Operation<'_> {
+    fn arguments<'py>(
+        self,
+        out: Bound<'py, PyAny>,
+        options: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let py = out.py();
+        match self {
+            Self::Begin(schema) => {
+                let wrapped = ArrowSchema {
+                    schema: Arc::clone(schema),
+                };
+                let subject = Bound::new(py, wrapped)?.into_any();
+                PyTuple::new(py, [subject, out, options.clone()])
+            },
+            Self::Write(batch) => {
+                let wrapped = ArrowBatch {
+                    batch: batch.clone(),
+                };
+                let subject = Bound::new(py, wrapped)?.into_any();
+                PyTuple::new(py, [subject, out])
+            },
+            Self::Finish => PyTuple::new(py, [out]),
+        }
+    }
+
     const fn method(self) -> &'static str {
         match self {
             Self::Begin(_) => "begin",
@@ -111,31 +136,6 @@ impl Operation<'_> {
 type Out<'py> = (Bound<'py, PyAny>, Option<Bound<'py, ExportWriter>>);
 
 impl PythonExporter {
-    fn arguments<'py>(
-        &self,
-        py: Python<'py>,
-        operation: Operation<'_>,
-        out: Bound<'py, PyAny>,
-    ) -> PyResult<Bound<'py, PyTuple>> {
-        match operation {
-            Operation::Begin(schema) => {
-                let wrapped = ArrowSchema {
-                    schema: Arc::clone(schema),
-                };
-                let subject = Bound::new(py, wrapped)?.into_any();
-                PyTuple::new(py, [subject, out, self.options.bind(py).clone()])
-            },
-            Operation::Write(batch) => {
-                let wrapped = ArrowBatch {
-                    batch: batch.clone(),
-                };
-                let subject = Bound::new(py, wrapped)?.into_any();
-                PyTuple::new(py, [subject, out])
-            },
-            Operation::Finish => PyTuple::new(py, [out]),
-        }
-    }
-
     fn call(
         &mut self,
         staged: &mut Staged,
@@ -143,7 +143,7 @@ impl PythonExporter {
     ) -> Result<u64, Box<MboxTurboError>> {
         let outcome = Python::attach(|py| {
             let (out, writer) = sink(py, staged)?;
-            let arguments = self.arguments(py, operation, out)?;
+            let arguments = operation.arguments(out, self.options.bind(py))?;
             drop(
                 self.object
                     .bind(py)

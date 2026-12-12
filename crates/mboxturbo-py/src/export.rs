@@ -7,39 +7,30 @@
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
               the raw argument arrays as parameters; the lint fires at the macro call site, so an \
-              expectation on the impl block is unfulfilled and it must stay at module scope; no \
-              signature in this module has that many"
+              expectation on the impl block is unfulfilled and it must stay at module scope"
 )]
 
 mod exporter;
+mod worker;
 
-use std::panic::resume_unwind;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::thread;
-use std::time::Duration;
 
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
 use mboxturbo::{
-    Column, Compression, Destination, DestinationKind, Export, ExportSummary, Exporter, Filter,
-    MboxTurboError, Narrowing, OwnedRecordBatchReader, ParquetExporter as ParquetSink, Pipeline,
-    Progress,
+    Column, Compression, Destination, DestinationKind, Export, Filter, MboxTurboError, Narrowing,
+    OwnedRecordBatchReader, ParquetExporter as ParquetSink, Pipeline,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyMapping, PyTuple, PyType};
 
 use self::exporter::PythonExporter;
+use self::worker::run_export;
 use crate::errors::into_py_err;
 use crate::policy::{
     DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions, Seconds, SelectionOptions,
     relays_of,
 };
-
-const SIGNAL_INTERVAL: Duration = Duration::from_millis(50);
-
-type Stopped = Result<ExportSummary, Box<MboxTurboError>>;
 
 /// Stops a running export from another thread; share one between exports to stop them together.
 #[pyclass(frozen, module = "mboxturbo", name = "CancelToken")]
@@ -213,19 +204,6 @@ impl MailboxColumnSelection {
         }
         Ok(replayed)
     }
-
-    fn run(
-        &self,
-        py: Python<'_>,
-        sink: &mut dyn Exporter,
-        destination: Destination,
-        options: &MailboxExporterOptions,
-    ) -> PyResult<u64> {
-        let export = self.prepare(destination, options);
-        let cancel = options.cancel_token().map(Py::get);
-        run_export(py, export, sink, options.progress_callback(py), cancel)
-            .map(|summary| summary.messages)
-    }
 }
 
 #[pymethods]
@@ -347,12 +325,8 @@ impl MailboxColumnSelection {
             let codec = parquet_compression(settings.extra_options().bind(py))?;
             let mut sink =
                 ParquetSink::new(codec).batch_aligned_row_groups(self.options.rows_per_batch());
-            return self.run(
-                py,
-                &mut sink,
-                Destination::File(settings.target()),
-                settings,
-            );
+            let export = self.prepare(Destination::File(settings.target()), settings);
+            return run_export(export, &mut sink, options).map(|summary| summary.messages);
         }
         let kind = PythonExporter::declared_kind(&instance)?;
         let destination = if kind == DestinationKind::Directory {
@@ -365,7 +339,8 @@ impl MailboxColumnSelection {
             kind,
             settings.extra_options().clone_ref(py),
         );
-        let result = self.run(py, &mut sink, destination, settings);
+        let export = self.prepare(destination, settings);
+        let result = run_export(export, &mut sink, options).map(|summary| summary.messages);
         sink.take_raised().map_or(result, Err)
     }
 }
@@ -397,18 +372,6 @@ impl ParquetExporter {
     #[new]
     const fn new() -> Self {
         Self
-    }
-}
-
-struct WorkerDone<'flag> {
-    caller: thread::Thread,
-    flag: &'flag AtomicBool,
-}
-
-impl Drop for WorkerDone<'_> {
-    fn drop(&mut self) {
-        self.flag.store(true, Ordering::Release);
-        self.caller.unpark();
     }
 }
 
@@ -483,100 +446,6 @@ fn intersect_sorted(left: &[usize], right: &[usize]) -> Vec<usize> {
     kept
 }
 
-pub(crate) fn run_export(
-    py: Python<'_>,
-    export: Export<'_>,
-    sink: &mut dyn Exporter,
-    progress: Option<Py<PyAny>>,
-    cancel: Option<&CancelToken>,
-) -> PyResult<ExportSummary> {
-    let token = cancel.map_or_else(mboxturbo::CancelToken::new, |wrapped| wrapped.inner.clone());
-    let (raised_sender, raised) = mpsc::channel::<PyErr>();
-    let watched = export.cancel_token(token.clone());
-    let armed = match progress {
-        Some(callback) => {
-            let stop = token.clone();
-            watched.on_progress(move |report| {
-                report_progress(&callback, &stop, &raised_sender, report);
-            })
-        },
-        None => watched,
-    };
-    let (result, interrupt) = run_on_worker(py, armed, sink, &token);
-    match (result, raised.try_iter().next().or(interrupt)) {
-        (Ok(summary), None) => Ok(summary),
-        (Ok(_finished_first), Some(cause)) => Err(cause),
-        (Err(error), cause) => {
-            let stopped = into_py_err(py, *error);
-            stopped.set_cause(py, cause);
-            Err(stopped)
-        },
-    }
-}
-
-fn run_on_worker(
-    py: Python<'_>,
-    export: Export<'_>,
-    sink: &mut dyn Exporter,
-    token: &mboxturbo::CancelToken,
-) -> (Stopped, Option<PyErr>) {
-    wait_for_worker(py, token, move || export.commit(sink).map_err(Box::new))
-}
-
-fn wait_for_worker<T>(
-    py: Python<'_>,
-    token: &mboxturbo::CancelToken,
-    work: impl FnOnce() -> T + Send,
-) -> (T, Option<PyErr>)
-where
-    T: Send,
-{
-    let done = AtomicBool::new(false);
-    let guard = WorkerDone {
-        flag: &done,
-        caller: thread::current(),
-    };
-    thread::scope(|scope| {
-        let worker = scope.spawn(move || {
-            let _guard = guard;
-            work()
-        });
-        let mut interrupt = None;
-        while !done.load(Ordering::Acquire) && !worker.is_finished() {
-            py.detach(|| thread::park_timeout(SIGNAL_INTERVAL));
-            if interrupt.is_none()
-                && let Err(signal) = py.check_signals()
-            {
-                token.cancel();
-                interrupt = Some(signal);
-            }
-        }
-        let result = py
-            .detach(move || worker.join())
-            .unwrap_or_else(|payload| resume_unwind(payload));
-        (result, interrupt)
-    })
-}
-
-fn report_progress(
-    callback: &Py<PyAny>,
-    token: &mboxturbo::CancelToken,
-    raised: &Sender<PyErr>,
-    report: Progress,
-) {
-    if token.is_cancelled() {
-        return;
-    }
-    Python::attach(|py| {
-        if let Err(error) = callback.call1(py, (report.messages, report.total)) {
-            token.cancel();
-            if let Err(lost) = raised.send(error) {
-                lost.0.write_unraisable(py, None);
-            }
-        }
-    });
-}
-
 pub(crate) fn select_columns(
     mailbox: Arc<mboxturbo::Mailbox>,
     requested: Option<Vec<String>>,
@@ -630,63 +499,5 @@ fn parse_compression(name: &str) -> PyResult<Compression> {
         _ => Err(PyValueError::new_err(format!(
             "unknown compression '{name}'; expected 'zstd', 'snappy' or 'none'"
         ))),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::any::Any;
-    use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
-    use std::time::Instant;
-
-    use super::*;
-
-    fn panicking_worker() -> u8 {
-        panic_any("worker blew up")
-    }
-
-    fn resumed_panic_of_worker() -> Result<(), Box<dyn Any + Send>> {
-        let token = mboxturbo::CancelToken::new();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test contains the resumed worker panic to inspect its payload"
-        )]
-        let outcome = Python::attach(|py| {
-            catch_unwind(AssertUnwindSafe(|| {
-                wait_for_worker(py, &token, panicking_worker)
-            }))
-        });
-        outcome.map(|_| ())
-    }
-
-    #[test]
-    fn a_panicking_worker_resumes_its_panic_on_the_caller_without_hanging() {
-        Python::initialize();
-        let started = Instant::now();
-        let (sender, receiver) = mpsc::channel();
-        // A send fails only once the receiver has timed out, and the test has already failed then.
-        let _runner = thread::spawn(move || drop(sender.send(resumed_panic_of_worker())));
-        let outcome = receiver
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the caller stops waiting for the panicking worker within the timeout");
-        let payload = outcome.expect_err("the worker panic is resumed on the caller");
-        assert_eq!(
-            payload.downcast_ref::<&str>(),
-            Some(&"worker blew up"),
-            "the original panic payload reaches the caller (OWN-01: the wait used to hang)"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "the caller stops waiting promptly after the panic"
-        );
-    }
-
-    #[test]
-    fn a_returning_worker_hands_back_its_value_and_no_interrupt() {
-        Python::initialize();
-        let (value, interrupt) =
-            Python::attach(|py| wait_for_worker(py, &mboxturbo::CancelToken::new(), || 7_u8));
-        assert_eq!(value, 7, "the worker's value is returned");
-        assert!(interrupt.is_none(), "no signal was raised");
     }
 }

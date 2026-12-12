@@ -2,8 +2,7 @@
     clippy::too_many_arguments,
     reason = "pyo3's generated wrapper for #[pymethods] takes the interpreter, the receiver and \
               the raw argument arrays as parameters; the lint fires at the macro call site, so an \
-              expectation on the impl block is unfulfilled and it must stay at module scope; no \
-              signature in this module has that many"
+              expectation on the impl block is unfulfilled and it must stay at module scope"
 )]
 #![expect(
     clippy::multiple_inherent_impl,
