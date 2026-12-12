@@ -73,9 +73,6 @@ class TestDocstrings:
     @pytest.mark.parametrize(
         'name',
         [
-            'Predicate',
-            'HeaderBuilder',
-            'VerdictBuilder',
             'TrustedRelays',
             'AuthenticationMethod',
             'ColumnSelectionOptions',
@@ -84,15 +81,12 @@ class TestDocstrings:
             'Column',
             'MailboxColumnSelection',
             'DatetimeRange',
-            'HeaderFilters',
             'Positions',
             'MailboxExporterOptions',
             'ParquetExporter',
             'MailboxExporter',
             'index_mbox_file',
             'disable_memory_leak_warnings',
-            'header',
-            'verdict',
         ],
     )
     def test_public_names_have_a_docstring(self, name: str) -> None:
@@ -101,12 +95,6 @@ class TestDocstrings:
     @pytest.mark.parametrize(
         ('name', 'methods'),
         [
-            ('Predicate', ['__and__', '__or__', '__invert__', 'from_json', 'to_json']),
-            (
-                'HeaderBuilder',
-                ['exists', 'equals', 'contains', 'startswith', 'matches'],
-            ),
-            ('VerdictBuilder', ['equals', 'all_equal']),
             ('CancelToken', ['cancel', 'is_cancelled']),
             (
                 'MailboxColumnSelection',

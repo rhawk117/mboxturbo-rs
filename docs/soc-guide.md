@@ -1,7 +1,7 @@
 # SOC guide
 
-How to triage a mailbox with mboxturbo: decide which hosts you trust, filter messages by
-header and authentication verdict, pull the parsed authentication columns into Arrow, and
+How to triage a mailbox with mboxturbo: decide which hosts you trust, narrow it by date
+and position, pull the parsed authentication columns into Arrow, and
 hand the rows to your own writer. Every `python` block below runs in order in one namespace
 and is executed by the test suite, so the guide cannot drift from the API. `pyarrow` is
 needed for the exporter block.
@@ -19,19 +19,15 @@ from pathlib import Path
 import pyarrow as pa
 
 from mboxturbo import (
-    AuthenticationMethod,
     Cancelled,
     CancelToken,
     Column,
     DatetimeRange,
-    HeaderFilters,
     Mailbox,
     MailboxExporterOptions,
     ParquetExporter,
-    Predicate,
+    Positions,
     TrustedRelays,
-    header,
-    verdict,
 )
 
 work = Path(tempfile.mkdtemp())
@@ -97,30 +93,6 @@ trust = TrustedRelays(
 only_mx = TrustedRelays(authserv_ids=['mx.example.org'])
 ```
 
-## Predicates
-
-`header(name)` matches the values of one header (names are case-insensitive) with
-`exists()`, `equals(value)`, `contains(value)`, `startswith(value)` and `matches(pattern)`
-(a regular expression found anywhere in the value). `verdict(method)` matches trusted
-authentication results: pass one `AuthenticationMethod` (`DMARC`, `SPF`, `DKIM`, `COMPAUTH`, or its
-name as a string) and call `equals(result)`, or combine flags with `|` and call
-`all_equal(result)` to require every one of them; `equals` on several methods raises and
-points at `all_equal`. Combine predicates with `&` (both), `|` (either) and `~` (not). A
-predicate that cannot be built fails when it is built, not when it runs. A `verdict`
-predicate never matches without `TrustedRelays`.
-
-`to_json()` gives the compact JSON form and `Predicate.from_json` reads it back, so a
-hunt can be stored and shared; predicates compare equal when their JSON is equal.
-
-```python
-passing = verdict(AuthenticationMethod.DMARC).equals('pass')
-aligned = verdict(AuthenticationMethod.DMARC | AuthenticationMethod.SPF).all_equal('pass')
-assert aligned == verdict('dmarc').equals('pass') & verdict('spf').equals('pass')
-suspicious = header('Subject').contains('forged') | ~header('Date').exists()
-hunt = passing & ~suspicious
-assert Predicate.from_json(hunt.to_json()) == hunt
-```
-
 ## Structured columns
 
 Pass these column names to `Mailbox.select`. They are opt-in: the default columns leave
@@ -159,8 +131,8 @@ assert untrusted.column('verdict_dmarc').to_pylist() == [None, None, None]
 dict with `batch_size` and `trusted_relays`. The selection's `.batch_size(n)` and
 `.trusted_relays(relays)` methods set the same values and return a new selection, and
 `.options` reads them back. `MailboxColumnSelection.filter_messages(*filters)` returns a new
-selection keeping only the rows every filter admits, so calls chain. Setting the trusted
-relays replays every earlier filter under them, so it can come before or after filtering:
+selection keeping only the rows every filter admits, so calls chain. The trusted relays
+change only the verdict and trusted columns, never the rows:
 
 - `Positions([...])`: message numbers; sorted and deduplicated, and a position past the
   end raises `MboxTurboError` when the filter is applied.
@@ -168,8 +140,6 @@ relays replays every earlier filter under them, so it can come before or after f
   must be timezone-aware. A message with no usable date is dropped, and
   `MailboxColumnSelection.excluded_undated` counts the undated messages the date filters
   dropped.
-- `HeaderFilters(*predicates)`: every `Predicate` must hold; `verdict` predicates are
-  decided with the selection's trusted relays.
 
 Filters of one kind intersect.
 
@@ -179,7 +149,7 @@ selection = (
     .select(['position', 'subject', 'verdict_dmarc'])
     .filter_messages(
         DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 3, tzinfo=UTC)),
-        HeaderFilters(verdict(AuthenticationMethod.DMARC).equals('pass')),
+        Positions([0, 2]),
     )
     .trusted_relays(only_mx)
 )
@@ -267,9 +237,7 @@ rows = (
     .select(['subject', 'verdict_dmarc'])
     .trusted_relays(only_mx)
     .filter_messages(
-        HeaderFilters(
-            header('Subject').startswith('gen') | verdict('dmarc').equals('fail')
-        )
+        Positions([0, 2]),
     )
     .use_exporter(LineExporter, MailboxExporterOptions(report, extra={'separator': ','}))
 )
