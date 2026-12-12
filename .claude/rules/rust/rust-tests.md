@@ -47,10 +47,10 @@ Convention 4:
 
 ```rust
 // before
-let mailbox = Mailbox::open(&path).expect("open");
+let mailbox = open_mailbox(&path).expect("open");
 prop_assert!(message.parse() || message.subject().is_none());
 // after
-let mailbox = Mailbox::open(&path).expect("fixture mbox opens");
+let mailbox = open_mailbox(&path).expect("fixture mbox opens");
 prop_assert!(message.parse() || message.subject().is_none(), "an unparsable message exposes no subject");
 ```
 

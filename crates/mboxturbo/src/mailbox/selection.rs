@@ -4,8 +4,8 @@ use std::ops::Range;
 use super::Mailbox;
 use crate::error::MboxTurboError;
 
-/// The message positions a [`OwnedRecordBatchReader`](crate::OwnedRecordBatchReader) yields, in the
-/// order given.
+/// The message positions a [`OwnedRecordBatchReader`](crate::OwnedRecordBatchReader) yields.
+/// Ranges keep their order; positions are yielded once each, in ascending mailbox order.
 ///
 /// Positions are zero-based message indexes. A selection is validated against the mailbox
 /// length up front by [`OwnedRecordBatchReader::new`](crate::OwnedRecordBatchReader::new).

@@ -138,7 +138,8 @@ impl<'run> Extraction<'run> {
         self
     }
 
-    /// Extracts only the messages `selection` names, in its order.
+    /// Extracts only the messages `selection` names.
+    /// Ranges keep their order; positions are yielded once each, in ascending mailbox order.
     #[must_use]
     pub fn selection(mut self, selection: Selection) -> Self {
         self.chosen = Chosen::Selection(selection);

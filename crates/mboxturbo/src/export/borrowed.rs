@@ -125,7 +125,8 @@ impl<'run> Export<'run> {
         self
     }
 
-    /// Exports only the messages `selection` names, in its order.
+    /// Exports only the messages `selection` names.
+    /// Ranges keep their order; positions are yielded once each, in ascending mailbox order.
     #[must_use]
     pub fn selection(mut self, selection: Selection) -> Self {
         self.selection = selection;

@@ -56,8 +56,9 @@ impl OwnedRecordBatchReader {
         }
     }
 
-    /// Streams batches over the messages `selection` names, in the order it gives them,
-    /// extracting several batches in parallel at a time. [`Selection::All`] covers the
+    /// Streams batches over the messages `selection` names,
+    /// extracting several batches in parallel at a time. Ranges keep their order; positions are
+    /// yielded once each, in ascending mailbox order. [`Selection::All`] covers the
     /// whole mailbox.
     ///
     /// # Errors
