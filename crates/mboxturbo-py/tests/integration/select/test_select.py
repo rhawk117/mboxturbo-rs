@@ -1,5 +1,5 @@
-"""MailboxColumnSelection.filter_messages narrows rows by position, index date and
-predicate; the trusted relays decide verdicts whichever order they are set in."""
+"""MailboxColumnSelection.filter_messages narrows rows by position and index date;
+the trusted relays decide the verdict columns whichever order they are set in."""
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
@@ -9,7 +9,6 @@ import pytest
 
 from mboxturbo import (
     DatetimeRange,
-    HeaderFilters,
     Mailbox,
     MailboxColumnSelection,
     MailboxExporterOptions,
@@ -17,8 +16,6 @@ from mboxturbo import (
     ParquetExporter,
     Positions,
     TrustedRelays,
-    header,
-    verdict,
 )
 from mboxturbo.tests.drafts import MailboxWriter
 
@@ -153,18 +150,12 @@ class TestDateRange:
         assert dated(mailbox, until=JAN_1).excluded_undated == len(UNDATED)
 
 
-class TestPredicate:
-    def test_a_predicate_keeps_the_matching_rows(self, mailbox: Mailbox) -> None:
+class TestFilters:
+    def test_a_date_range_and_positions_intersect_in_one_call(
+        self, mailbox: Mailbox
+    ) -> None:
         selection = mailbox.select(['position']).filter_messages(
-            HeaderFilters(header('subject').contains('o'))
-        )
-        assert kept(selection) == [0, 1, 2, 4]
-
-    def test_filters_intersect(self, mailbox: Mailbox) -> None:
-        selection = mailbox.select(['position']).filter_messages(
-            Positions([0, 1, 2, 4, 5]),
-            DatetimeRange(since=JAN_3),
-            HeaderFilters(header('subject').contains('o')),
+            Positions([0, 1, 2, 4, 5]), DatetimeRange(since=JAN_3)
         )
         assert kept(selection) == [2, 4]
 
@@ -185,31 +176,19 @@ class TestTrust:
         column = pa.table(selection).column('verdict_dmarc')
         assert column.to_pylist() == ['fail', 'pass', None, None, None, None]
 
-    def test_verdict_predicates_never_match_without_trust(self, mailbox: Mailbox) -> None:
-        selection = mailbox.select(['position']).filter_messages(
-            HeaderFilters(verdict('dmarc').equals('pass'))
-        )
-        assert kept(selection) == []
-
-    def test_trust_decides_the_verdict_predicate_and_ignores_a_forged_header(
+    def test_relays_set_after_filtering_keep_the_rows_and_fill_the_verdicts(
         self, mailbox: Mailbox
     ) -> None:
-        selection = (
-            mailbox
-            .select(['position'])
-            .trusted_relays(self.RELAYS)
-            .filter_messages(HeaderFilters(verdict('dmarc').equals('pass')))
+        filtered = mailbox.select(['position', 'verdict_dmarc']).filter_messages(
+            Positions([0, 1, 2, 3]), DatetimeRange(since=JAN_1)
         )
-        assert kept(selection) == [1]
-
-    def test_relays_set_after_filtering_replay_the_filters(
-        self, mailbox: Mailbox
-    ) -> None:
-        untrusted = mailbox.select(['position']).filter_messages(
-            HeaderFilters(verdict('dmarc').equals('pass')), Positions([0, 1, 2])
-        )
-        assert kept(untrusted) == []
-        assert kept(untrusted.trusted_relays(self.RELAYS)) == [1]
+        before = pa.table(filtered)
+        assert before.column('verdict_dmarc').to_pylist() == [None] * 3
+        trusted = filtered.trusted_relays(self.RELAYS)
+        after = pa.table(trusted)
+        assert after.column('position').to_pylist() == [0, 1, 2]
+        assert trusted.excluded_undated == 1
+        assert after.column('verdict_dmarc').to_pylist() == ['fail', 'pass', None]
 
     def test_relays_given_as_an_option_decide_the_verdicts(
         self, mailbox: Mailbox
@@ -246,19 +225,13 @@ class TestArgumentTypes:
         with pytest.raises(TypeError):
             DatetimeRange(since='2024-01-02')  # ty: ignore[invalid-argument-type]
         with pytest.raises(TypeError):
-            HeaderFilters('subject')  # ty: ignore[invalid-argument-type]
-        with pytest.raises(TypeError):
             mailbox.select().trusted_relays(['mx.example.org'])  # ty: ignore[invalid-argument-type]
 
     def test_filter_messages_rejects_anything_but_a_filter(
         self, mailbox: Mailbox
     ) -> None:
-        with pytest.raises(TypeError, match='DatetimeRange, HeaderFilters or Positions'):
-            mailbox.select().filter_messages(header('subject').exists())  # ty: ignore[invalid-argument-type]
-
-    def test_header_filters_need_a_predicate(self) -> None:
-        with pytest.raises(ValueError, match='at least one predicate'):
-            HeaderFilters()
+        with pytest.raises(TypeError, match='filter_messages takes DatetimeRange'):
+            mailbox.select().filter_messages('subject')  # ty: ignore[invalid-argument-type]
 
     def test_a_zero_batch_size_is_refused(self, mailbox: Mailbox) -> None:
         with pytest.raises(ValueError, match='batch size must be positive'):
@@ -286,10 +259,10 @@ class TestChaining:
         chained = (
             mailbox
             .select(['position'])
-            .filter_messages(HeaderFilters(header('subject').contains('o')))
-            .filter_messages(Positions([0, 2, 3]))
+            .filter_messages(DatetimeRange(since=JAN_2))
+            .filter_messages(Positions([0, 1, 2, 3]))
         )
-        assert kept(chained) == [0, 2]
+        assert kept(chained) == [1, 2]
 
     def test_two_ranges_intersect(self, mailbox: Mailbox) -> None:
         selection = mailbox.select(['position']).filter_messages(

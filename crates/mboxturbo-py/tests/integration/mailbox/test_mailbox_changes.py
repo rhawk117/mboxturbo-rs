@@ -10,12 +10,12 @@ from pathlib import Path
 import pytest
 
 from mboxturbo import (
-    HeaderFilters,
     Mailbox,
     MailboxChangedError,
+    MailboxExporterOptions,
     MailboxLockedError,
     MboxTurboError,
-    header,
+    ParquetExporter,
 )
 
 try:
@@ -59,29 +59,29 @@ def rewrite_in_place(path: Path) -> None:
     path.write_bytes(MBOX.replace(b'body 3', b'body X'))
 
 
-def filter_subjects(mailbox: Mailbox) -> object:
-    return mailbox.select(['position']).filter_messages(
-        HeaderFilters(header('subject').contains('m'))
+def export_positions(mailbox: Mailbox, target: Path) -> int:
+    return mailbox.select(['position']).use_exporter(
+        ParquetExporter, MailboxExporterOptions(target)
     )
 
 
-def test_a_same_length_rewrite_after_open_makes_filter_messages_raise_mailbox_changed(
-    mbox_path: Path,
+def test_a_same_length_rewrite_after_open_makes_an_export_raise_mailbox_changed(
+    mbox_path: Path, tmp_path: Path
 ) -> None:
     with Mailbox(mbox_path) as mailbox:
         rewrite_in_place(mbox_path)
         with pytest.raises(MailboxChangedError) as raised:
-            filter_subjects(mailbox)
+            export_positions(mailbox, tmp_path / 'out.parquet')
     assert str(raised.value.filename) == str(mbox_path), 'filename names the mailbox'
 
 
-def test_a_changed_mailbox_error_from_a_filter_is_caught_as_the_base_error(
-    mbox_path: Path,
+def test_a_changed_mailbox_error_from_an_export_is_caught_as_the_base_error(
+    mbox_path: Path, tmp_path: Path
 ) -> None:
     with Mailbox(mbox_path) as mailbox:
         rewrite_in_place(mbox_path)
         with pytest.raises(MboxTurboError):
-            filter_subjects(mailbox)
+            export_positions(mailbox, tmp_path / 'out.parquet')
 
 
 @needs_flock
