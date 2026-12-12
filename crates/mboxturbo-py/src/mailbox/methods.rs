@@ -129,6 +129,7 @@ impl Mailbox {
         let opened = py.detach(move || open_mapped(given, index.as_deref()));
         let mailbox = opened.map_err(|error| into_py_err(py, *error))?;
         warn_if_unlocked(py, &path, &mailbox)?;
+        warn_if_no_crash_message(py, &path, &mailbox)?;
         Ok(Self {
             path,
             slot: Slot(RwLock::new(Some(Arc::new(mailbox)))),

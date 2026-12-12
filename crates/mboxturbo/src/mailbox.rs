@@ -42,6 +42,23 @@ pub enum CrashMessage {
     Unsupported,
 }
 
+impl CrashMessage {
+    fn of_process() -> Self {
+        #[cfg(unix)]
+        {
+            if sigbus::installed() {
+                Self::Installed
+            } else {
+                Self::Failed
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self::Unsupported
+        }
+    }
+}
+
 pub(crate) struct Row<'bytes> {
     bytes: &'bytes [u8],
     position: usize,
@@ -133,6 +150,7 @@ impl From<DateRange> for Selection {
 #[derive(Debug)]
 pub(crate) struct Mapped {
     contents: MappedFile,
+    crash_message: CrashMessage,
     fingerprint: Fingerprint,
     lock: LockState,
     stability: Stability,
@@ -176,6 +194,7 @@ impl Mapped {
         let lock = lock::acquire(mapped.file(), Path::new(""))
             .expect("the fixture file takes the shared mailbox locks");
         Self {
+            crash_message: CrashMessage::of_process(),
             fingerprint: Fingerprint::new(&mapped, modified),
             contents: mapped,
             lock,
@@ -206,6 +225,7 @@ impl Mapped {
         let opened = unsafe { MappedFile::open_owned(file) };
         let mapped = opened.map_err(|source| MboxTurboError::io(path, source))?;
         Ok(Self {
+            crash_message: CrashMessage::of_process(),
             fingerprint: Fingerprint::new(&mapped, modified),
             contents: mapped,
             lock,
@@ -271,30 +291,15 @@ impl Mailbox {
     }
 
     /// Whether the process-wide handler that turns a SIGBUS from a truncated mapping into one
-    /// line naming the mailbox is installed. The handler is installed once, when the first mailbox
-    /// maps its file, and stays for the life of the process. [`CrashMessage::Failed`] means the
-    /// handler could not be installed, so a truncated file kills the process by SIGBUS without the
-    /// line; the open still succeeded and reads are unaffected until the file is truncated.
-    /// [`CrashMessage::Unsupported`] is the value on targets that have no such handler (every
-    /// target but Unix), where it is never a failure.
+    /// line naming the mailbox was installed, as of this mailbox's open. The handler is installed
+    /// once, when the first mailbox maps its file, and stays for the life of the process.
+    /// [`CrashMessage::Failed`] means the handler could not be installed, so a truncated file
+    /// kills the process by SIGBUS without the line; the open still succeeded and reads are
+    /// unaffected until the file is truncated. [`CrashMessage::Unsupported`] is the value on
+    /// targets that have no such handler (every target but Unix), where it is never a failure.
     #[must_use]
-    #[expect(
-        clippy::unused_self,
-        reason = "the handler is process-wide; the receiver ties the question to an open mailbox"
-    )]
-    pub fn crash_message(&self) -> CrashMessage {
-        #[cfg(unix)]
-        {
-            if sigbus::installed() {
-                CrashMessage::Installed
-            } else {
-                CrashMessage::Failed
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            CrashMessage::Unsupported
-        }
+    pub const fn crash_message(&self) -> CrashMessage {
+        self.contents.crash_message
     }
 
     /// Unix seconds of the Date header of the message at `position`, as the index recorded it,

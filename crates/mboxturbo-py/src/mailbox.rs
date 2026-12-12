@@ -209,16 +209,15 @@ fn unlocked_warning(path: &Path, state: mboxturbo::LockState) -> Option<String> 
     ))
 }
 
-// The one open-time warning entry point: the lock warning, then the crash-message warning.
 fn warn_if_unlocked(py: Python<'_>, path: &Path, mailbox: &mboxturbo::Mailbox) -> PyResult<()> {
-    if let Some(text) = unlocked_warning(path, mailbox.lock_state()) {
-        // Warned through Python so a path that cannot become a C string is still named.
-        let category = py.get_type::<MailboxLockWarning>();
-        py.import("warnings")?
-            .call_method1("warn", (text, category, 1_i32))
-            .map(drop)?;
-    }
-    warn_if_no_crash_message(py, path, mailbox)
+    let Some(text) = unlocked_warning(path, mailbox.lock_state()) else {
+        return Ok(());
+    };
+    // Warned through Python so a path that cannot become a C string is still named.
+    let category = py.get_type::<MailboxLockWarning>();
+    py.import("warnings")?
+        .call_method1("warn", (text, category, 1_i32))
+        .map(drop)
 }
 
 fn crash_message_warning(path: &Path, state: mboxturbo::CrashMessage) -> Option<String> {
@@ -242,7 +241,7 @@ fn warn_if_no_crash_message(
     };
     let category = py.get_type::<PyRuntimeWarning>();
     py.import("warnings")?
-        .call_method1("warn", (text, category, 1))
+        .call_method1("warn", (text, category, 1_i32))
         .map(drop)
 }
 
