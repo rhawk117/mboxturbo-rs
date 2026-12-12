@@ -56,7 +56,6 @@ pub(crate) struct ExportArgs {
     select_file: Option<PathBuf>,
 }
 
-/// The date limits of `export`.
 #[derive(Debug, Args)]
 struct Limits {
     /// Keep only messages dated at or after this moment: an RFC 3339 timestamp with an offset or
@@ -126,7 +125,7 @@ struct Restrictions {
 }
 
 impl Restrictions {
-    fn narrowing(&self, args: &ExportArgs, mailbox: &Mailbox) -> Result<Narrowing<'_>, Failure> {
+    fn narrowing(&self, args: &ExportArgs, mailbox: &Mailbox) -> Result<Narrowing, Failure> {
         let mut narrowing = Narrowing::new();
         if !self.bounds.is_unbounded() {
             narrowing = narrowing.dates(self.bounds);

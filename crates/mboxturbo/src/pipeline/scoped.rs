@@ -32,14 +32,6 @@ pub(crate) struct Run<'run> {
 }
 
 impl<'run> Run<'run> {
-    pub(crate) const fn cancel(self) -> Option<&'run CancelToken> {
-        self.cancel
-    }
-
-    pub(crate) const fn mailbox(self) -> &'run Mailbox {
-        self.mailbox
-    }
-
     pub(crate) const fn new(cancel: Option<&'run CancelToken>, mailbox: &'run Mailbox) -> Self {
         Self { cancel, mailbox }
     }

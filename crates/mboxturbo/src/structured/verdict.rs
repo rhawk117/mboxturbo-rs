@@ -115,11 +115,3 @@ pub(crate) fn trusted_entry<'decided, 'mail>(
                 .find(|entry| entry.method() == method)
         })
 }
-
-pub(crate) fn verdict_is(
-    decided: &[DecidedResults<'_>],
-    method: &AuthMethod<'_>,
-    word: &str,
-) -> bool {
-    trusted_entry(decided, method).is_some_and(|entry| entry.result().name() == word)
-}

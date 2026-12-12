@@ -32,9 +32,9 @@ pub(crate) fn error_code(stage: Stage, error: &MboxTurboError) -> u8 {
         MboxTurboError::Io { source, .. } | MboxTurboError::Stream { source } => {
             io_code(stage, source)
         },
-        MboxTurboError::InvalidPredicate { .. }
-        | MboxTurboError::PositionOutOfRange { .. }
-        | MboxTurboError::UnsupportedColumn { .. } => USAGE,
+        MboxTurboError::PositionOutOfRange { .. } | MboxTurboError::UnsupportedColumn { .. } => {
+            USAGE
+        },
         MboxTurboError::TargetExists { .. } | MboxTurboError::TargetNotReplaceable { .. } => {
             TARGET_EXISTS
         },
@@ -58,7 +58,7 @@ fn io_code(stage: Stage, source: &io::Error) -> u8 {
 mod tests {
     use std::path::PathBuf;
 
-    use mboxturbo::{Corruption, DestinationKind, Mailbox, MailboxChange, Predicate};
+    use mboxturbo::{Corruption, DestinationKind, Mailbox, MailboxChange};
 
     use super::*;
     use crate::process::failure::Failure;
@@ -195,13 +195,6 @@ mod tests {
             64,
             "an out-of-range position is a usage error"
         );
-    }
-
-    #[test]
-    fn an_invalid_predicate_exits_64() {
-        let error = Predicate::from_json("{\"op\":\"and\",\"args\":[]}")
-            .expect_err("an empty `and` is invalid");
-        assert_eq!(code(&error), 64, "an invalid predicate is a usage error");
     }
 
     #[test]

@@ -22,10 +22,10 @@
 //!   fail at once with [`MboxTurboError::MailboxLocked`]. The locks are held until the last owner
 //!   of the mapping drops, and they bind only writers that ask for them.
 //! - **Changes are detected, not prevented.** [`Mailbox::verify_unchanged`] and the checks before
-//!   and after each batch in export, the Arrow stream and the filter return
-//!   [`MboxTurboError::MailboxChanged`] when the length, modification time, change time,
-//!   permissions or the file behind the path differ from what was opened. Unix compares all of
-//!   these; Windows compares the length and the modification time.
+//!   and after each batch in export and the Arrow stream return [`MboxTurboError::MailboxChanged`]
+//!   when the length, modification time, change time, permissions or the file behind the path
+//!   differ from what was opened. Unix compares all of these; Windows compares the length and the
+//!   modification time.
 //! - **A truncation or read error can still crash the process.** When a read reaches truncated or
 //!   unreadable bytes before a check does, the process prints `mboxturbo: <path> was truncated or
 //!   could not be read while it was being read; the process cannot continue` and dies by SIGBUS. On
@@ -68,10 +68,10 @@ mod structured;
 mod width;
 
 pub use columns::{Column, UnknownColumn};
-pub use error::{Corruption, MailboxChange, MboxTurboError, PredicateFault};
+pub use error::{Corruption, MailboxChange, MboxTurboError};
 pub use export::borrowed::Export;
 pub use export::{CancelToken, Exporter, Progress};
-pub use filter::{DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod};
+pub use filter::{DateBounds, Narrowed, Narrowing, Selection};
 pub use index::{BlockSize, Fingerprint, IndexBytes, MessageIndexView};
 pub use mailbox::{
     BoundaryCheck, CrashMessage, DateRange, IndexOrigin, IndexPolicy, IndexSource, LockState,

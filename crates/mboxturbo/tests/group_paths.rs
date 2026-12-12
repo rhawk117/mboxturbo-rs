@@ -1,8 +1,6 @@
 //! Every public item is importable by its group path as well as from the crate root.
 
-use mboxturbo::filter::{
-    DateBounds, Filter, Narrowed, Narrowing, Predicate, Selection, VerdictMethod,
-};
+use mboxturbo::filter::{DateBounds, Narrowed, Narrowing, Selection};
 use mboxturbo::message::{Address, Attachment, MboxMessage, Timestamp};
 use mboxturbo::pipeline::{Compression, OwnedRecordBatchReader, Pipeline};
 use mboxturbo::sink::{
@@ -34,12 +32,9 @@ mod tests {
     fn filter_items() -> Vec<(&'static str, &'static str, &'static str)> {
         vec![
             item!(DateBounds, ::mboxturbo::DateBounds),
-            item!(Filter, ::mboxturbo::Filter),
             item!(Narrowed, ::mboxturbo::Narrowed),
-            item!(Narrowing<'static>, ::mboxturbo::Narrowing<'static>),
-            item!(Predicate, ::mboxturbo::Predicate),
+            item!(Narrowing, ::mboxturbo::Narrowing),
             item!(Selection, ::mboxturbo::Selection),
-            item!(VerdictMethod, ::mboxturbo::VerdictMethod),
         ]
     }
 
