@@ -232,28 +232,25 @@ impl Filter {
         })
     }
 
-    // The checks bracket every read of mapped bytes, so a window scanned while the file changed
-    // never reaches the result.
     fn scan(&self, run: Run<'_>, ranges: &[Range<usize>]) -> Result<Vec<usize>, MboxTurboError> {
         check_cancelled(run.cancel())?;
         #[cfg(test)]
         if let Some(probe) = &self.probe {
             probe.started(ranges);
         }
-        let mailbox = run.mailbox();
-        mailbox.verify_unchanged()?;
-        let found = ranges
-            .iter()
-            .flat_map(|range| mailbox.rows(range.clone()))
-            .filter(|row| self.matches(row.bytes()))
-            .map(|row| row.position())
-            .collect();
-        #[cfg(test)]
-        if let Some(probe) = &self.probe {
-            probe.read(ranges);
-        }
-        mailbox.verify_unchanged()?;
-        Ok(found)
+        run.mailbox().read_unchanged(|mailbox| {
+            let found = ranges
+                .iter()
+                .flat_map(|range| mailbox.rows(range.clone()))
+                .filter(|row| self.matches(row.bytes()))
+                .map(|row| row.position())
+                .collect();
+            #[cfg(test)]
+            if let Some(probe) = &self.probe {
+                probe.read(ranges);
+            }
+            found
+        })
     }
 
     /// This filter deciding verdicts by `trust`.

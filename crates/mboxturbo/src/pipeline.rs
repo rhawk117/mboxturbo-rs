@@ -120,24 +120,24 @@ impl Pipeline {
         self.extract_runs(mailbox, &[clamped])
     }
 
-    // The checks bracket every read of mapped bytes, so a batch assembled while the file
-    // changed is never handed on.
     fn extract_runs(
         &self,
         mailbox: &Mailbox,
         runs: &[Range<usize>],
     ) -> Result<RecordBatch, MboxTurboError> {
-        mailbox.verify_unchanged()?;
-        let batch = self.assemble(mailbox, runs);
-        #[cfg(test)]
-        if let Some(probe) = &self.probe {
-            probe.read(runs);
-        }
-        mailbox.verify_unchanged()?;
-        batch.map_err(|source| MboxTurboError::Arrow {
-            positions: covering(runs),
-            source,
-        })
+        mailbox
+            .read_unchanged(|stable| {
+                let batch = self.assemble(stable, runs);
+                #[cfg(test)]
+                if let Some(probe) = &self.probe {
+                    probe.read(runs);
+                }
+                batch
+            })?
+            .map_err(|source| MboxTurboError::Arrow {
+                positions: covering(runs),
+                source,
+            })
     }
 
     /// Plans extraction of `columns` in batches of `batch_size` rows (at least one).

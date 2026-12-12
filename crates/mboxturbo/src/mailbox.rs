@@ -515,6 +515,22 @@ impl Mailbox {
         Some(self.contents.span(self.checked_span(position)?)?.bytes())
     }
 
+    /// Runs `read` between two [`verify_unchanged`](Self::verify_unchanged) checks, so a read of
+    /// mapped bytes that overlapped a change to the file never reaches the caller.
+    ///
+    /// # Errors
+    ///
+    /// The error of either check; `read` runs only when the first one passes.
+    pub(crate) fn read_unchanged<T>(
+        &self,
+        read: impl FnOnce(&Self) -> T,
+    ) -> Result<T, MboxTurboError> {
+        self.contents.verify_unchanged()?;
+        let value = read(self);
+        self.contents.verify_unchanged()?;
+        Ok(value)
+    }
+
     fn rebuilt(&self, position: usize) -> Option<Range<usize>> {
         let index = self.message_index();
         index.force_rebuild();
