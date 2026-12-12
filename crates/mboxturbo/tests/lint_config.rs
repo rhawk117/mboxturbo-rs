@@ -6,7 +6,18 @@ mod lint_config {
     use std::fs;
     use std::path::Path;
 
-    use toml_edit::{DocumentMut, Item, Value};
+    use toml_edit::{Datetime, DocumentMut, Item, Table, Value};
+
+    #[derive(Debug, PartialEq)]
+    enum Setting {
+        Array(Vec<Self>),
+        Boolean(bool),
+        Datetime(Datetime),
+        Float(f64),
+        Integer(i64),
+        Table(Vec<(String, Self)>),
+        Text(String),
+    }
 
     fn read_document(file: &str) -> DocumentMut {
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
@@ -15,67 +26,71 @@ mod lint_config {
             .expect("the clippy.toml file is valid TOML")
     }
 
-    fn value_text(value: &Value) -> String {
+    fn setting_of_value(value: &Value) -> Setting {
         match value {
-            Value::String(text) => format!("{:?}", text.value()),
-            Value::Integer(number) => number.value().to_string(),
-            Value::Float(number) => number.value().to_string(),
-            Value::Boolean(flag) => flag.value().to_string(),
-            Value::Datetime(moment) => moment.value().to_string(),
-            Value::Array(array) => format!(
-                "[{}]",
-                array.iter().map(value_text).collect::<Vec<_>>().join(", ")
-            ),
-            Value::InlineTable(table) => {
-                pairs_text(table.iter().map(|(key, inner)| (key, value_text(inner))))
-            },
-        }
-    }
-
-    fn pairs_text<'key>(pairs: impl Iterator<Item = (&'key str, String)>) -> String {
-        let fields: Vec<String> = pairs.map(|(key, text)| format!("{key} = {text}")).collect();
-        format!("{{ {} }}", fields.join(", "))
-    }
-
-    fn item_text(item: &Item) -> String {
-        match item {
-            Item::Value(value) => value_text(value),
-            Item::Table(table) => {
-                pairs_text(table.iter().map(|(key, inner)| (key, item_text(inner))))
-            },
-            Item::ArrayOfTables(tables) => format!(
-                "[{}]",
-                tables
+            Value::String(text) => Setting::Text(text.value().clone()),
+            Value::Integer(number) => Setting::Integer(*number.value()),
+            Value::Float(number) => Setting::Float(*number.value()),
+            Value::Boolean(flag) => Setting::Boolean(*flag.value()),
+            Value::Datetime(moment) => Setting::Datetime(*moment.value()),
+            Value::Array(array) => Setting::Array(array.iter().map(setting_of_value).collect()),
+            Value::InlineTable(table) => Setting::Table(
+                table
                     .iter()
-                    .map(|table| pairs_text(
-                        table.iter().map(|(key, inner)| (key, item_text(inner)))
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                    .map(|(key, inner)| (key.to_owned(), setting_of_value(inner)))
+                    .collect(),
             ),
-            Item::None => String::new(),
         }
     }
 
-    fn entries(item: &Item) -> Vec<String> {
-        item.as_array().map_or_else(
-            || vec![item_text(item)],
-            |array| array.iter().map(value_text).collect(),
+    fn setting_of_table(table: &Table) -> Setting {
+        Setting::Table(
+            table
+                .iter()
+                .map(|(key, inner)| (key.to_owned(), setting_of_item(inner)))
+                .collect(),
         )
+    }
+
+    fn setting_of_item(item: &Item) -> Setting {
+        match item {
+            Item::Value(value) => setting_of_value(value),
+            Item::Table(table) => setting_of_table(table),
+            Item::ArrayOfTables(tables) => {
+                Setting::Array(tables.iter().map(setting_of_table).collect())
+            },
+            Item::None => Setting::Array(Vec::new()),
+        }
+    }
+
+    fn entries(item: &Item) -> Vec<Setting> {
+        match setting_of_item(item) {
+            Setting::Array(entries) => entries,
+            single @ (Setting::Boolean(_)
+            | Setting::Datetime(_)
+            | Setting::Float(_)
+            | Setting::Integer(_)
+            | Setting::Table(_)
+            | Setting::Text(_)) => vec![single],
+        }
+    }
+
+    fn is_list(item: &Item) -> bool {
+        item.is_array() || item.is_array_of_tables()
     }
 
     fn lost(key: &str, root: &Item, found: Option<&Item>) -> Vec<String> {
         let Some(copy) = found else {
             return vec![format!("{key} is missing")];
         };
-        if root.is_array() != copy.is_array() {
-            return vec![format!("{key} changes between an array and a single value")];
+        if is_list(root) != is_list(copy) {
+            return vec![format!("{key} changes between a list and a single value")];
         }
         let kept = entries(copy);
         entries(root)
             .into_iter()
             .filter(|entry| !kept.contains(entry))
-            .map(|entry| format!("{key} lacks or changes {entry}"))
+            .map(|entry| format!("{key} lacks or changes {entry:?}"))
             .collect()
     }
 
@@ -108,7 +123,7 @@ mod lint_config {
         let copy = parsed("threshold = 4\nbanned = [{ path = \"a\" }]\n");
         assert_eq!(
             drift(&root, &copy),
-            vec!["banned lacks or changes { path = \"b\" }".to_owned()],
+            vec!["banned lacks or changes Table([(\"path\", Text(\"b\"))])".to_owned()],
             "the entry missing from the copy is the only drift"
         );
     }
@@ -120,7 +135,7 @@ mod lint_config {
         assert_eq!(
             drift(&root, &copy),
             vec![
-                "threshold lacks or changes 4".to_owned(),
+                "threshold lacks or changes Integer(4)".to_owned(),
                 "flag is missing".to_owned()
             ],
             "both the changed and the missing setting are reported"
@@ -136,6 +151,44 @@ mod lint_config {
             drift(&root, &copy),
             Vec::<String>::new(),
             "the copy may add"
+        );
+    }
+
+    #[test]
+    fn an_inline_table_key_containing_a_separator_does_not_match_two_keys() {
+        let root = parsed("methods = [{ a = 1, b = 2 }]\n");
+        let copy = parsed("methods = [{ \"a = 1, b\" = 2 }]\n");
+        assert_eq!(
+            drift(&root, &copy).len(),
+            1,
+            "one key named `a = 1, b` is not the two keys a and b"
+        );
+    }
+
+    #[test]
+    fn an_integer_and_a_float_of_the_same_number_differ() {
+        let root = parsed("threshold = 4\n");
+        let copy = parsed("threshold = 4.0\n");
+        assert_eq!(
+            drift(&root, &copy).len(),
+            1,
+            "4 and 4.0 are different clippy settings"
+        );
+    }
+
+    #[test]
+    fn a_copy_may_add_an_entry_to_a_root_array_of_tables() {
+        let root = parsed("[[banned]]\npath = \"a\"\n");
+        let copy = parsed("[[banned]]\npath = \"b\"\n[[banned]]\npath = \"a\"\n");
+        assert_eq!(
+            drift(&root, &copy),
+            Vec::<String>::new(),
+            "the copy keeps the root table and adds one"
+        );
+        assert_eq!(
+            drift(&copy, &root).len(),
+            1,
+            "a copy that drops a root table is reported"
         );
     }
 }
