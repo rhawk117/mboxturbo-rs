@@ -368,9 +368,8 @@ mod signals {
     }
 
     #[test]
-    fn sigterm_while_the_where_file_is_read_exits_143() {
-        let predicate = r#"{"op":"contains","header":"subject","value":"o"}"#;
-        interrupt_before_the_scan(&["--where-file"], "TERM", predicate);
+    fn sigterm_while_the_select_file_is_read_exits_143() {
+        interrupt_before_the_scan(&["--select-file"], "TERM", SELECT_ALL);
     }
 
     #[test]

@@ -7,9 +7,9 @@ use std::{fs, io};
 use clap::{Args, ValueEnum};
 use mboxturbo::{
     CancelToken, Column, Compression, CsvExporter, DateBounds, Destination, DestinationKind,
-    EmlExporter, Export, ExportSummary, Exporter, Filter, FormulaEscaping, IndexOrigin,
-    IpcExporter, JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowing, Overwrite,
-    ParquetExporter, Pipeline, Predicate, Progress,
+    EmlExporter, Export, ExportSummary, Exporter, FormulaEscaping, IndexOrigin, IpcExporter,
+    JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowing, Overwrite, ParquetExporter,
+    Pipeline, Progress,
 };
 
 use crate::input::open::open;
@@ -56,7 +56,7 @@ pub(crate) struct ExportArgs {
     select_file: Option<PathBuf>,
 }
 
-/// The filters of `export` that decide by what a message holds rather than where it is.
+/// The date limits of `export`.
 #[derive(Debug, Args)]
 struct Limits {
     /// Keep only messages dated at or after this moment: an RFC 3339 timestamp with an offset or
@@ -67,13 +67,6 @@ struct Limits {
     /// with no date are excluded.
     #[arg(long, value_name = "WHEN")]
     until: Option<Box<str>>,
-    /// A file holding the predicate in its JSON form, as for `--where`.
-    #[arg(long, value_name = "PATH")]
-    where_file: Option<PathBuf>,
-    /// Keep only messages matching this predicate, given in its JSON form such as
-    /// `{"op":"contains","header":"subject","value":"invoice"}`.
-    #[arg(long = "where", value_name = "JSON", conflicts_with = "where_file")]
-    where_json: Option<String>,
 }
 
 impl ExportArgs {
@@ -129,7 +122,6 @@ impl Format {
 
 struct Restrictions {
     bounds: DateBounds,
-    filter: Option<Filter>,
     ranges: Vec<Range<usize>>,
 }
 
@@ -141,9 +133,6 @@ impl Restrictions {
         }
         if let Some(positions) = chosen_positions(args, &self.ranges, mailbox)? {
             narrowing = narrowing.positions(positions);
-        }
-        if let Some(filter) = &self.filter {
-            narrowing = narrowing.filter(filter);
         }
         Ok(narrowing)
     }
@@ -270,7 +259,6 @@ fn restrictions(args: &ExportArgs) -> Result<Restrictions, Failure> {
     Ok(Restrictions {
         ranges: select::parse_all(&args.select)?,
         bounds: dates::bounds(args.limits.since.as_deref(), args.limits.until.as_deref())?,
-        filter: filter(args)?,
     })
 }
 
@@ -432,23 +420,6 @@ fn scan_failure(error: MboxTurboError, args: &ExportArgs, watch: &Watch) -> Fail
         error
     };
     core_failure(named, &watch.interrupts)
-}
-
-fn filter(args: &ExportArgs) -> Result<Option<Filter>, Failure> {
-    let text = match (&args.limits.where_json, &args.limits.where_file) {
-        (Some(json), _) => json.clone(),
-        (None, Some(path)) => fs::read_to_string(path).map_err(|source| {
-            Failure::other(Box::new(MboxTurboError::Io {
-                path: path.clone(),
-                source,
-            }))
-        })?,
-        (None, None) => return Ok(None),
-    };
-    let predicate = Predicate::from_json(&text).map_err(|error| Failure::other(Box::new(error)))?;
-    Filter::new(&predicate)
-        .map(Some)
-        .map_err(|error| Failure::other(Box::new(error)))
 }
 
 fn chosen_positions(
