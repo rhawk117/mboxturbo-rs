@@ -66,13 +66,11 @@ impl MailboxColumnSelection {
     /// A new selection reading ``rows`` rows per batch, keeping these rows; ``ValueError`` when
     /// ``rows`` is zero.
     fn batch_size(&self, rows: usize) -> PyResult<Self> {
-        // with_batch_size consumes its receiver, and this selection keeps its own options.
-        let options = self.options.clone().with_batch_size(rows)?;
-        Ok(Self {
-            pipeline: Arc::new(pipeline_for(&self.columns, &options)),
-            options,
-            ..self.clone()
-        })
+        let mut selection = self.clone();
+        // with_batch_size consumes its receiver, so the clone's options are rebuilt in place.
+        selection.options = selection.options.with_batch_size(rows)?;
+        selection.pipeline = Arc::new(pipeline_for(&selection.columns, &selection.options));
+        Ok(selection)
     }
 
     /// Names of the selected columns, in order.

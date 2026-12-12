@@ -139,22 +139,18 @@ impl MailboxColumnSelection {
 
     fn narrowed_by(&self, wanted: Arc<Wanted>) -> Result<Self, Box<MboxTurboError>> {
         let narrowed = self.narrowed(&wanted)?;
-        let mut filters = self.filters.clone();
-        filters.push(wanted);
-        let rows = match kept_rows(narrowed.selection, self.mailbox.len()) {
-            Some(kept) if self.rows.as_deref() == Some(kept.as_slice()) => self.rows.clone(),
-            // The narrowed rows differ from the parent's, so they need their own allocation.
-            other => other.map(Arc::from),
-        };
-        Ok(Self {
-            excluded_undated: self
-                .excluded_undated
-                .saturating_add(narrowed.excluded_undated.unwrap_or(0)),
-            filters,
-            messages: narrowed.count,
-            rows,
-            ..self.clone()
-        })
+        let mut selection = self.clone();
+        selection.filters.push(wanted);
+        selection.excluded_undated = self
+            .excluded_undated
+            .saturating_add(narrowed.excluded_undated.unwrap_or(0));
+        selection.messages = narrowed.count;
+        let kept = kept_rows(narrowed.selection, self.mailbox.len());
+        // The narrowed rows differ from the parent's, so they need their own allocation.
+        if kept.as_deref() != self.rows.as_deref() {
+            selection.rows = kept.map(Arc::from);
+        }
+        Ok(selection)
     }
 
     fn prepare(&self, destination: Destination, options: &MailboxExporterOptions) -> Export<'_> {
