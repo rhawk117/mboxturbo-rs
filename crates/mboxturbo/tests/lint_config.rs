@@ -19,6 +19,19 @@ mod lint_config {
         Text(String),
     }
 
+    #[derive(Debug, PartialEq)]
+    enum Problem {
+        Entry(Setting),
+        Missing,
+        Reshaped,
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Drift {
+        key: String,
+        problem: Problem,
+    }
+
     fn read_document(file: &str) -> DocumentMut {
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
             .expect("the clippy.toml file is readable")
@@ -34,7 +47,7 @@ mod lint_config {
             Value::Boolean(flag) => Setting::Boolean(*flag.value()),
             Value::Datetime(moment) => Setting::Datetime(*moment.value()),
             Value::Array(array) => Setting::Array(array.iter().map(setting_of_value).collect()),
-            Value::InlineTable(table) => Setting::Table(
+            Value::InlineTable(table) => table_of(
                 table
                     .iter()
                     .map(|(key, inner)| (key.to_owned(), setting_of_value(inner)))
@@ -43,8 +56,13 @@ mod lint_config {
         }
     }
 
+    fn table_of(mut pairs: Vec<(String, Setting)>) -> Setting {
+        pairs.sort_by(|(left, _), (right, _)| left.cmp(right));
+        Setting::Table(pairs)
+    }
+
     fn setting_of_table(table: &Table) -> Setting {
-        Setting::Table(
+        table_of(
             table
                 .iter()
                 .map(|(key, inner)| (key.to_owned(), setting_of_item(inner)))
@@ -79,25 +97,33 @@ mod lint_config {
         item.is_array() || item.is_array_of_tables()
     }
 
-    fn lost(key: &str, root: &Item, found: Option<&Item>) -> Vec<String> {
+    fn lost(key: &str, root: &Item, found: Option<&Item>) -> Vec<Drift> {
+        let drift = |problem| Drift {
+            key: key.to_owned(),
+            problem,
+        };
         let Some(copy) = found else {
-            return vec![format!("{key} is missing")];
+            return vec![drift(Problem::Missing)];
         };
         if is_list(root) != is_list(copy) {
-            return vec![format!("{key} changes between a list and a single value")];
+            return vec![drift(Problem::Reshaped)];
         }
         let kept = entries(copy);
         entries(root)
             .into_iter()
             .filter(|entry| !kept.contains(entry))
-            .map(|entry| format!("{key} lacks or changes {entry:?}"))
+            .map(|entry| drift(Problem::Entry(entry)))
             .collect()
     }
 
-    fn drift(root: &DocumentMut, copy: &DocumentMut) -> Vec<String> {
+    fn drift(root: &DocumentMut, copy: &DocumentMut) -> Vec<Drift> {
         root.iter()
             .flat_map(|(key, item)| lost(key, item, copy.get(key)))
             .collect()
+    }
+
+    fn keys(drifted: &[Drift]) -> Vec<&str> {
+        drifted.iter().map(|found| found.key.as_str()).collect()
     }
 
     fn parsed(text: &str) -> DocumentMut {
@@ -112,7 +138,7 @@ mod lint_config {
         );
         assert!(
             drifted.is_empty(),
-            "crates/mboxturbo/clippy.toml drifts from the root file: {drifted:?}"
+            "crates/mboxturbo/clippy.toml lacks or changes these root settings: {drifted:#?}"
         );
     }
 
@@ -121,10 +147,17 @@ mod lint_config {
         let root =
             parsed("threshold = 4\nbanned = [\n    { path = \"a\" },\n    { path = \"b\" },\n]\n");
         let copy = parsed("threshold = 4\nbanned = [{ path = \"a\" }]\n");
-        assert_eq!(
-            drift(&root, &copy),
-            vec!["banned lacks or changes Table([(\"path\", Text(\"b\"))])".to_owned()],
-            "the entry missing from the copy is the only drift"
+        let drifted = drift(&root, &copy);
+        assert_eq!(keys(&drifted), vec!["banned"], "only the array drifts");
+        assert!(
+            matches!(
+                drifted.as_slice(),
+                [Drift {
+                    problem: Problem::Entry(_),
+                    ..
+                }]
+            ),
+            "one entry is lost, not the whole key"
         );
     }
 
@@ -132,13 +165,27 @@ mod lint_config {
     fn a_changed_or_missing_root_setting_is_reported() {
         let root = parsed("threshold = 4\nflag = true\n");
         let copy = parsed("threshold = 5\n");
+        let drifted = drift(&root, &copy);
         assert_eq!(
-            drift(&root, &copy),
-            vec![
-                "threshold lacks or changes Integer(4)".to_owned(),
-                "flag is missing".to_owned()
-            ],
+            keys(&drifted),
+            vec!["threshold", "flag"],
             "both the changed and the missing setting are reported"
+        );
+        assert!(
+            matches!(
+                drifted.as_slice(),
+                [
+                    Drift {
+                        problem: Problem::Entry(Setting::Integer(4)),
+                        ..
+                    },
+                    Drift {
+                        problem: Problem::Missing,
+                        ..
+                    }
+                ]
+            ),
+            "the first changed, the second is absent"
         );
     }
 
@@ -147,10 +194,17 @@ mod lint_config {
         let root = parsed("methods = [{ path = \"a\" }]\n");
         let copy =
             parsed("methods = [{ path = \"b\" }, { path = \"a\" }]\ntypes = [{ path = \"c\" }]\n");
+        assert_eq!(drift(&root, &copy), Vec::new(), "the copy may add");
+    }
+
+    #[test]
+    fn an_inline_table_with_its_keys_in_another_order_is_the_same_entry() {
+        let root = parsed("methods = [{ path = \"a\", reason = \"r\" }]\n");
+        let copy = parsed("methods = [{ reason = \"r\", path = \"a\" }]\n");
         assert_eq!(
             drift(&root, &copy),
-            Vec::<String>::new(),
-            "the copy may add"
+            Vec::new(),
+            "key order carries no meaning"
         );
     }
 
@@ -159,8 +213,8 @@ mod lint_config {
         let root = parsed("methods = [{ a = 1, b = 2 }]\n");
         let copy = parsed("methods = [{ \"a = 1, b\" = 2 }]\n");
         assert_eq!(
-            drift(&root, &copy).len(),
-            1,
+            keys(&drift(&root, &copy)),
+            vec!["methods"],
             "one key named `a = 1, b` is not the two keys a and b"
         );
     }
@@ -170,8 +224,8 @@ mod lint_config {
         let root = parsed("threshold = 4\n");
         let copy = parsed("threshold = 4.0\n");
         assert_eq!(
-            drift(&root, &copy).len(),
-            1,
+            keys(&drift(&root, &copy)),
+            vec!["threshold"],
             "4 and 4.0 are different clippy settings"
         );
     }
@@ -182,12 +236,12 @@ mod lint_config {
         let copy = parsed("[[banned]]\npath = \"b\"\n[[banned]]\npath = \"a\"\n");
         assert_eq!(
             drift(&root, &copy),
-            Vec::<String>::new(),
+            Vec::new(),
             "the copy keeps the root table and adds one"
         );
         assert_eq!(
-            drift(&copy, &root).len(),
-            1,
+            keys(&drift(&copy, &root)),
+            vec!["banned"],
             "a copy that drops a root table is reported"
         );
     }
