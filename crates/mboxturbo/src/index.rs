@@ -171,13 +171,6 @@ struct Want {
     section: Section,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Probe {
-    entry: Parsed,
-    position: usize,
-    within: usize,
-}
-
 #[derive(Debug)]
 enum Entries {
     One(Parsed),
@@ -385,12 +378,8 @@ impl MessageIndex {
     }
 
     #[inline(never)]
-    fn verified_edge(&self, probe: Probe) -> Option<(u64, u64)> {
-        let Probe {
-            entry,
-            position,
-            within,
-        } = probe;
+    fn verified_edge(&self, entry: Parsed, position: usize) -> Option<(u64, u64)> {
+        let (_, within) = self.layout.place(position)?;
         let bytes = self.original.bytes();
         let start = entry.start(bytes, within)?;
         if self.layout.is_last(position) {
@@ -408,26 +397,18 @@ impl MessageIndex {
         if self.replacement.get().is_some() || position >= count {
             return None;
         }
-        let (block, within) = self.layout.place(position)?;
+        let (block, _) = self.layout.place(position)?;
         let entry = self.starts_entries.get(block)?.load()?;
-        let (first, next) = self.verified_starts(Probe {
-            entry,
-            position,
-            within,
-        })?;
+        let (first, next) = self.verified_starts(entry, position)?;
         Layout::bounded(narrow(first)?, narrow(next)?, mailbox)
     }
 
     #[inline]
-    fn verified_starts(&self, probe: Probe) -> Option<(u64, u64)> {
-        let Probe {
-            entry,
-            position,
-            within,
-        } = probe;
+    fn verified_starts(&self, entry: Parsed, position: usize) -> Option<(u64, u64)> {
+        let (_, within) = self.layout.place(position)?;
         let ends_block = self.layout.place(position.checked_add(1)?)?.1 == 0;
         if self.layout.is_last(position) || ends_block {
-            self.verified_edge(probe)
+            self.verified_edge(entry, position)
         } else {
             entry.start_pair(self.original.bytes(), within)
         }
