@@ -38,8 +38,8 @@ MESSAGES = 4
 
 MBOX = b''.join(
     b'From a@example.com Mon Jan  1 00:00:00 2024\n'
-    b'Date: Mon, 1 Jan 2024 00:00:00 +0000\n'
-    b'Subject: m%d\n\nbody %d\n\n' % (number, number)
+    b'Date: %d Jan 2024 00:00:00 +0000\n'
+    b'Subject: m%d\n\nbody %d\n\n' % (number + 1, number, number)
     for number in range(MESSAGES)
 )
 
@@ -93,8 +93,8 @@ def test_a_changed_mailbox_error_from_an_export_is_caught_as_the_base_error(
     [
         pytest.param(Positions([0, 3]), 2, id='positions'),
         pytest.param(
-            DatetimeRange(since=datetime(2024, 1, 1, tzinfo=UTC)),
-            MESSAGES,
+            DatetimeRange(since=datetime(2024, 1, 2, tzinfo=UTC)),
+            MESSAGES - 1,
             id='date-range',
         ),
     ],

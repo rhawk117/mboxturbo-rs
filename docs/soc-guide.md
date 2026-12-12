@@ -232,6 +232,9 @@ Its optional `kind` attribute picks what `out` is: `'file'` (the default) gives 
 with `write(data)` whose bytes become the target file, and `'directory'` gives the staging
 `pathlib.Path` that becomes the target directory.
 
+The example exports the messages in `keep`, the positions chosen by DMARC verdict in
+[Selecting rows](#selecting-rows).
+
 ```python
 class LineExporter:
     kind = 'file'
