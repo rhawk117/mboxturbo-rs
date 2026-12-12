@@ -55,11 +55,11 @@ mod arrow_handle;
 mod columns;
 mod error;
 mod export;
-pub mod filter;
 mod index;
 mod mailbox;
 mod mapped_file;
 pub mod message;
+pub mod narrowing;
 pub mod pipeline;
 #[cfg(unix)]
 mod sigbus;
@@ -71,7 +71,6 @@ pub use columns::{Column, UnknownColumn};
 pub use error::{Corruption, MailboxChange, MboxTurboError};
 pub use export::borrowed::Export;
 pub use export::{CancelToken, Exporter, Progress};
-pub use filter::{DateBounds, Narrowed, Narrowing, Selection};
 pub use index::{BlockSize, Fingerprint, IndexBytes, MessageIndexView};
 pub use mailbox::{
     BoundaryCheck, CrashMessage, DateRange, IndexOrigin, IndexPolicy, IndexSource, LockState,
@@ -79,6 +78,7 @@ pub use mailbox::{
 };
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{Address, Attachment, MboxMessage, Timestamp};
+pub use narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 pub use pipeline::{Compression, Extraction, OwnedRecordBatchReader, Pipeline};
 pub use sink::{
     CsvExporter, Destination, DestinationKind, DestinationSink, EmlExporter, ExportSummary,

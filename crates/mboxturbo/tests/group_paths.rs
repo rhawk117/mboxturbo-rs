@@ -1,7 +1,7 @@
 //! Every public item is importable by its group path as well as from the crate root.
 
-use mboxturbo::filter::{DateBounds, Narrowed, Narrowing, Selection};
 use mboxturbo::message::{Address, Attachment, MboxMessage, Timestamp};
+use mboxturbo::narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 use mboxturbo::pipeline::{Compression, OwnedRecordBatchReader, Pipeline};
 use mboxturbo::sink::{
     CsvExporter, Destination, DestinationKind, DestinationSink, EmlExporter, ExportSummary,
@@ -29,7 +29,7 @@ mod tests {
         };
     }
 
-    fn filter_items() -> Vec<(&'static str, &'static str, &'static str)> {
+    fn narrowing_items() -> Vec<(&'static str, &'static str, &'static str)> {
         vec![
             item!(DateBounds, ::mboxturbo::DateBounds),
             item!(Narrowed, ::mboxturbo::Narrowed),
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn each_group_path_names_the_same_item_as_the_crate_root() {
         let items = [
-            filter_items(),
+            narrowing_items(),
             message_items(),
             pipeline_items(),
             sink_items(),
