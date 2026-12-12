@@ -14,6 +14,7 @@ pub use self::predicates::{Predicate, VerdictMethod};
 use crate::error::{MboxTurboError, PredicateFault};
 use crate::export::CancelToken;
 pub use crate::mailbox::{DateBounds, Selection};
+use crate::mailbox::selection::checked_positions;
 use crate::mailbox::{DateRange, Mailbox};
 use crate::message::fields::{raw_headers, unfold};
 #[cfg(test)]
@@ -268,7 +269,7 @@ impl Filter {
 pub struct Narrowing<'filter> {
     dates: DateBounds,
     filter: Option<&'filter Filter>,
-    positions: Option<Vec<usize>>,
+    positions: Vec<Vec<usize>>,
 }
 
 /// The messages [`Narrowing::select`] kept.
@@ -285,22 +286,25 @@ pub struct Narrowed {
     pub selection: Selection,
 }
 
-impl<'filter> Narrowing<'filter> {
-    fn checked_positions(
-        positions: Option<Vec<usize>>,
-        len: usize,
-    ) -> Result<Option<Vec<usize>>, MboxTurboError> {
-        let Some(mut given) = positions else {
-            return Ok(None);
-        };
-        if let Some(&position) = given.iter().find(|&&position| position >= len) {
-            return Err(MboxTurboError::PositionOutOfRange { position, len });
+impl Narrowed {
+    /// The kept positions, ascending and without repeats; `None` when nothing narrowed, so
+    /// every message is kept.
+    #[must_use]
+    pub fn into_positions(self) -> Option<Vec<usize>> {
+        match self.selection {
+            Selection::All => None,
+            Selection::Positions(positions) => Some(positions),
+            Selection::Ranges(ranges) => {
+                let mut positions: Vec<usize> = ranges.into_iter().flatten().collect();
+                positions.sort_unstable();
+                positions.dedup();
+                Some(positions)
+            },
         }
-        given.sort_unstable();
-        given.dedup();
-        Ok(Some(given))
     }
+}
 
+impl<'filter> Narrowing<'filter> {
     fn dated(dates: DateBounds, mailbox: &Mailbox, kept: Option<&[usize]>) -> DateRange {
         kept.map_or_else(
             || mailbox.dates_among(0..mailbox.len(), dates),
@@ -321,18 +325,40 @@ impl<'filter> Narrowing<'filter> {
         self
     }
 
+    fn intersected(
+        lists: Vec<Vec<usize>>,
+        len: usize,
+    ) -> Result<Option<Vec<usize>>, MboxTurboError> {
+        let mut kept: Option<Vec<usize>> = None;
+        for given in lists {
+            let checked = checked_positions(given, len)?;
+            kept = Some(match kept {
+                Some(rows) => rows
+                    .into_iter()
+                    .filter(|row| checked.binary_search(row).is_ok())
+                    .collect(),
+                None => checked,
+            });
+        }
+        Ok(kept)
+    }
+
     /// A narrowing that keeps every message.
     pub const fn new() -> Self {
         Self {
             dates: DateBounds::new(None, None),
             filter: None,
-            positions: None,
+            positions: Vec::new(),
         }
     }
 
     /// This narrowing starting from `positions`, in any order, repeats allowed.
+    ///
+    /// Calling this again keeps only the positions present in every call, so the result is
+    /// their intersection in ascending order. [`Narrowing::select`] checks every call's
+    /// positions against the mailbox, whatever the intersection holds.
     pub fn positions(mut self, positions: Vec<usize>) -> Self {
-        self.positions = Some(positions);
+        self.positions.push(positions);
         self
     }
 
@@ -341,7 +367,7 @@ impl<'filter> Narrowing<'filter> {
     /// # Errors
     ///
     /// [`MboxTurboError::PositionOutOfRange`] for the first given position at or past the
-    /// mailbox length, in the order given and before the bounds are applied;
+    /// mailbox length, in the order given (calls to [`Narrowing::positions`] checked in turn) and before the bounds are applied;
     /// [`MboxTurboError::Cancelled`], with no target and nothing written, when `cancel` is
     /// cancelled at the start, after the date step, or between scan chunks;
     /// [`MboxTurboError::MailboxChanged`] when the mailbox file changed since it was opened,
@@ -352,7 +378,7 @@ impl<'filter> Narrowing<'filter> {
         cancel: Option<&CancelToken>,
     ) -> Result<Narrowed, MboxTurboError> {
         check_cancelled(cancel)?;
-        let mut kept = Self::checked_positions(self.positions, mailbox.len())?;
+        let mut kept = Self::intersected(self.positions, mailbox.len())?;
         let mut excluded_undated = None;
         if !self.dates.is_unbounded() {
             let range = Self::dated(self.dates, mailbox, kept.as_deref());

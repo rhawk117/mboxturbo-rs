@@ -526,6 +526,50 @@ Subject: m{index}\n{flag}\nbody\n\n"
         );
     }
 
+    #[test]
+    fn repeated_position_calls_keep_only_the_overlap_in_ascending_order() {
+        let fixture = Fixture::with(MESSAGES);
+        let narrowed = Narrowing::new()
+            .positions(vec![5, 1, 3, 3, 0])
+            .positions(vec![3, 6, 1, 4])
+            .select(&fixture.mailbox, None)
+            .expect("every position is in range");
+        assert_eq!(narrowed.count, 2, "only 1 and 3 are in both lists");
+        assert!(
+            matches!(&narrowed.selection, Selection::Positions(kept) if kept == &[1, 3]),
+            "the overlap comes back ascending and without repeats"
+        );
+    }
+
+    #[test]
+    fn repeated_position_calls_with_no_overlap_keep_nothing() {
+        let fixture = Fixture::with(MESSAGES);
+        let narrowed = Narrowing::new()
+            .positions(vec![0, 2])
+            .positions(vec![1, 3])
+            .select(&fixture.mailbox, None)
+            .expect("every position is in range");
+        assert_eq!(narrowed.count, 0, "disjoint lists share no position");
+        assert!(
+            matches!(&narrowed.selection, Selection::Positions(kept) if kept.is_empty()),
+            "an empty overlap is an empty selection, not every message"
+        );
+    }
+
+    #[test]
+    fn a_later_out_of_range_position_is_refused_even_when_the_overlap_is_empty() {
+        let fixture = Fixture::with(MESSAGES);
+        let error = Narrowing::new()
+            .positions(vec![0])
+            .positions(vec![1, 99])
+            .select(&fixture.mailbox, None)
+            .expect_err("position 99 is past the mailbox");
+        assert!(
+            matches!(error, MboxTurboError::PositionOutOfRange { position: 99, .. }),
+            "each call is validated, not only the intersection"
+        );
+    }
+
     fn leaf_forms() -> Vec<(&'static str, Predicate)> {
         vec![
             (r#"{"op":"exists","header":"list-id"}"#, exists("list-id")),

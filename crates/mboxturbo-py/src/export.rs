@@ -100,22 +100,6 @@ impl Wanted {
 }
 
 impl MailboxColumnSelection {
-    fn candidates(
-        &self,
-        positions: &[Vec<usize>],
-    ) -> Result<Option<Vec<usize>>, Box<MboxTurboError>> {
-        let mut kept: Option<Vec<usize>> = None;
-        for given in positions {
-            let checked = sorted_positions(&self.mailbox, given)?;
-            kept = Some(match kept.as_deref().or(self.rows.as_deref()) {
-                Some(rows) => intersect_sorted(rows, &checked),
-                None => checked,
-            });
-        }
-        // Narrowing owns its start positions, and the selection may be read again.
-        Ok(kept.or_else(|| self.rows.as_deref().map(<[usize]>::to_vec)))
-    }
-
     fn core_rows(&self) -> mboxturbo::Selection {
         // Core Selection owns its positions, and a selection can be read more than once.
         self.rows
@@ -128,8 +112,12 @@ impl MailboxColumnSelection {
     fn narrowed(&self, wanted: &Wanted) -> Result<mboxturbo::Narrowed, Box<MboxTurboError>> {
         let filter = wanted.filter(self.options.trust_set())?;
         let mut narrowing = Narrowing::new().dates(wanted.dates.bounds());
-        if let Some(start) = self.candidates(&wanted.positions)? {
-            narrowing = narrowing.positions(start);
+        if let Some(rows) = self.rows.as_deref() {
+            // Core Narrowing::positions takes ownership, and the selection may be read again.
+            narrowing = narrowing.positions(rows.to_vec());
+        }
+        for given in &wanted.positions {
+            narrowing = narrowing.positions(given.clone());
         }
         if let Some(found) = &filter {
             narrowing = narrowing.filter(found);
@@ -145,7 +133,7 @@ impl MailboxColumnSelection {
             .excluded_undated
             .saturating_add(narrowed.excluded_undated.unwrap_or(0));
         selection.messages = narrowed.count;
-        let kept = kept_rows(narrowed.selection, self.mailbox.len());
+        let kept = narrowed.into_positions();
         // The narrowed rows differ from the parent's, so they need their own allocation.
         if kept.as_deref() != self.rows.as_deref() {
             selection.rows = kept.map(Arc::from);
@@ -202,54 +190,6 @@ fn parquet_compression(extra: &Bound<'_, PyAny>) -> PyResult<Compression> {
         return Ok(Compression::Zstd);
     }
     parse_compression(&mapping.get_item("compression")?.extract::<String>()?)
-}
-
-fn sorted_positions(
-    mailbox: &mboxturbo::Mailbox,
-    given: &[usize],
-) -> Result<Vec<usize>, Box<MboxTurboError>> {
-    let checked = Narrowing::new()
-        // Core Narrowing::positions takes ownership, and the caller keeps its slice.
-        .positions(given.to_vec())
-        .select(mailbox, None)?;
-    // A whole-mailbox narrowing carries no positions, so list every row for the intersection.
-    Ok(kept_rows(checked.selection, mailbox.len()).unwrap_or_else(|| (0..mailbox.len()).collect()))
-}
-
-fn kept_rows(selection: mboxturbo::Selection, len: usize) -> Option<Vec<usize>> {
-    let mut positions = match selection {
-        mboxturbo::Selection::All => return None,
-        mboxturbo::Selection::Positions(sorted) => return Some(sorted),
-        // Core ranges are flattened into the sorted positions the intersection needs.
-        mboxturbo::Selection::Ranges(ranges) => ranges.into_iter().flatten().collect::<Vec<_>>(),
-        // The core selection is non-exhaustive; a future shape is read as every row, which a
-        // narrowing never narrows past.
-        _ => (0..len).collect(),
-    };
-    positions.sort_unstable();
-    positions.dedup();
-    Some(positions)
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "each index stays below its slice's length, so adding one never overflows usize"
-)]
-fn intersect_sorted(left: &[usize], right: &[usize]) -> Vec<usize> {
-    let mut kept = Vec::with_capacity(left.len().min(right.len()));
-    let (mut at_left, mut at_right) = (0_usize, 0_usize);
-    while let (Some(&one), Some(&two)) = (left.get(at_left), right.get(at_right)) {
-        if one <= two {
-            at_left = at_left.strict_add(1);
-        }
-        if two <= one {
-            at_right = at_right.strict_add(1);
-        }
-        if one == two {
-            kept.push(one);
-        }
-    }
-    kept
 }
 
 pub(crate) fn select_columns(

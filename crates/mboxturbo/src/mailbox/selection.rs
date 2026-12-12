@@ -186,7 +186,7 @@ fn checked_ranges(
     )
 }
 
-fn checked_positions(mut positions: Vec<usize>, len: usize) -> Result<Vec<usize>, MboxTurboError> {
+pub(crate) fn checked_positions(mut positions: Vec<usize>, len: usize) -> Result<Vec<usize>, MboxTurboError> {
     if let Some(&position) = positions.iter().find(|&&position| position >= len) {
         return Err(MboxTurboError::PositionOutOfRange { position, len });
     }
