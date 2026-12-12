@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::iter;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
 
@@ -101,25 +100,6 @@ fn date_value(header: &[u8]) -> Option<Cow<'_, str>> {
     let (name, value) = header.split_at_checked(DATE_NAME.len())?;
     name.eq_ignore_ascii_case(DATE_NAME)
         .then(|| unfold(String::from_utf8_lossy(value)))
-}
-
-pub(crate) fn raw_headers(message: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-    let mut rest = strip_separator(message);
-    iter::from_fn(move || {
-        loop {
-            let (header, remainder) = next_header(rest)?;
-            rest = remainder;
-            if let Some(split) = split_header(header) {
-                return Some(split);
-            }
-        }
-    })
-}
-
-fn split_header(header: &[u8]) -> Option<Split<'_>> {
-    let (name, from_colon) = header.split_at_checked(memchr::memchr(b':', header)?)?;
-    let value = from_colon.get(1..)?;
-    Some((name, value.strip_suffix(b"\r").unwrap_or(value)))
 }
 
 fn line_end(bytes: &[u8]) -> usize {

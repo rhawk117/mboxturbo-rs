@@ -7,9 +7,9 @@ use std::{fs, io};
 use clap::{Args, ValueEnum};
 use mboxturbo::{
     CancelToken, Column, Compression, CsvExporter, DateBounds, Destination, DestinationKind,
-    EmlExporter, Export, ExportSummary, Exporter, Filter, FormulaEscaping, IndexOrigin,
-    IpcExporter, JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowing, Overwrite,
-    ParquetExporter, Pipeline, Predicate, Progress,
+    EmlExporter, Export, ExportSummary, Exporter, FormulaEscaping, IndexOrigin, IpcExporter,
+    JsonlExporter, Mailbox, MboxExporter, MboxTurboError, Narrowing, Overwrite, ParquetExporter,
+    Pipeline, Progress,
 };
 
 use crate::input::open::open;
@@ -56,7 +56,6 @@ pub(crate) struct ExportArgs {
     select_file: Option<PathBuf>,
 }
 
-/// The filters of `export` that decide by what a message holds rather than where it is.
 #[derive(Debug, Args)]
 struct Limits {
     /// Keep only messages dated at or after this moment: an RFC 3339 timestamp with an offset or
@@ -67,13 +66,6 @@ struct Limits {
     /// with no date are excluded.
     #[arg(long, value_name = "WHEN")]
     until: Option<Box<str>>,
-    /// A file holding the predicate in its JSON form, as for `--where`.
-    #[arg(long, value_name = "PATH")]
-    where_file: Option<PathBuf>,
-    /// Keep only messages matching this predicate, given in its JSON form such as
-    /// `{"op":"contains","header":"subject","value":"invoice"}`.
-    #[arg(long = "where", value_name = "JSON", conflicts_with = "where_file")]
-    where_json: Option<String>,
 }
 
 impl ExportArgs {
@@ -129,21 +121,17 @@ impl Format {
 
 struct Restrictions {
     bounds: DateBounds,
-    filter: Option<Filter>,
     ranges: Vec<Range<usize>>,
 }
 
 impl Restrictions {
-    fn narrowing(&self, args: &ExportArgs, mailbox: &Mailbox) -> Result<Narrowing<'_>, Failure> {
+    fn narrowing(self, args: &ExportArgs, mailbox: &Mailbox) -> Result<Narrowing, Failure> {
         let mut narrowing = Narrowing::new();
         if !self.bounds.is_unbounded() {
             narrowing = narrowing.dates(self.bounds);
         }
-        if let Some(positions) = chosen_positions(args, &self.ranges, mailbox)? {
+        if let Some(positions) = chosen_positions(args, self.ranges, mailbox)? {
             narrowing = narrowing.positions(positions);
-        }
-        if let Some(filter) = &self.filter {
-            narrowing = narrowing.filter(filter);
         }
         Ok(narrowing)
     }
@@ -270,7 +258,6 @@ fn restrictions(args: &ExportArgs) -> Result<Restrictions, Failure> {
     Ok(Restrictions {
         ranges: select::parse_all(&args.select)?,
         bounds: dates::bounds(args.limits.since.as_deref(), args.limits.until.as_deref())?,
-        filter: filter(args)?,
     })
 }
 
@@ -434,33 +421,14 @@ fn scan_failure(error: MboxTurboError, args: &ExportArgs, watch: &Watch) -> Fail
     core_failure(named, &watch.interrupts)
 }
 
-fn filter(args: &ExportArgs) -> Result<Option<Filter>, Failure> {
-    let text = match (&args.limits.where_json, &args.limits.where_file) {
-        (Some(json), _) => json.clone(),
-        (None, Some(path)) => fs::read_to_string(path).map_err(|source| {
-            Failure::other(Box::new(MboxTurboError::Io {
-                path: path.clone(),
-                source,
-            }))
-        })?,
-        (None, None) => return Ok(None),
-    };
-    let predicate = Predicate::from_json(&text).map_err(|error| Failure::other(Box::new(error)))?;
-    Filter::new(&predicate)
-        .map(Some)
-        .map_err(|error| Failure::other(Box::new(error)))
-}
-
 fn chosen_positions(
     args: &ExportArgs,
-    chosen: &[Range<usize>],
+    mut ranges: Vec<Range<usize>>,
     mailbox: &Mailbox,
 ) -> Result<Option<Vec<usize>>, Failure> {
     if args.select.is_empty() && args.select_file.is_none() {
         return Ok(None);
     }
-    // `select::positions` consumes its ranges while `Restrictions` keeps `chosen` for later calls.
-    let mut ranges = chosen.to_vec();
     if let Some(path) = &args.select_file {
         ranges.extend(select_file(path)?);
         if ranges.is_empty() {

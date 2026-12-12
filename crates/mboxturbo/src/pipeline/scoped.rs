@@ -26,34 +26,26 @@ impl Drop for StopOnDrop<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Run<'run> {
+struct Run<'run> {
     cancel: Option<&'run CancelToken>,
     mailbox: &'run Mailbox,
 }
 
 impl<'run> Run<'run> {
-    pub(crate) const fn cancel(self) -> Option<&'run CancelToken> {
-        self.cancel
-    }
-
-    pub(crate) const fn mailbox(self) -> &'run Mailbox {
-        self.mailbox
-    }
-
-    pub(crate) const fn new(cancel: Option<&'run CancelToken>, mailbox: &'run Mailbox) -> Self {
+    const fn new(cancel: Option<&'run CancelToken>, mailbox: &'run Mailbox) -> Self {
         Self { cancel, mailbox }
     }
 }
 
 #[derive(Debug)]
-pub(crate) struct Schedule<'run> {
+struct Schedule<'run> {
     chunk: usize,
     plan: Plan,
     run: Run<'run>,
 }
 
 impl<'run> Schedule<'run> {
-    pub(crate) const fn new(plan: Plan, run: Run<'run>, chunk: usize) -> Self {
+    const fn new(plan: Plan, run: Run<'run>, chunk: usize) -> Self {
         Self { chunk, plan, run }
     }
 }
@@ -261,7 +253,7 @@ where
     }
 }
 
-pub(crate) fn run_ordered<Out, Job, Deliver>(
+fn run_ordered<Out, Job, Deliver>(
     schedule: Schedule<'_>,
     job: &Job,
     deliver: &mut Deliver,

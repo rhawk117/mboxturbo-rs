@@ -39,8 +39,7 @@ class ColumnSelectionOptions(TypedDict):
         positive.
     trusted_relays : TrustedRelays or None, default None
         The relays whose ``Authentication-Results`` headers decide the ``trusted``
-        flags, the verdict columns and ``verdict`` predicates; without them those are
-        null and never match.
+        flags and the verdict columns; without them those are null.
     """
 
     batch_size: ReadOnly[NotRequired[int]]

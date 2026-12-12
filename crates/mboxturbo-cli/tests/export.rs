@@ -690,7 +690,7 @@ mod export {
     }
 
     #[test]
-    fn a_missing_select_file_exits_74() {
+    fn a_missing_select_file_exits_74_naming_it() {
         let fixture = Fixture::new();
         let target = fixture.target("out.csv");
         let missing = fixture.target("absent.txt");
@@ -699,6 +699,10 @@ mod export {
             code(&output),
             74_i32,
             "an unreadable select file is an I/O error"
+        );
+        assert!(
+            stderr(&output).contains("absent.txt"),
+            "the error names the missing select file"
         );
     }
 

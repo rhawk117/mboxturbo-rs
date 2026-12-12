@@ -12,17 +12,29 @@ use std::path::PathBuf;
 use mboxturbo::{DateBounds, Overwrite};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{
-    PyDateTime, PyDelta, PyDeltaAccess as _, PyDict, PyMapping, PyTuple, PyType, PyTzInfo,
-};
+use pyo3::types::{PyDateTime, PyDelta, PyDeltaAccess as _, PyDict, PyMapping, PyType, PyTzInfo};
 
 use crate::export::CancelToken;
-use crate::predicates::{Predicate, TrustedRelays};
 
 const DEFAULT_BATCH_SIZE: NonZeroUsize = match NonZeroUsize::new(8192) {
     Some(size) => size,
     None => NonZeroUsize::MIN,
 };
+
+/// The relays you run, by host, IP range and authserv-id, whose ``Authentication-Results``
+/// headers count as evidence for the trusted flags and the verdict columns. An empty
+/// ``TrustedRelays()`` trusts nothing.
+#[pyclass(frozen, module = "mboxturbo")]
+#[derive(Debug, Clone)]
+pub(crate) struct TrustedRelays {
+    inner: mboxturbo::TrustSet,
+}
+
+impl TrustedRelays {
+    pub(crate) const fn trust_set(&self) -> &mboxturbo::TrustSet {
+        &self.inner
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct SelectionOptions {
@@ -126,19 +138,6 @@ impl Seconds {
 impl DatetimeRange {
     pub(crate) const fn seconds(&self) -> Seconds {
         self.bounds
-    }
-}
-
-/// Keeps the messages every given predicate holds for.
-#[pyclass(frozen, module = "mboxturbo")]
-#[derive(Debug)]
-pub(crate) struct HeaderFilters {
-    predicates: Vec<Predicate>,
-}
-
-impl HeaderFilters {
-    pub(crate) fn core(&self) -> impl Iterator<Item = &mboxturbo::Predicate> {
-        self.predicates.iter().map(Predicate::predicate)
     }
 }
 

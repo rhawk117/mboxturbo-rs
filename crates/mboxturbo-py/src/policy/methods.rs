@@ -8,10 +8,51 @@
 use pyo3::prelude::*;
 
 use super::{
-    CancelToken, DatetimeRange, HeaderFilters, MailboxExporterOptions, Overwrite, PathBuf,
-    Positions, Predicate, PyDateTime, PyDict, PyMapping, PyTuple, PyType, PyTypeError,
-    PyValueError, Seconds, unix_seconds,
+    CancelToken, DatetimeRange, MailboxExporterOptions, Overwrite, PathBuf, Positions, PyDateTime,
+    PyDict, PyMapping, PyType, PyTypeError, PyValueError, Seconds, TrustedRelays, unix_seconds,
 };
+
+#[pymethods]
+impl TrustedRelays {
+    /// Trusts the given hosts (and their subdomains), IP addresses or CIDR ranges and
+    /// authserv-ids; a malformed range raises ``ValueError`` naming it and the byte offset.
+    #[new]
+    #[pyo3(signature = (
+        *,
+        hosts = Vec::new(),
+        ip_ranges = Vec::new(),
+        authserv_ids = Vec::new(),
+        trust_idless_inside = false
+    ))]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Python's `trust_idless_inside=` keyword is a bool by the requested interface"
+    )]
+    fn new(
+        hosts: Vec<String>,
+        ip_ranges: Vec<String>,
+        authserv_ids: Vec<String>,
+        trust_idless_inside: bool,
+    ) -> PyResult<Self> {
+        let mut inner = mboxturbo::TrustSet::new();
+        for host in hosts {
+            let _chain = inner.add_host(&host);
+        }
+        for range in ip_ranges {
+            let _chain = inner.add_ip_range(&range).map_err(|fault| {
+                PyValueError::new_err(format!(
+                    "invalid IP range {range:?} at byte {}",
+                    fault.offset()
+                ))
+            })?;
+        }
+        for id in authserv_ids {
+            let _chain = inner.add_authserv_id(&id);
+        }
+        let _chain = inner.trust_idless_inside(trust_idless_inside);
+        Ok(Self { inner })
+    }
+}
 
 #[pymethods]
 impl DatetimeRange {
@@ -66,48 +107,6 @@ impl DatetimeRange {
     #[getter]
     fn until(&self, py: Python<'_>) -> Option<Py<PyDateTime>> {
         self.until.as_ref().map(|held| held.clone_ref(py))
-    }
-}
-
-#[pymethods]
-impl HeaderFilters {
-    /// ``HeaderFilters(<predicate>, ...)`` with each predicate's ``repr``.
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let shown = self
-            .predicates
-            .iter()
-            .map(|predicate| Ok(Bound::new(py, predicate.clone())?.repr()?.to_string()))
-            .collect::<PyResult<Vec<_>>>()?;
-        Ok(format!("HeaderFilters({})", shown.join(", ")))
-    }
-
-    /// Filters on every predicate given; ``ValueError`` when none is given, ``TypeError`` for
-    /// an argument that is not a ``Predicate``.
-    #[new]
-    #[pyo3(signature = (*predicates))]
-    fn new(predicates: &Bound<'_, PyTuple>) -> PyResult<Self> {
-        let held = predicates
-            .iter()
-            .map(|given| {
-                Ok(given
-                    .cast::<Predicate>()
-                    .map_err(PyErr::from)?
-                    .get()
-                    .clone())
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        if held.is_empty() {
-            return Err(PyValueError::new_err(
-                "HeaderFilters needs at least one predicate",
-            ));
-        }
-        Ok(Self { predicates: held })
-    }
-
-    /// The predicates, in the order given.
-    #[getter]
-    fn predicates(&self) -> Vec<Predicate> {
-        self.predicates.clone()
     }
 }
 

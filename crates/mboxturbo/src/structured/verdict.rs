@@ -3,7 +3,7 @@ use mboxturbo_headers::{
     parse_authentication_results, parse_received_hops,
 };
 
-pub(crate) const AUTHENTICATION_RESULTS: &str = "authentication-results";
+const AUTHENTICATION_RESULTS: &str = "authentication-results";
 
 pub(crate) const RECEIVED: &str = "received";
 
@@ -114,12 +114,4 @@ pub(crate) fn trusted_entry<'decided, 'mail>(
                 .iter()
                 .find(|entry| entry.method() == method)
         })
-}
-
-pub(crate) fn verdict_is(
-    decided: &[DecidedResults<'_>],
-    method: &AuthMethod<'_>,
-    word: &str,
-) -> bool {
-    trusted_entry(decided, method).is_some_and(|entry| entry.result().name() == word)
 }

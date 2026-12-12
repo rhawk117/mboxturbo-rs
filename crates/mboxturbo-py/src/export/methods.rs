@@ -92,13 +92,12 @@ impl MailboxColumnSelection {
 
     /// A new selection keeping the rows of this one that every filter admits: a
     /// ``DatetimeRange`` on the index date (a message with no date is dropped and counted in
-    /// ``excluded_undated``), a ``HeaderFilters`` decided with the trusted relays, and
-    /// ``Positions``. Filters of one kind intersect. ``TypeError`` for any other argument,
-    /// ``MboxTurboError`` for a position past the end. The interpreter is released while the
-    /// rows are found.
+    /// ``excluded_undated``), and ``Positions``. Filters of one kind intersect. ``TypeError``
+    /// for any other argument, ``MboxTurboError`` for a position past the end. The interpreter
+    /// is released while the rows are found.
     #[pyo3(signature = (*filters))]
     fn filter_messages(&self, py: Python<'_>, filters: &Bound<'_, PyTuple>) -> PyResult<Self> {
-        let wanted = Arc::new(Wanted::from_python(filters)?);
+        let wanted = Wanted::from_python(filters)?;
         py.detach(|| self.narrowed_by(wanted))
             .map_err(|error| into_py_err(py, *error))
     }
@@ -117,15 +116,14 @@ impl MailboxColumnSelection {
         self.options.to_python(py)
     }
 
-    /// A new selection deciding the trusted flags, the verdict columns and ``verdict``
-    /// predicates by ``relays`` (``None`` for none). Every earlier ``filter_messages`` call
-    /// is replayed under the new relays, so the order of the calls does not matter.
-    /// ``TypeError`` when ``relays`` is not a ``TrustedRelays`` or ``None``. The interpreter is
-    /// released while the rows are found.
-    fn trusted_relays(&self, py: Python<'_>, relays: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let options = self.options.clone().with_relays(relays_of(relays)?);
-        py.detach(|| self.reread(options))
-            .map_err(|error| into_py_err(py, *error))
+    /// A new selection deciding the trusted flags and the verdict columns by ``relays``
+    /// (``None`` for none), keeping its rows. ``TypeError`` when ``relays`` is not a
+    /// ``TrustedRelays`` or ``None``.
+    fn trusted_relays(&self, relays: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let mut selection = self.clone();
+        selection.options = selection.options.with_relays(relays_of(relays)?);
+        selection.pipeline = Arc::new(pipeline_for(&selection.columns, &selection.options));
+        Ok(selection)
     }
 
     /// Writes the selection through ``exporter`` (an instance, or a class called with no

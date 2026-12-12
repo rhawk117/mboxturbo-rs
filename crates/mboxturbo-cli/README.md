@@ -89,8 +89,6 @@ mboxturbo export [OPTIONS] --format <FORMAT> --output <OUT> <MAILBOX>
 | `--select-file <FILE>` | A file of selections, one spec per line. Blank lines are ignored. |
 | `--since <WHEN>` | Keep only messages dated at or after `WHEN`. See [Date bounds](#date-bounds). |
 | `--until <WHEN>` | Keep only messages dated before `WHEN`. See [Date bounds](#date-bounds). |
-| `--where <JSON>` | Keep only messages matching a predicate in its JSON form. See [Predicates](#predicates). |
-| `--where-file <PATH>` | A file holding the predicate, as for `--where`. Conflicts with `--where`. |
 | `--index <PATH>` | Keep the message index in this file instead of beside the mailbox. |
 | `--overwrite` | Replace the output if it already exists. Without it an existing output is refused with exit 73 and left unchanged. Even with it, a directory where a file goes, a file where a directory goes, and a directory that is not empty and holds no `manifest.jsonl` from an earlier export are refused with exit 73 and left unchanged. |
 
@@ -198,7 +196,7 @@ exported 2 messages, 63 bytes to - in 0.0s
 
 `--since` keeps messages dated at or after a moment and `--until` keeps messages dated before it, so `--since` is inclusive and `--until` is exclusive. Either may be given alone. Each takes a date `YYYY-MM-DD`, which is midnight UTC, or an RFC 3339 timestamp such as `2024-01-04T12:00:00+02:00`. An offset is compared as the instant it names. A fraction of a second rounds the bound up to the next whole second. A value that is neither exits 64 and names the flag and value.
 
-The bounds read the date in the index, so they do not parse the messages. A message with no `Date:` header, or one that does not parse, has no date and is excluded whenever a bound is given. The bounds intersect with `--select` and `--where`.
+The bounds read the date in the index, so they do not parse the messages. A message with no `Date:` header, or one that does not parse, has no date and is excluded whenever a bound is given. The bounds intersect with `--select`.
 
 The summary line on standard error ends with the count of excluded undated messages, and the `summary` event carries it as `excluded_undated`. The count is the undated messages the bounds excluded from the `--select` positions, or from the whole mailbox without `--select`. Neither appears when no bound is given.
 
@@ -208,26 +206,6 @@ exported 0 messages, 0 bytes to - in 0.0s (4 undated excluded)
 ```
 
 <!-- Source: ran the built binary on an undated mailbox; crates/mboxturbo-cli/tests/dates.rs (since_is_inclusive_to_the_second_and_until_exclusive, a_plain_date_is_midnight_utc, the_summary_line_says_how_many_undated_messages_were_excluded, the_summary_event_counts_the_undated_messages_a_bound_excluded). -->
-
-## Predicates
-
-`--where` takes a predicate in its JSON form: an object with an `op`, such as `contains` or `equals` on a `header`, and the combinators `and` and `or`, whose `args` must not be empty. `--where-file` reads the same JSON from a file, and the two flags conflict. A predicate that is not JSON or is not valid exits 64 and names the operator at fault. A `--where-file` that cannot be read exits 74 and names the file.
-
-```console
-$ mboxturbo export mail.mbox --format jsonl --columns position,subject \
-    --where '{"op":"contains","header":"subject","value":"o"}' -o -
-```
-
-This keeps the messages whose subject contains an `o`. A predicate intersects with `--select`, `--since` and `--until`. It matches the same messages as the Python package's `header('subject').contains('o')`.
-
-```console
-$ mboxturbo export mail.mbox --format jsonl --where '{"op":"and","args":[]}' -o -
-mboxturbo: invalid predicate at `and`: an `and` or `or` needs at least one argument
-$ echo $?
-64
-```
-
-<!-- Source: crates/mboxturbo-cli/tests/predicates.rs (a_header_predicate_keeps_the_matching_messages_as_the_python_select_does, a_predicate_intersects_with_select_and_since_as_the_python_select_does, an_invalid_predicate_exits_64_with_an_error_event, an_unreadable_where_file_exits_74_naming_it); the invalid predicate output is from the built binary. -->
 
 ## Formats and columns
 
@@ -277,7 +255,7 @@ position,auth_results
 
 <!-- Source: ran the built binary on a message with one Authentication-Results header; crates/mboxturbo-cli/tests/structured.rs (jsonl_writes_the_structured_columns_as_objects, csv_writes_each_structured_column_as_one_json_cell) and the unit tests in crates/mboxturbo/src/sink/jsonl_sink.rs and crates/mboxturbo/src/sink/csv_sink.rs. -->
 
-The CLI takes no trust set in this version. `trusted` inside `auth_results` and `arc_sets`, `first_external` inside `received_hops`, and every `verdict_*` column are therefore null. To get verdicts, use the Python package and its `Trust`.
+The CLI takes no trust set in this version. `trusted` inside `auth_results` and `arc_sets`, `first_external` inside `received_hops`, and every `verdict_*` column are therefore null. To get verdicts, use the Python package and its `TrustedRelays`.
 
 ```console
 $ mboxturbo export mail.mbox --format jsonl --columns position,verdict_dmarc -o -
@@ -292,7 +270,7 @@ $ mboxturbo export mail.mbox --format jsonl --columns position,verdict_dmarc -o 
 |------|---------|
 | 0 | Success, including `--help` and `--version`. |
 | 1 | Any other failure. |
-| 64 | Usage error: bad arguments, a message position past the last message, or a `--where` or `--where-file` predicate that is not valid. |
+| 64 | Usage error: bad arguments or a message position past the last message. |
 | 65 | Corrupt or stale index. |
 | 66 | The mailbox does not exist. |
 | 73 | The export target exists and `--overwrite` was not given, or `--overwrite` may not replace it: it is of the other kind (file or directory) or a directory with no `manifest.jsonl` that is not empty. |

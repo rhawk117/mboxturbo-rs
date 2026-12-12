@@ -80,7 +80,6 @@ pub(crate) fn into_py_err(py: Python<'_>, error: mboxturbo::MboxTurboError) -> P
         mboxturbo::MboxTurboError::UnsupportedColumn { .. } => PyValueError::new_err(message),
         mboxturbo::MboxTurboError::Arrow { .. }
         | mboxturbo::MboxTurboError::Encode { .. }
-        | mboxturbo::MboxTurboError::InvalidPredicate { .. }
         | mboxturbo::MboxTurboError::Parquet { .. }
         | mboxturbo::MboxTurboError::PositionOutOfRange { .. }
         | mboxturbo::MboxTurboError::UnsupportedDestination { .. } => {

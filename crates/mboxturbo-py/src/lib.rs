@@ -11,7 +11,6 @@ mod export;
 mod mailbox;
 mod message;
 mod policy;
-mod predicates;
 
 use pyo3::prelude::*;
 
@@ -35,12 +34,7 @@ mod _core {
     #[pymodule_export]
     use super::message::{Address, Attachment, PyMboxMessage};
     #[pymodule_export]
-    use super::policy::{DatetimeRange, HeaderFilters, MailboxExporterOptions, Positions};
-    #[pymodule_export]
-    use super::predicates::{
-        AuthenticationMethod, HeaderBuilder, Predicate, TrustedRelays, VerdictBuilder, header,
-        verdict,
-    };
+    use super::policy::{DatetimeRange, MailboxExporterOptions, Positions, TrustedRelays};
 
     /// Registers ``Mailbox`` as a virtual subclass of ``collections.abc.Sequence``, so
     /// ``isinstance(mailbox, Sequence)`` holds as soon as ``mboxturbo._core`` is imported.
