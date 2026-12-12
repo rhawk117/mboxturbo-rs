@@ -126,7 +126,7 @@ The index scan runs at about 18 GB/s on two threads from a warm cache. Cold, a b
 
 ## Development
 
-The workspace denies warnings, clippy `all`, `pedantic`, `nursery` and `cargo`, and the whole `restriction` group except the lints that contradict another lint or a convention in `.claude/rules/rust/` (each listed with its reason in `Cargo.toml`). `clippy.toml` holds ruff-parity thresholds and the banned methods; `prek.toml` wires every check. `unsafe` is denied except for the single read-only mmap call in `crates/mboxturbo/src/mapping.rs` and one Win32 FFI call (`GenerateConsoleCtrlEvent`) in the CLI's `crates/mboxturbo-cli/tests/console_signals.rs`.
+The workspace denies warnings, clippy `all`, `pedantic`, `nursery` and `cargo`, and the whole `restriction` group except the lints that contradict another lint or a convention in `.claude/rules/rust/` (each listed with its reason in `Cargo.toml`). `clippy.toml` holds ruff-parity thresholds and the banned methods; `prek.toml` wires every check. `unsafe_code` is denied workspace-wide, and each exception carries `#[expect(unsafe_code, reason = "...")]` at its site: the read-only mmap (`crates/mboxturbo/src/mapped_file.rs`) and the index sidecar map; the `unsafe` mailbox open functions, which pass the mapping's no-write contract to the caller, and the CLI and Python callers that accept it; the SIGBUS handler (`crates/mboxturbo/src/sigbus.rs`); the `flock` and `fcntl` locks (`crates/mboxturbo/src/mailbox/lock.rs`); and one Win32 FFI call (`GenerateConsoleCtrlEvent`) in the CLI's `crates/mboxturbo-cli/tests/console_signals.rs`.
 
 ```sh
 cargo fmt --check

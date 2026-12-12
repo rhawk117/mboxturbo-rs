@@ -302,7 +302,7 @@ $ mboxturbo export mail.mbox --format jsonl --columns position,verdict_dmarc -o 
 | 130 | Interrupted by SIGINT (Ctrl-C), or cancelled with no signal. |
 | 143 | Interrupted by SIGTERM. |
 
-An input that changed while it was read exits 74, and an input locked by a writer exits 75. A file truncated in the middle of a read cannot exit with a code: the process prints `mboxturbo: <path> was truncated or could not be read while it was being read; the process cannot continue` and ends by SIGBUS.
+An input that changed while it was read exits 74, and an input locked by a writer exits 75. A file truncated in the middle of a read cannot exit with a code: the process prints `mboxturbo: <path> was truncated or could not be read while it was being read; the process cannot continue` and ends by SIGBUS. If the SIGBUS handler could not be installed when the input was opened, the CLI prints `mboxturbo: warning: the SIGBUS handler could not be installed; if <path> is truncated while it is read, the process dies without a message` on standard error, in text mode only (not under `--json`).
 
 <!-- Source: crates/mboxturbo-cli/src/main.rs (module docs) and crates/mboxturbo-cli/src/process/exit.rs; tests in crates/mboxturbo-cli/tests/export.rs, show_info.rs and json.rs. -->
 
