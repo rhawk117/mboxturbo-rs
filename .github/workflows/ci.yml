@@ -250,9 +250,11 @@ jobs:
       - name: Run CLI Tests
         run: cargo test -p mboxturbo-cli --locked
 
-      # The core tests run on Linux only; macOS has its own F_OFD_SETLK and flock semantics, and
-      # Windows enforces the read-only share mode the mailbox opens with.
-      - name: Run Mailbox Locking Tests (macOS and Windows)
+      # The full core suite runs on Linux only. macOS has its own F_OFD_SETLK and flock semantics,
+      # and Windows enforces the read-only share mode the mailbox opens with. macOS also runs the
+      # SIGBUS tests: the handler names the file through F_GETPATH there and chains to std's
+      # handler. On Windows the sigbus file compiles to no tests.
+      - name: Run Mailbox Locking and SIGBUS Tests (macOS and Windows)
         if: matrix.os == 'macos-15' || matrix.os == 'windows-2025'
         run: cargo test -p mboxturbo --test locking --test sigbus --locked
 
