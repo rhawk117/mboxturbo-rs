@@ -38,18 +38,7 @@ enum Backing {
     Owned(Vec<u8>),
 }
 
-/// Start offset and date of every message in one mailbox, tied to it by its [`Fingerprint`].
-///
-/// The index holds no handle to the mailbox file. Lookups go through the
-/// [`MessageIndexView`] that [`Mailbox::message_index`](crate::Mailbox::message_index) lends,
-/// which supplies the mapped file for the rare rebuild.
-///
-/// Opening a saved index reads only its header. Each block is checked against its checksum the
-/// first time a lookup reaches it. A block that fails that check, or that places a message
-/// outside the mailbox, makes the index rescan the mailbox once; every later lookup is answered
-/// from that rebuild, and the file the index was loaded from is rewritten with it when its
-/// directory allows. Lookups therefore never fail: they answer `None` only past the last message.
-pub struct MessageIndex {
+pub(crate) struct MessageIndex {
     dates_entries: Box<[Cell]>,
     #[cfg(test)]
     decoded: AtomicUsize,
@@ -147,8 +136,18 @@ impl PartialEq for MessageIndex {
 
 impl Eq for MessageIndex {}
 
-/// A [`MessageIndex`] borrowed together with the mapped mbox it describes, which a lookup needs
-/// only when a block fails its checks and the index rescans the mailbox.
+/// The start offset and date of every message in one mailbox, tied to it by its [`Fingerprint`],
+/// borrowed together with the mapped mbox it describes.
+///
+/// [`Mailbox::message_index`](crate::Mailbox::message_index) lends the view. The index holds no
+/// handle to the mailbox file; the view supplies the mapped file, which a lookup needs only when
+/// a block fails its checks and the index rescans the mailbox.
+///
+/// Opening a saved index reads only its header. Each block is checked against its checksum the
+/// first time a lookup reaches it. A block that fails that check, or that places a message
+/// outside the mailbox, makes the index rescan the mailbox once; every later lookup is answered
+/// from that rebuild, and the file the index was loaded from is rewritten with it when its
+/// directory allows. Lookups therefore never fail: they answer `None` only past the last message.
 ///
 /// Two views are equal when their indexes are, whatever mailbox file each borrows.
 #[derive(Clone, Copy, Debug)]
