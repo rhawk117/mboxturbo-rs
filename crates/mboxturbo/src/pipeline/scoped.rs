@@ -1,22 +1,21 @@
-use std::any::Any;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvError, SendError, TryRecvError, sync_channel};
-use std::thread;
+use std::sync::mpsc::{Receiver, RecvError, SendError, sync_channel};
 
 use arrow_array::RecordBatch;
 use rayon::Scope;
 
 use super::Pipeline;
+use super::stream::{JobOutcome, in_flight_window, wait_for};
 use crate::error::MboxTurboError;
 use crate::export::CancelToken;
 use crate::mailbox::selection::Plan;
 use crate::mailbox::{Mailbox, Selection};
 use crate::width::widen;
 
-type JobOutcome<Out> = Result<Result<Out, MboxTurboError>, Box<dyn Any + Send>>;
+type Outcome<Out> = JobOutcome<Result<Out, MboxTurboError>>;
 
 struct StopOnDrop<'flag>(&'flag AtomicBool);
 
@@ -152,7 +151,7 @@ impl<'run> Extraction<'run> {
 
 struct Window<'frame, 'scope, Out, Job> {
     job: &'scope Job,
-    pending: VecDeque<Receiver<JobOutcome<Out>>>,
+    pending: VecDeque<Receiver<Outcome<Out>>>,
     schedule: Schedule<'scope>,
     scope: &'frame Scope<'scope>,
     stop: &'scope AtomicBool,
@@ -174,7 +173,7 @@ where
 
     fn deliver_one<Deliver>(
         &mut self,
-        outcome: JobOutcome<Out>,
+        outcome: Outcome<Out>,
         deliver: &mut Deliver,
     ) -> Result<(), MboxTurboError>
     where
@@ -208,12 +207,12 @@ where
         let in_flight = in_flight_window();
         let chunk = self.schedule.chunk;
         while self.pending.len() < in_flight {
-            let runs = self.schedule.plan.take(chunk);
+            let runs = self
+                .schedule
+                .plan
+                .take_prefetching(chunk, self.schedule.run.mailbox);
             if runs.is_empty() {
                 break;
-            }
-            for ahead in self.schedule.plan.peek(chunk) {
-                self.schedule.run.mailbox.prefetch(ahead);
             }
             self.submit(runs);
         }
@@ -228,7 +227,7 @@ where
             .unwrap_or_else(|| panic!("a scheduled job ended without sending a result"))
     }
 
-    fn next(&mut self) -> Result<Option<JobOutcome<Out>>, MboxTurboError> {
+    fn next(&mut self) -> Result<Option<Outcome<Out>>, MboxTurboError> {
         let Some(receiver) = self.pending.pop_front() else {
             return Ok(None);
         };
@@ -264,10 +263,6 @@ where
     }
 }
 
-fn in_flight_window() -> usize {
-    rayon::current_num_threads().saturating_mul(2)
-}
-
 pub(crate) fn run_ordered<Out, Job, Deliver>(
     schedule: Schedule<'_>,
     job: &Job,
@@ -293,23 +288,6 @@ where
     })
 }
 
-fn wait_for<Out>(receiver: &Receiver<JobOutcome<Out>>) -> Result<JobOutcome<Out>, RecvError> {
-    if rayon::current_thread_index().is_none() {
-        return receiver.recv();
-    }
-    loop {
-        match receiver.try_recv() {
-            Ok(outcome) => return Ok(outcome),
-            Err(TryRecvError::Disconnected) => return Err(RecvError),
-            Err(TryRecvError::Empty) => {
-                if rayon::yield_now().is_none() {
-                    thread::yield_now();
-                }
-            },
-        }
-    }
-}
-
 #[cfg(test)]
 #[expect(
     clippy::disallowed_types,
@@ -321,6 +299,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
+    use std::thread;
     use std::time::Duration;
 
     use arrow_array::cast::AsArray as _;

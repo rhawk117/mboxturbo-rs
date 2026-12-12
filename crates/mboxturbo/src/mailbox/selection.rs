@@ -1,6 +1,7 @@
 use std::iter;
 use std::ops::Range;
 
+use super::Mailbox;
 use crate::error::MboxTurboError;
 
 /// The message positions a [`OwnedRecordBatchReader`](crate::OwnedRecordBatchReader) yields, in the
@@ -84,6 +85,20 @@ impl Plan {
 
     pub(crate) fn take(&mut self, count: usize) -> Vec<Range<usize>> {
         self.cursor.take(&self.selected, count)
+    }
+
+    pub(crate) fn take_prefetching(
+        &mut self,
+        count: usize,
+        mailbox: &Mailbox,
+    ) -> Vec<Range<usize>> {
+        let runs = self.take(count);
+        if !runs.is_empty() {
+            for ahead in self.peek(count) {
+                mailbox.prefetch(ahead);
+            }
+        }
+        runs
     }
 
     pub(crate) const fn total(&self) -> usize {

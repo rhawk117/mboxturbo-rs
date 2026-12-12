@@ -21,7 +21,7 @@ pub(crate) struct OrderedJobQueue<T> {
     submitted: usize,
 }
 
-type JobOutcome<T> = Result<T, Box<dyn Any + Send>>;
+pub(crate) type JobOutcome<T> = Result<T, Box<dyn Any + Send>>;
 
 type PendingJob<T> = (usize, Receiver<JobOutcome<T>>);
 
@@ -89,13 +89,17 @@ impl<T> Drop for OrderedJobQueue<T> {
     }
 }
 
-fn wait_for<T>(receiver: &Receiver<JobOutcome<T>>) -> Result<JobOutcome<T>, RecvError> {
+pub(crate) fn in_flight_window() -> usize {
+    rayon::current_num_threads().saturating_mul(2)
+}
+
+pub(crate) fn wait_for<T>(receiver: &Receiver<JobOutcome<T>>) -> Result<JobOutcome<T>, RecvError> {
     if rayon::current_thread_index().is_none() {
         return receiver.recv();
     }
     loop {
         match receiver.try_recv() {
-            Ok(result) => return Ok(result),
+            Ok(outcome) => return Ok(outcome),
             Err(TryRecvError::Disconnected) => return Err(RecvError),
             Err(TryRecvError::Empty) => {
                 if rayon::yield_now().is_none() {

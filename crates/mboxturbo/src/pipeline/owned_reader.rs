@@ -8,7 +8,7 @@ use arrow_array::{RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, SchemaRef};
 
 use super::Pipeline;
-use super::stream::OrderedJobQueue;
+use super::stream::{OrderedJobQueue, in_flight_window};
 use crate::error::MboxTurboError;
 use crate::mailbox::Mailbox;
 use crate::mailbox::selection::{Plan, Selection};
@@ -41,14 +41,13 @@ impl OwnedRecordBatchReader {
         reason = "detached execution: worker jobs and the Arrow C stream outlive the caller"
     )]
     fn fill(&mut self) {
-        let in_flight = rayon::current_num_threads().saturating_mul(2);
+        let in_flight = in_flight_window();
         while self.stream.in_flight() < in_flight {
-            let runs = self.plan.take(self.pipeline.batch_size);
+            let runs = self
+                .plan
+                .take_prefetching(self.pipeline.batch_size, &self.mailbox);
             if runs.is_empty() {
                 break;
-            }
-            for ahead in self.plan.peek(self.pipeline.batch_size) {
-                self.mailbox.prefetch(ahead);
             }
             let pipeline = Arc::clone(&self.pipeline);
             let mailbox = Arc::clone(&self.mailbox);
