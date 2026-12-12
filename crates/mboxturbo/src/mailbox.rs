@@ -515,12 +515,8 @@ impl Mailbox {
         Some(self.contents.span(self.checked_span(position)?)?.bytes())
     }
 
-    /// Runs `read` between two [`verify_unchanged`](Self::verify_unchanged) checks, so a read of
-    /// mapped bytes that overlapped a change to the file never reaches the caller.
-    ///
-    /// # Errors
-    ///
-    /// The error of either check; `read` runs only when the first one passes.
+    // The checks bracket every read of mapped bytes, so a read that overlapped a change to the
+    // file never reaches the caller.
     pub(crate) fn read_unchanged<T>(
         &self,
         read: impl FnOnce(&Self) -> T,
