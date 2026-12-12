@@ -132,7 +132,8 @@ dict with `batch_size` and `trusted_relays`. The selection's `.batch_size(n)` an
 `.trusted_relays(relays)` methods set the same values and return a new selection, and
 `.options` reads them back. `MailboxColumnSelection.filter_messages(*filters)` returns a new
 selection keeping only the rows every filter admits, so calls chain. The trusted relays
-change only the verdict and trusted columns, never the rows:
+change only the verdict and trusted columns, never the rows.
+`filter_messages` takes two kinds of filter:
 
 - `Positions([...])`: message numbers; sorted and deduplicated, and a position past the
   end raises `MboxTurboError` when the filter is applied.
@@ -143,13 +144,28 @@ change only the verdict and trusted columns, never the rows:
 
 Filters of one kind intersect.
 
+To keep messages by verdict or header, read the `position` column next to the column you
+test, build the list from the rows that match, and pass it to `Positions`. Here the list
+holds the positions whose DMARC verdict is not null.
+
 ```python
+verdicts = pa.table(mailbox.select(['position', 'verdict_dmarc']).trusted_relays(only_mx))
+keep = [
+    position
+    for position, verdict in zip(
+        verdicts.column('position').to_pylist(),
+        verdicts.column('verdict_dmarc').to_pylist(),
+        strict=True,
+    )
+    if verdict is not None
+]
+assert keep == [0, 2]
 selection = (
     mailbox
     .select(['position', 'subject', 'verdict_dmarc'])
     .filter_messages(
         DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 3, tzinfo=UTC)),
-        Positions([0, 2]),
+        Positions(keep),
     )
     .trusted_relays(only_mx)
 )
@@ -237,7 +253,7 @@ rows = (
     .select(['subject', 'verdict_dmarc'])
     .trusted_relays(only_mx)
     .filter_messages(
-        Positions([0, 2]),
+        Positions(keep),
     )
     .use_exporter(LineExporter, MailboxExporterOptions(report, extra={'separator': ','}))
 )

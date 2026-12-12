@@ -255,7 +255,7 @@ position,auth_results
 
 <!-- Source: ran the built binary on a message with one Authentication-Results header; crates/mboxturbo-cli/tests/structured.rs (jsonl_writes_the_structured_columns_as_objects, csv_writes_each_structured_column_as_one_json_cell) and the unit tests in crates/mboxturbo/src/sink/jsonl_sink.rs and crates/mboxturbo/src/sink/csv_sink.rs. -->
 
-The CLI takes no trust set in this version. `trusted` inside `auth_results` and `arc_sets`, `first_external` inside `received_hops`, and every `verdict_*` column are therefore null. To get verdicts, use the Python package and its `Trust`.
+The CLI takes no trust set in this version. `trusted` inside `auth_results` and `arc_sets`, `first_external` inside `received_hops`, and every `verdict_*` column are therefore null. To get verdicts, use the Python package and its `TrustedRelays`.
 
 ```console
 $ mboxturbo export mail.mbox --format jsonl --columns position,verdict_dmarc -o -
