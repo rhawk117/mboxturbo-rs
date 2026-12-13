@@ -77,7 +77,7 @@ class Address:
 
 @final
 class EntryAttachment:
-    """One attachment of a message, of an ``MboxEntry`` or of a selected row."""
+    """One attachment of an ``MboxEntry`` or of a selected row."""
 
     @property
     def filename(self) -> str | None:

@@ -44,8 +44,9 @@ impl PyEntryAttachment {
         ))
     }
 
-    /// The decoded bytes. An attachment of an entry decodes them on each read; one of a message
-    /// is decoded already and is the same object each time.
+    /// The decoded bytes. An attachment of an entry decodes them on each read, unless the entry
+    /// came from ``eager_load_attachments()``, which returns the same object each time; one read
+    /// by looping over a selection is decoded already and is the same object each time.
     #[getter]
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         self.bytes(py)
