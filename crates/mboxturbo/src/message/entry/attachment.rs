@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use mail_parser::{ContentType, Encoding, MessagePart, MessageRef, Source};
+use mail_parser::{ContentType, Encoding, MessagePart, MessageRef, PartId, Source};
 
 use crate::message::fields::strip_separator;
 use crate::message::{MboxMessage, full_media_type};
@@ -47,7 +47,10 @@ impl<'entry> EntryAttachment<'entry> {
         self.stored.filename.as_deref()
     }
 
-    /// Whether the part is marked `Content-Disposition: inline`.
+    /// Whether the parser marks the part to be rendered inside the message rather than offered
+    /// as a download: `Content-Disposition: inline`, or no disposition on a child of
+    /// `multipart/related` other than the first. `Content-Disposition: attachment` is never
+    /// inline. It does not say which list the part is in.
     #[must_use]
     pub const fn is_inline(&self) -> bool {
         self.stored.inline
@@ -57,6 +60,8 @@ impl<'entry> EntryAttachment<'entry> {
         Self { raw, stored }
     }
 }
+
+pub(super) type Stored = Box<[StoredAttachment]>;
 
 #[derive(Debug)]
 pub(super) struct StoredAttachment {
@@ -68,6 +73,13 @@ pub(super) struct StoredAttachment {
 }
 
 impl StoredAttachment {
+    fn decoded(self, raw: &[u8]) -> Self {
+        Self {
+            data: self.data.decoded(raw),
+            ..self
+        }
+    }
+
     fn new(part: &MessagePart<'_>, layout: &Layout) -> Self {
         let content_type = part.content_type();
         Self {
@@ -94,41 +106,51 @@ enum Data {
 }
 
 impl Data {
-    fn locate(part: &MessagePart<'_>, layout: &Layout) -> Self {
-        part.nested().map_or_else(
-            || Self::plain(part, layout),
-            |nested| Self::nested(&nested, layout),
-        )
+    fn decoded(self, raw: &[u8]) -> Self {
+        match self.read(raw) {
+            Cow::Owned(bytes) => Self::Owned(bytes.into_boxed_slice()),
+            Cow::Borrowed(_) => self,
+        }
     }
 
-    fn nested(nested: &MessageRef<'_>, layout: &Layout) -> Self {
+    fn encoded_span(part: &MessagePart<'_>, layout: &Layout) -> Option<Self> {
+        let source = part.message().source();
+        let span = layout.locate(source, part.offset_body()..part.offset_end())?;
+        Some(Self::Raw {
+            encoding: part.encoding(),
+            span,
+        })
+    }
+
+    fn locate(part: &MessagePart<'_>, layout: &Layout) -> Self {
+        let Some(nested) = part.nested() else {
+            return Self::plain(part, layout);
+        };
+        Self::nested_span(&nested, layout)
+            .or_else(|| Self::encoded_span(part, layout))
+            .unwrap_or_else(|| Self::Owned(Box::from(nested.raw())))
+    }
+
+    fn nested_span(nested: &MessageRef<'_>, layout: &Layout) -> Option<Self> {
         let root = nested.root_part();
-        let located = layout.locate(nested.source(), root.offset_header()..root.offset_end());
-        located.map_or_else(
-            || Self::Owned(Box::from(nested.raw())),
-            |span| Self::Raw {
-                encoding: Encoding::None,
-                span,
-            },
-        )
+        let span = layout.locate(nested.source(), root.offset_header()..root.offset_end())?;
+        Some(Self::Raw {
+            encoding: Encoding::None,
+            span,
+        })
     }
 
     fn plain(part: &MessagePart<'_>, layout: &Layout) -> Self {
-        let source = part.message().source();
-        let located = layout.locate(source, part.offset_body()..part.offset_end());
-        located.map_or_else(
-            || Self::Owned(part.decoded().into_owned().into_boxed_slice()),
-            |span| Self::Raw {
-                encoding: part.encoding(),
-                span,
-            },
-        )
+        Self::encoded_span(part, layout)
+            .unwrap_or_else(|| Self::Owned(part.decoded().into_owned().into_boxed_slice()))
     }
 
     fn read<'data>(&'data self, raw: &'data [u8]) -> Cow<'data, [u8]> {
         match self {
             Self::Owned(bytes) => Cow::Borrowed(bytes),
             Self::Raw { encoding, span } => {
+                // `Layout::locate` kept the span inside the entry's raw bytes, so the slice exists
+                // and the empty fallback is unreachable.
                 let Some(bytes) = raw.get(span.start..span.end) else {
                     return Cow::Borrowed(&[]);
                 };
@@ -167,12 +189,29 @@ impl Layout {
     }
 }
 
-pub(super) fn read(message: &MboxMessage<'_>) -> Box<[StoredAttachment]> {
+pub(super) fn decode_ahead(stored: Stored, raw: &[u8]) -> Stored {
+    stored
+        .into_vec()
+        .into_iter()
+        .map(|attachment| attachment.decoded(raw))
+        .collect()
+}
+
+pub(super) fn read(message: &MboxMessage<'_>) -> (Stored, Stored) {
     let Some(mail) = message.whole() else {
-        return Box::default();
+        return (Stored::default(), Stored::default());
     };
     let layout = Layout::new(message.raw());
-    mail.attachments()
+    let listed: Vec<PartId> = mail.attachments().map(|part| part.id()).collect();
+    let attachments = mail
+        .attachments()
         .map(|part| StoredAttachment::new(&part, &layout))
-        .collect()
+        .collect();
+    let inline = mail
+        .root()
+        .parts()
+        .filter(|part| !part.is_multipart() && !part.is_text() && !listed.contains(&part.id()))
+        .map(|part| StoredAttachment::new(&part, &layout))
+        .collect();
+    (attachments, inline)
 }

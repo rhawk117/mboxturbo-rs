@@ -61,6 +61,21 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
 --B\nContent-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\
 Content-Disposition: attachment; filename=\"n.eml\"\n\nU3ViamVjdDogbgoKaGkK\n--B--\n";
 
+    const INLINE_IMAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nhi\n\
+--B\nContent-Type: image/png\nContent-ID: <pic@example.com>\nContent-Transfer-Encoding: base64\n\
+Content-Disposition: inline; filename=\"p.png\"\n\nAAEC\n\
+--B\nContent-Type: application/pdf\n\
+Content-Disposition: attachment; filename=\"a.pdf\"\n\nraw\n--B--\n";
+
+    const NESTED_INLINE_IMAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nhi\n\
+--B\nContent-Type: message/rfc822\nContent-Disposition: attachment; filename=\"n.eml\"\n\n\
+Subject: n\nContent-Type: multipart/mixed; boundary=\"C\"\n\n--C\nContent-Type: text/plain\n\nin\n\
+--C\nContent-Type: image/png\nContent-Disposition: inline\n\
+Content-Transfer-Encoding: base64\n\nAAEC\n\
+--C--\n--B--\n";
+
     type EmailAndName = (Option<String>, Option<String>);
 
     type Reported = (Option<String>, Option<String>, Vec<u8>);
@@ -137,12 +152,35 @@ Content-Disposition: attachment; filename=\"n.eml\"\n\nU3ViamVjdDogbgoKaGkK\n--B
         attachment
     }
 
-    fn entry_with_attachments(contents: &[u8]) -> MboxEntry {
-        let (_directory, mailbox) = open(contents);
-        mailbox
-            .message(0)
-            .expect("the fixture holds a message")
-            .to_entry()
+    fn independent_non_text_leaf_count(raw: &[u8]) -> Option<usize> {
+        let stripped = if raw.starts_with(b"From ") {
+            raw.splitn(2, |byte| *byte == b'\n').nth(1)?
+        } else {
+            raw
+        };
+        let parsed = mail_parser::MessageParser::new().parse(stripped)?;
+        Some(
+            parsed
+                .root()
+                .parts()
+                .filter(|part| !part.is_multipart() && (part.is_attachment() || !part.is_text()))
+                .count(),
+        )
+    }
+
+    fn every_data_is_borrowed(entry: &MboxEntry) -> bool {
+        entry
+            .attachments()
+            .chain(entry.inline_parts())
+            .all(|found| matches!(found.data(), Cow::Borrowed(_)))
+    }
+
+    fn all_data(entry: &MboxEntry) -> Vec<Vec<u8>> {
+        entry
+            .attachments()
+            .chain(entry.inline_parts())
+            .map(|found| found.data().into_owned())
+            .collect()
     }
 
     fn entry_agrees_with(message: &MboxMessage<'_>) -> Result<(), TestCaseError> {
@@ -283,6 +321,42 @@ Content-Disposition: attachment; filename=\"n.eml\"\n\nU3ViamVjdDogbgoKaGkK\n--B
                     reported_by_entry(&entry),
                     reported_by_message(&message),
                     "same names, types, bytes and order"
+                );
+            }
+        }
+
+        #[test]
+        fn every_non_text_leaf_is_in_the_attachments_or_the_inline_parts_exactly_once(
+            contents in hostile_fragments()
+        ) {
+            let (_directory, mailbox) = open(&contents);
+            for position in 0..mailbox.len() {
+                let message = mailbox.message(position).expect("a position below len() is indexed");
+                let entry = message.to_entry();
+                if let Some(expected) = independent_non_text_leaf_count(message.raw()) {
+                    prop_assert_eq!(
+                        entry.attachments().chain(entry.inline_parts()).count(),
+                        expected,
+                        "the two lists hold the parser's non-text leaves, each once"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn decoding_ahead_gives_the_same_bytes_and_borrows_on_any_input(
+            contents in hostile_fragments()
+        ) {
+            let (_directory, mailbox) = open(&contents);
+            for position in 0..mailbox.len() {
+                let message = mailbox.message(position).expect("a position below len() is indexed");
+                let entry = message.to_entry();
+                let on_read = all_data(&entry);
+                let ahead = entry.with_decoded_attachments();
+                prop_assert_eq!(all_data(&ahead), on_read, "same bytes decoded ahead or on read");
+                prop_assert!(
+                    every_data_is_borrowed(&ahead),
+                    "no read decodes after decoding ahead"
                 );
             }
         }
@@ -468,6 +542,73 @@ Content-Disposition: attachment; filename=\"n.eml\"\n\nU3ViamVjdDogbgoKaGkK\n--B
     }
 
     #[test]
+    fn an_inline_image_is_an_inline_part_and_not_an_attachment() {
+        let entry = first_entry(INLINE_IMAGE);
+        let inline: Vec<_> = entry
+            .inline_parts()
+            .map(|found| (found.filename(), found.content_id(), found.is_inline()))
+            .collect();
+        assert_eq!(
+            inline,
+            [(Some("p.png"), Some("pic@example.com"), true)],
+            "the inline image is listed with its names"
+        );
+        let attached: Vec<_> = entry.attachments().map(|found| found.filename()).collect();
+        assert_eq!(attached, [Some("a.pdf")], "the image is not an attachment");
+    }
+
+    #[test]
+    fn an_encoded_inline_image_is_decoded_on_each_read() {
+        let entry = first_entry(INLINE_IMAGE);
+        let data = entry
+            .inline_parts()
+            .next()
+            .expect("the fixture holds an inline image")
+            .data();
+        assert_eq!(data.as_ref(), [0_u8, 1, 2], "base64 is decoded on read");
+        assert!(matches!(data, Cow::Owned(_)), "a read decodes each time");
+    }
+
+    #[test]
+    fn decoding_ahead_makes_later_reads_borrow_the_same_bytes() {
+        let ahead = first_entry(INLINE_IMAGE).with_decoded_attachments();
+        let data = ahead
+            .inline_parts()
+            .next()
+            .expect("decoding ahead keeps the inline image")
+            .data();
+        assert_eq!(
+            data.as_ref(),
+            [0_u8, 1, 2],
+            "the same bytes after decoding ahead"
+        );
+        assert!(
+            matches!(data, Cow::Borrowed(_)),
+            "later reads do not decode again"
+        );
+        assert_eq!(
+            ahead.attachments().next().map(|found| found.data()),
+            Some(Cow::Borrowed(&b"raw"[..])),
+            "an attachment that needed no decoding is still read as written"
+        );
+    }
+
+    #[test]
+    fn the_parts_of_a_nested_message_are_not_listed_as_inline_parts() {
+        let entry = first_entry(NESTED_INLINE_IMAGE);
+        assert_eq!(
+            entry.inline_parts().count(),
+            0,
+            "the image inside the nested message is part of that message"
+        );
+        assert_eq!(
+            entry.attachments().count(),
+            1,
+            "the nested message is one attachment"
+        );
+    }
+
+    #[test]
     fn an_attachment_is_readable_after_its_mailbox_is_dropped() {
         let (directory, mailbox) = open(ATTACHMENTS);
         let entry = mailbox
@@ -494,7 +635,7 @@ Content-Disposition: attachment; filename=\"n.eml\"\n\nU3ViamVjdDogbgoKaGkK\n--B
     #[test]
     fn an_entry_without_attachments_lists_none() {
         assert_eq!(
-            entry_with_attachments(TEXT_ONLY).attachments().count(),
+            first_entry(TEXT_ONLY).attachments().count(),
             0,
             "a plain text message has no attachment"
         );
