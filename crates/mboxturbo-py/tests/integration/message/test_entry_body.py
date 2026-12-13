@@ -10,6 +10,13 @@ pytestmark = pytest.mark.integration
 
 SEPARATOR = b'From jane@example.com Mon Jan  1 00:00:00 2024\n'
 TEXT_MESSAGE = SEPARATOR + b'Subject: s\n\nhello there\n\n'
+MULTIPART_MESSAGE = (
+    SEPARATOR
+    + b'Content-Type: multipart/mixed; boundary=zz\n\n'
+    + b'--zz\nContent-Type: text/plain\n\none\n'
+    + b'--zz\nContent-Type: image/png\nContent-Disposition: inline\n\nabc\n'
+    + b'--zz--\n\n'
+)
 
 
 def only_entry(writer: MailboxWriter, contents: bytes) -> MboxEntry:
@@ -55,20 +62,20 @@ class TestTextBodies:
 
 class TestAfterCloseAndDelete:
     def test_bodies_stay_usable_after_close(self, mailbox_writer: MailboxWriter) -> None:
-        mailbox = Mailbox(mailbox_writer.write_raw(TEXT_MESSAGE))
+        mailbox = Mailbox(mailbox_writer.write_raw(MULTIPART_MESSAGE))
         body = next(iter(mailbox.entries())).body
         mailbox.close()
-        assert [text.strip() for text in body.plain_text] == ['hello there']
+        assert [text.strip() for text in body.plain_text] == ['one']
 
     def test_bodies_stay_usable_after_the_entry_is_deleted(
         self, mailbox_writer: MailboxWriter
     ) -> None:
-        mailbox = Mailbox(mailbox_writer.write_raw(TEXT_MESSAGE))
+        mailbox = Mailbox(mailbox_writer.write_raw(MULTIPART_MESSAGE))
         entry = next(iter(mailbox.entries()))
         body = entry.body
         mailbox.close()
         del entry
-        assert [text.strip() for text in body.plain_text] == ['hello there']
+        assert [text.strip() for text in body.plain_text] == ['one']
 
 
 class TestIsParsed:
@@ -89,6 +96,7 @@ class TestParityWithTheLazyMessage:
     @pytest.mark.regression
     @given(contents=hostile_mailboxes)
     @example(contents=TEXT_MESSAGE)
+    @example(contents=MULTIPART_MESSAGE)
     @example(contents=b'From a\nContent-Type: message/rfc822\n\nno headers here\n')
     def test_bodies_equal_the_lazy_messages(
         self, mailbox_writer: MailboxWriter, contents: bytes
