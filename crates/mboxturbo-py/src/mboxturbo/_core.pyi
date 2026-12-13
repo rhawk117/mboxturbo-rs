@@ -421,6 +421,7 @@ class Column:
     RETURN_PATH: ClassVar[Column]
     TEXT: ClassVar[Column]
     HTML: ClassVar[Column]
+    BODY: ClassVar[Column]
     ATTACHMENT_NAMES: ClassVar[Column]
     ATTACHMENT_TYPES: ClassVar[Column]
     ATTACHMENT_SIZES: ClassVar[Column]

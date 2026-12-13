@@ -41,6 +41,8 @@ pub(crate) enum CatalogueColumn {
     AuthResults,
     /// The ``authentication_results`` column.
     AuthenticationResults,
+    /// The ``body`` column.
+    Body,
     /// The ``cc`` column.
     Cc,
     /// The ``date`` column.
@@ -117,6 +119,7 @@ impl CatalogueColumn {
             Self::Attachments => Column::Attachments,
             Self::AuthResults => Column::AuthResults,
             Self::AuthenticationResults => Column::AuthenticationResults,
+            Self::Body => Column::Body,
             Self::Cc => Column::Cc,
             Self::Date => Column::Date,
             Self::DateOffsetMinutes => Column::DateOffsetMinutes,
@@ -176,6 +179,7 @@ impl CatalogueColumn {
             Column::Attachments => Self::Attachments,
             Column::AuthResults => Self::AuthResults,
             Column::AuthenticationResults => Self::AuthenticationResults,
+            Column::Body => Self::Body,
             Column::Cc => Self::Cc,
             Column::Date => Self::Date,
             Column::DateOffsetMinutes => Self::DateOffsetMinutes,

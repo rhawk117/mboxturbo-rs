@@ -42,6 +42,7 @@ class TestGroups:
         assert names(Column.body()) == [
             'text',
             'html',
+            'body',
             'attachment_names',
             'attachment_types',
             'attachment_sizes',

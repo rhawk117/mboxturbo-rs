@@ -29,7 +29,7 @@ static TEXT_SPEC: ColumnSpec = ColumnSpec::new("", reading_column(HeaderReading:
 static UTC_OFFSET_SPEC: ColumnSpec =
     ColumnSpec::new("", reading_column(HeaderReading::UtcOffset), int32).with_flags(UNPARSED);
 
-static NAMED: [ColumnSpec; 39] = [
+static NAMED: [ColumnSpec; 40] = [
     ColumnSpec::new("position", Column::Position, uint64).with_flags(UNPARSED),
     ColumnSpec::new("offset", Column::Offset, uint64).with_flags(UNPARSED),
     ColumnSpec::new("size", Column::Size, uint64).with_flags(UNPARSED),
@@ -89,6 +89,7 @@ static NAMED: [ColumnSpec; 39] = [
     ColumnSpec::new("return_path", Column::ReturnPath, utf8),
     ColumnSpec::new("text", Column::Text, utf8).with_flags(BODY),
     ColumnSpec::new("html", Column::Html, utf8).with_flags(BODY),
+    ColumnSpec::new("body", Column::Body, body_type).with_flags(BODY),
     ColumnSpec::new("attachment_names", Column::AttachmentNames, text_list).with_flags(BODY),
     ColumnSpec::new("attachment_types", Column::AttachmentTypes, text_list).with_flags(BODY),
     ColumnSpec::new("attachment_sizes", Column::AttachmentSizes, size_list).with_flags(BODY),
@@ -191,6 +192,12 @@ pub enum Column {
     AuthResults,
     /// Every raw `Authentication-Results:` value.
     AuthenticationResults,
+    /// The whole body of a message as one struct, as [`MboxEntry::body`](crate::MboxEntry::body)
+    /// reads it: `plain_text: List<Utf8>`, the plain-text bodies in order, `html: List<Utf8>`, the
+    /// HTML bodies in order, and `is_parsed: Boolean`, whether the MIME parse worked. A message
+    /// the parser cannot read has two empty lists and `false`; the struct, the lists and the flag
+    /// are never null. It needs the full parse and is never a default.
+    Body,
     /// Addresses in `Cc:`.
     Cc,
     /// `Date:` as a UTC timestamp, microsecond precision so Parquet keeps the type.
@@ -582,6 +589,19 @@ fn parts_type() -> DataType {
     DataType::new_list(DataType::Struct(part_fields()), true)
 }
 
+pub(crate) fn body_fields() -> Fields {
+    let bodies = || DataType::new_list(DataType::Utf8, true);
+    Fields::from(vec![
+        Field::new("plain_text", bodies(), false),
+        Field::new("html", bodies(), false),
+        Field::new("is_parsed", DataType::Boolean, false),
+    ])
+}
+
+fn body_type() -> DataType {
+    DataType::Struct(body_fields())
+}
+
 fn size_list() -> DataType {
     DataType::new_list(DataType::UInt64, true)
 }
@@ -606,7 +626,7 @@ const fn utf8() -> DataType {
 mod tests {
     use super::{Column, NAMED};
 
-    static NON_HEADER: [Column; 39] = [
+    static NON_HEADER: [Column; 40] = [
         Column::ArcSets,
         Column::AttachmentNames,
         Column::AttachmentSha256,
@@ -615,6 +635,7 @@ mod tests {
         Column::Attachments,
         Column::AuthResults,
         Column::AuthenticationResults,
+        Column::Body,
         Column::Cc,
         Column::Date,
         Column::DateOffsetMinutes,

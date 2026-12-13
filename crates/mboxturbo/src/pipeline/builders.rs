@@ -12,7 +12,7 @@ use mboxturbo_headers::AuthMethod;
 use sha2::{Digest as _, Sha256};
 
 use crate::arrow_handle;
-use crate::columns::{Column, HeaderReading, part_fields};
+use crate::columns::{Column, HeaderReading, body_fields, part_fields};
 use crate::message::fields::{self, Mail};
 use crate::message::record::{ColumnBuilder, Record};
 use crate::structured::{
@@ -339,6 +339,48 @@ impl ColumnBuilder for WholePartsBuilder {
     }
 }
 
+#[derive(Debug)]
+struct BodyBuilder {
+    html: ListBuilder<StringBuilder>,
+    is_parsed: BooleanBuilder,
+    plain_text: ListBuilder<StringBuilder>,
+}
+
+impl BodyBuilder {
+    fn new() -> Self {
+        Self {
+            html: text_list(),
+            is_parsed: BooleanBuilder::new(),
+            plain_text: text_list(),
+        }
+    }
+}
+
+impl ColumnBuilder for BodyBuilder {
+    fn append(&mut self, record: &Record<'_>) {
+        let mail = record.mail();
+        let plain_text = mail.into_iter().flat_map(fields::text_bodies);
+        self.plain_text.values().extend(plain_text.map(Some));
+        self.plain_text.append(true);
+        let html = mail.into_iter().flat_map(fields::html_bodies);
+        self.html.values().extend(html.map(Some));
+        self.html.append(true);
+        self.is_parsed.append_value(mail.is_some());
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        Ok(arrow_handle::array(StructArray::try_new(
+            body_fields(),
+            vec![
+                arrow_handle::array(self.plain_text.finish()),
+                arrow_handle::array(self.html.finish()),
+                arrow_handle::array(self.is_parsed.finish()),
+            ],
+            None,
+        )?))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum AddressHeader {
     Cc,
@@ -457,6 +499,7 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
         }),
         Column::Text => text(|mail| Some(Cow::Owned(text_body(mail)))),
         Column::Html => text(|mail| Some(Cow::Owned(html_body(mail)))),
+        Column::Body => boxed(BodyBuilder::new()),
         Column::AttachmentNames => names(PartSet::Attachments),
         Column::AttachmentTypes => types(PartSet::Attachments),
         Column::AttachmentSizes => sizes(PartSet::Attachments),

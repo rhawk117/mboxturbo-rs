@@ -7,6 +7,7 @@
 
 #[cfg(test)]
 mod pipeline {
+    use std::borrow::Cow;
     use std::fs::{self, File};
     use std::ops::Range;
     use std::path::{Path, PathBuf};
@@ -235,6 +236,13 @@ From b@example.com Tue Jan  2 00:00:00 2024\n\
 Subject: none of these headers\n\
 \n\
 body\n";
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct BodyCell {
+        html: Vec<String>,
+        is_parsed: bool,
+        plain_text: Vec<String>,
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     struct PartCell {
@@ -2004,6 +2012,157 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n";
                     .map(|entry| entry_part_cells(entry.inline_parts()))
                     .collect::<Vec<_>>(),
                 "inline_parts equal MboxEntry::inline_parts in order and value"
+            );
+        }
+    }
+
+    fn body_cells(batch: &RecordBatch, column: usize) -> Vec<BodyCell> {
+        let body = batch.column(column).as_struct();
+        assert_eq!(body.null_count(), 0, "the body struct is never null");
+        let lists = |index: usize| -> Vec<Vec<String>> {
+            let list = body.column(index).as_list::<i32>();
+            assert_eq!(list.null_count(), 0, "a body list is never null");
+            (0..list.len())
+                .map(|row| {
+                    list.value(row)
+                        .as_string::<i32>()
+                        .iter()
+                        .map(|value| value.expect("a body is never null").to_owned())
+                        .collect()
+                })
+                .collect()
+        };
+        let flags = body.column(2).as_boolean();
+        assert_eq!(flags.null_count(), 0, "the parse flag is never null");
+        lists(0)
+            .into_iter()
+            .zip(lists(1))
+            .zip(flags.iter())
+            .map(|((plain_text, html), flag)| BodyCell {
+                html,
+                is_parsed: flag.expect("checked non-null"),
+                plain_text,
+            })
+            .collect()
+    }
+
+    fn body_part(kind: u8, text: &str) -> Vec<u8> {
+        let head: &[u8] = match kind {
+            0 => b"Content-Type: text/plain\n\n",
+            1 => b"Content-Type: text/html\n\n",
+            _ => b"Content-Type: application/octet-stream\nContent-Disposition: attachment\n\n",
+        };
+        [b"--B\n", head, text.as_bytes(), b"\n"].concat()
+    }
+
+    fn bodied_mbox() -> impl Strategy<Value = Vec<u8>> {
+        const HEAD: &[u8] = b"From x Mon Jan  1 00:00:00 2024\n";
+        let part = (0_u8..3, "[a-z<>&]{0,12}").prop_map(|(kind, text)| body_part(kind, &text));
+        let multipart = prop::collection::vec(part, 0..5).prop_map(|parts| {
+            [
+                HEAD,
+                b"Content-Type: multipart/alternative; boundary=\"B\"\n\n",
+                parts.concat().as_slice(),
+                b"--B--\n\n",
+            ]
+            .concat()
+        });
+        let single = (prop::bool::ANY, "[a-z<>&]{0,12}").prop_map(|(html, text)| {
+            let kind = if html { "html" } else { "plain" };
+            format!("From x Mon Jan  1 00:00:00 2024\nContent-Type: text/{kind}\n\n{text}\n\n")
+                .into_bytes()
+        });
+        prop::collection::vec(prop_oneof![multipart, single], 1..4)
+            .prop_map(|messages| messages.concat())
+    }
+
+    #[test]
+    fn the_body_column_is_in_no_default_and_is_not_opt_in() {
+        let column = Column::from_name("body").expect("the body column name parses");
+        assert!(column.needs_body(), "body needs the full parse");
+        assert!(!column.is_opt_in(), "body is not opt-in");
+        assert!(
+            !Column::defaults().contains(&column),
+            "body is in no default"
+        );
+    }
+
+    #[test]
+    fn the_body_column_is_a_struct_of_two_lists_and_a_flag() {
+        let (_fixture, batch) = header_batch(&[Column::Body]);
+        let DataType::Struct(fields) = batch.schema().field(0).data_type().clone() else {
+            panic!("body is a struct column");
+        };
+        let described: Vec<_> = fields
+            .iter()
+            .map(|field| (field.name().as_str(), field.is_nullable()))
+            .collect();
+        assert_eq!(
+            described,
+            vec![("plain_text", false), ("html", false), ("is_parsed", false)],
+            "the fields of the body struct and that none is nullable"
+        );
+    }
+
+    #[test]
+    fn the_body_column_holds_both_versions_of_each_body() {
+        let fixture = Fixture::with_bytes(
+            b"From x Mon Jan  1 00:00:00 2024\nContent-Type: text/plain\n\nhello\n\n\
+              From y Mon Jan  1 00:00:00 2024\nContent-Type: text/html\n\n<b>hi</b>\n\n",
+        );
+        let batch = first_batch(&fixture, &[Column::Body]);
+        let cells = body_cells(&batch, 0);
+        assert_eq!(
+            cells.iter().map(|cell| cell.is_parsed).collect::<Vec<_>>(),
+            vec![true, true],
+            "both messages parsed"
+        );
+        assert_eq!(
+            cells[0].plain_text,
+            vec!["hello\n\n".to_owned()],
+            "the text body"
+        );
+        assert_eq!(cells[0].html.len(), 1, "a text body is also an HTML body");
+        assert_eq!(
+            cells[1].html,
+            vec!["<b>hi</b>\n\n".to_owned()],
+            "the HTML body"
+        );
+        assert_eq!(
+            cells[1].plain_text.len(),
+            1,
+            "an HTML body is also a text body"
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_body_column_equals_the_entry_body_on_arbitrary_bytes(
+            mbox in prop_oneof![arbitrary_mbox(), attached_mbox(), bodied_mbox()],
+        ) {
+            let fixture = Fixture::with_bytes(&mbox);
+            let batch = first_batch(&fixture, &[Column::Body]);
+            let expected: Vec<_> = (0..fixture.mailbox.len())
+                .map(|position| {
+                    let entry = fixture
+                        .mailbox
+                        .message(position)
+                        .expect("every position below len holds a message")
+                        .to_entry();
+                    let body = entry.body();
+                    BodyCell {
+                        html: body.html_bodies().map(Cow::into_owned).collect(),
+                        is_parsed: body.is_parsed(),
+                        plain_text: body.text_bodies().map(Cow::into_owned).collect(),
+                    }
+                })
+                .collect();
+            prop_assert_eq!(
+                body_cells(&batch, 0),
+                expected,
+                "body equals MboxEntry::body in order and value"
             );
         }
     }
