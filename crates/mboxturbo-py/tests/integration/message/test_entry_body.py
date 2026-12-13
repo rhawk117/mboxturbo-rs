@@ -1,9 +1,9 @@
-"""Entry bodies: text versions, parse flag and parity."""
+"""Entry bodies: text versions, parse flag and parity with selections."""
 
 import pytest
 from hypothesis import example, given
 
-from mboxturbo import Mailbox, MboxEntry, MessageBody
+from mboxturbo import Body, Mailbox, MboxEntry, MessageBody
 from mboxturbo.tests.drafts import MailboxWriter, hostile_mailboxes
 
 pytestmark = pytest.mark.integration
@@ -92,20 +92,23 @@ class TestIsParsed:
         assert body.html == []
 
 
-class TestParityWithTheLazyMessage:
+class TestParityWithSelections:
     @pytest.mark.regression
     @given(contents=hostile_mailboxes)
     @example(contents=TEXT_MESSAGE)
     @example(contents=MULTIPART_MESSAGE)
     @example(contents=b'From a\nContent-Type: message/rfc822\n\nno headers here\n')
-    def test_bodies_equal_the_lazy_messages(
+    def test_bodies_equal_the_selected_bodies(
         self, mailbox_writer: MailboxWriter, contents: bytes
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write_raw(contents))
-        for entry, message in zip(mailbox.entries(), mailbox, strict=True):
+        for entry, (selected,) in zip(
+            mailbox.entries(), mailbox.select(Body()), strict=True
+        ):
             body = entry.body
-            assert body.plain_text == message.text
-            assert body.html == message.html
+            assert body.plain_text == selected.plain_text
+            assert body.html == selected.html
+            assert body.is_parsed == selected.is_parsed
 
 
 class TestRepr:

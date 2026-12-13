@@ -12,7 +12,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from mboxturbo import CorruptIndexError, Mailbox, MboxMessage
+from mboxturbo import CorruptIndexError, Mailbox, MboxEntry, MboxMessage
 from mboxturbo.tests.drafts import (
     MailboxWriter,
     MessageDraft,
@@ -38,7 +38,10 @@ class TestIndexing:
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write(drafts))
         assert len(mailbox) == len(drafts)
-        assert list(map(raw_of, mailbox)) == render_all(drafts)
+        assert [entry.raw_bytes for entry in mailbox] == render_all(drafts)
+        assert list(
+            map(raw_of, map(mailbox.__getitem__, range(len(drafts))))
+        ) == render_all(drafts)
 
     @given(drafts=st.lists(message_drafts, min_size=1, max_size=12), data=st.data())
     def test_positions_index_like_a_list_including_negative_ones(
@@ -101,19 +104,28 @@ class TestSharedIteration:
         ]
         return Mailbox(mailbox_writer.write(drafts))
 
-    def drain_concurrently(self, iterator: Iterator[MboxMessage]) -> Counter[str | None]:
+    def drain_concurrently(self, iterator: Iterator[MboxEntry]) -> list[MboxEntry]:
         with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
             drained = [pool.submit(list, iterator) for _ in range(self.WORKERS)]
-        return Counter(
-            message.subject
-            for message in chain.from_iterable(future.result() for future in drained)
-        )
+        return list(chain.from_iterable(future.result() for future in drained))
 
     def test_threads_sharing_one_iterator_each_claim_distinct_messages(
         self, mailbox: Mailbox
     ) -> None:
         claimed = self.drain_concurrently(iter(mailbox))
-        assert claimed == Counter(f'n{number}' for number in range(self.MESSAGES))
+        assert Counter(entry.headers.subject for entry in claimed) == Counter(
+            f'n{number}' for number in range(self.MESSAGES)
+        )
+        assert sorted(entry.position for entry in claimed) == list(range(self.MESSAGES))
+
+    def test_threads_sharing_one_reversed_iterator_claim_every_message_once(
+        self, mailbox: Mailbox
+    ) -> None:
+        claimed = self.drain_concurrently(reversed(mailbox))
+        assert Counter(entry.headers.subject for entry in claimed) == Counter(
+            f'n{number}' for number in range(self.MESSAGES)
+        )
+        assert sorted(entry.position for entry in claimed) == list(range(self.MESSAGES))
 
 
 class TestLifecycle:
@@ -131,16 +143,23 @@ class TestLifecycle:
     def test_messages_and_iterators_taken_before_close_keep_working(
         self, mailbox: Mailbox
     ) -> None:
-        message, iterator = mailbox[0], iter(mailbox)
+        message, iterator, backwards = mailbox[0], iter(mailbox), reversed(mailbox)
         mailbox.close()
         assert message.subject == 'kept'
-        assert next(iterator).subject == 'kept'
+        first, last = next(iterator), next(backwards)
+        assert first.headers.subject == 'kept'
+        assert first.position == 0
+        assert last.headers.subject == 'kept'
+        assert last.position == 0
+        assert first.raw_bytes == last.raw_bytes == message.raw
 
     def test_the_context_manager_closes_on_exit(self, mailbox: Mailbox) -> None:
         with mailbox as opened:
             assert len(opened) == 1
         with pytest.raises(ValueError, match='closed mailbox'):
             iter(mailbox)
+        with pytest.raises(ValueError, match='closed mailbox'):
+            reversed(mailbox)
 
 
 @dataclass(slots=True, kw_only=True, frozen=True)

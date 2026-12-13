@@ -43,12 +43,11 @@ impl Mailbox {
             .into_py_any(py)
     }
 
-    /// A fresh iterator over every message; ``ValueError`` once closed.
-    fn __iter__(&self) -> PyResult<MessageIterator> {
-        Ok(MessageIterator {
-            mailbox: self.slot.get()?,
-            cursor: Cursor::new(),
-        })
+    /// A fresh iterator over every message as an ``MboxEntry``, in file order, each holding a
+    /// full copy of its mail; ``ValueError`` once closed. ``select()`` is the fast way to read a
+    /// few fields.
+    fn __iter__(&self) -> PyResult<EntryIterator> {
+        Ok(MboxEntries::new(self.slot.get()?).fresh_iterator())
     }
 
     /// The number of messages; ``ValueError`` once closed.
@@ -64,7 +63,8 @@ impl Mailbox {
         )
     }
 
-    /// A fresh iterator over every message, last first; ``ValueError`` once closed.
+    /// A fresh iterator over every message as an ``MboxEntry``, last first; ``ValueError`` once
+    /// closed.
     fn __reversed__(&self) -> PyResult<ReversedIterator> {
         let mailbox = self.slot.get()?;
         Ok(ReversedIterator {
@@ -168,30 +168,6 @@ impl Mailbox {
 }
 
 #[pymethods]
-impl MessageIterator {
-    /// Returns the iterator itself.
-    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    /// The messages not yet claimed; a hint only, since other threads may claim concurrently.
-    fn __length_hint__(&self) -> usize {
-        self.mailbox.len().saturating_sub(self.cursor.position())
-    }
-
-    /// The next unclaimed message, or ``None`` (ending iteration) after the last.
-    fn __next__(&self) -> PyResult<Option<PyMboxMessage>> {
-        let position = self.cursor.advance(1);
-        if position >= self.mailbox.len() {
-            return Ok(None);
-        }
-        PyMboxMessage::at(Arc::clone(&self.mailbox), position)
-            .map(Some)
-            .ok_or_else(|| lookup_failed(&self.mailbox, position))
-    }
-}
-
-#[pymethods]
 impl BatchIterator {
     /// Returns the iterator itself.
     const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
@@ -224,8 +200,14 @@ impl ReversedIterator {
         slf
     }
 
-    /// The previous message, or ``StopIteration`` past the first.
-    fn __next__(&self) -> PyResult<Option<PyMboxMessage>> {
+    /// The entries not yet claimed; a hint only, since other threads may claim concurrently.
+    fn __length_hint__(&self) -> usize {
+        self.remaining.saturating_sub(self.cursor.position())
+    }
+
+    /// The previous entry, or ``None`` (ending iteration) past the first. The interpreter is
+    /// released while the entry is made.
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<PyMboxEntry>> {
         let claimed = self.cursor.advance(1);
         let Some(position) = self
             .remaining
@@ -234,9 +216,10 @@ impl ReversedIterator {
         else {
             return Ok(None);
         };
-        PyMboxMessage::at(Arc::clone(&self.mailbox), position)
-            .map(Some)
-            .ok_or_else(|| lookup_failed(&self.mailbox, position))
+        let read = py
+            .detach(|| ReadEntry::at(&self.mailbox, position, AttachmentLoad::Lazy))
+            .ok_or_else(|| lookup_failed(&self.mailbox, position))?;
+        Ok(Some(read.into_python(py)))
     }
 }
 

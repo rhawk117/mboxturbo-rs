@@ -23,8 +23,8 @@ use pyo3::types::{PySlice, PyTuple};
 use rayon::prelude::*;
 
 pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
-use crate::entries::MboxEntries;
-use crate::entry::PyMboxEntry;
+use crate::entries::{EntryIterator, MboxEntries};
+use crate::entry::{AttachmentLoad, PyMboxEntry, ReadEntry};
 use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
 use crate::export::{MboxSelection, select_columns};
 use crate::message::PyMboxMessage;
@@ -142,15 +142,6 @@ impl Mailbox {
     }
 }
 
-/// Iterates messages in file order; safe to share between threads, each ``next`` claiming a
-/// distinct message.
-#[pyclass(frozen, module = "mboxturbo")]
-#[derive(Debug)]
-pub(crate) struct MessageIterator {
-    cursor: Cursor,
-    mailbox: Shared,
-}
-
 /// Iterates lists of parsed messages; safe to share between threads, each ``next`` claiming a
 /// distinct batch.
 #[pyclass(frozen, module = "mboxturbo")]
@@ -161,7 +152,7 @@ pub(crate) struct BatchIterator {
     size: usize,
 }
 
-/// Iterates messages from last to first; safe to share between threads, each ``next`` claiming a
+/// Iterates entries from last to first; safe to share between threads, each ``next`` claiming a
 /// distinct message.
 #[pyclass(frozen, module = "mboxturbo")]
 pub(crate) struct ReversedIterator {

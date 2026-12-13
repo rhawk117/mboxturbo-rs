@@ -952,12 +952,13 @@ class MboxSelection[Row: tuple[object, ...] = tuple[object, ...]]:
         """Write the selection through a Python exporter; see the first overload."""
 
 @final
-class Mailbox(Sequence[MboxMessage]):
+class Mailbox(Sequence[MboxMessage | MboxEntry]):
     """An mbox file mapped read-only and indexed in parallel.
 
-    A ``collections.abc.Sequence`` of ``MboxMessage``: it supports ``len``, indexing and
-    slicing, iteration, ``reversed``, ``in``, ``index`` and ``count`` (messages compare
-    by raw bytes).
+    A ``collections.abc.Sequence``: it supports ``len``, indexing and slicing, iteration,
+    ``reversed``, ``in``, ``index`` and ``count`` (messages compare by raw bytes). Looping
+    over a mailbox, or over ``reversed(mailbox)``, gives ``MboxEntry`` objects; each one
+    holds a full copy of its mail, so ``select()`` is the fast way to read a few fields.
 
     Parameters
     ----------
@@ -996,11 +997,20 @@ class Mailbox(Sequence[MboxMessage]):
     def __getitem__(self, key: int) -> MboxMessage: ...
     @overload
     def __getitem__(self, key: slice) -> list[MboxMessage]: ...
-    def __iter__(self) -> Iterator[MboxMessage]:
-        """Iterate every message in file order; ``ValueError`` once closed."""
+    def __iter__(self) -> Iterator[MboxEntry]:
+        """Iterate every message as an ``MboxEntry`` in file order.
 
-    def __reversed__(self) -> Iterator[MboxMessage]:
-        """Iterate every message from last to first; ``ValueError`` once closed."""
+        ``ValueError`` once closed.
+
+        Each entry holds a full copy of its mail; ``select()`` is the fast way to read a
+        few fields.
+        """
+
+    def __reversed__(self) -> Iterator[MboxEntry]:
+        """Iterate every message as an ``MboxEntry``, last first.
+
+        ``ValueError`` once closed.
+        """
 
     def __contains__(self, value: object) -> bool:
         """Whether a message with the same raw bytes is in the mailbox."""

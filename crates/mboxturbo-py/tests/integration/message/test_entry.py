@@ -1,4 +1,4 @@
-"""Owned entries: use after close, equality, headers and parity with the lazy message."""
+"""Owned entries: use after close, equality, headers and parity with selections."""
 
 import base64
 from datetime import UTC, datetime, timedelta, timezone
@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from hypothesis import example, given
 
-from mboxturbo import Mailbox, MboxEntry, MessageHeaders
+from mboxturbo import Attachment, Header, Mailbox, MboxEntry, MessageHeaders
 from mboxturbo.tests.drafts import MailboxWriter, hostile_mailboxes
 
 pytestmark = pytest.mark.integration
@@ -191,15 +191,15 @@ class TestDatesOutsideDatetimeRange:
             ('Mon, 1 Jan 0001 00:00:00 +0000', datetime(1, 1, 1, tzinfo=UTC)),
         ],
     )
-    def test_a_date_datetime_cannot_hold_reads_as_none_on_both_classes(
+    def test_a_date_datetime_cannot_hold_reads_as_none_in_entries_and_selections(
         self, mailbox_writer: MailboxWriter, date: str, expected: datetime | None
     ) -> None:
         raw = SEPARATOR + f'Date: {date}\n\nbody\n\n'.encode()
         mailbox = Mailbox(mailbox_writer.write_raw(raw))
         entry = next(iter(mailbox.entries()))
-        message = next(iter(mailbox))
+        ((selected,),) = mailbox.select(Header('Date').date())
         assert entry.headers.date == expected
-        assert message.date == expected
+        assert selected == expected
 
 
 class TestInlineParts:
@@ -271,50 +271,64 @@ class TestAttachments:
         assert image.content_id == 'pic@x'
 
 
-class TestParityWithTheLazyMessage:
+PARITY_NAMES = ('subject', 'received', 'x-mixed-case', 'date', 'from', 'nothing')
+
+
+class TestParityWithSelections:
     @pytest.mark.regression
     @given(contents=hostile_mailboxes)
     @example(contents=INLINE_MESSAGE + ATTACHED_MESSAGE)
     @example(contents=b'From a\nContent-Type: message/rfc822\n\nno headers here\n')
-    def test_attachments_equal_the_lazy_messages(
+    def test_attachments_equal_the_selected_attachments(
         self, mailbox_writer: MailboxWriter, contents: bytes
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write_raw(contents))
-        for entry, message in zip(mailbox.entries(), mailbox, strict=True):
+        for entry, (selected,) in zip(
+            mailbox.entries(), mailbox.select(Attachment()), strict=True
+        ):
             assert [
                 (item.filename, item.content_type, item.data)
                 for item in entry.attachments
-            ] == [
-                (item.filename, item.content_type, item.data)
-                for item in message.attachments
-            ]
+            ] == [(item.filename, item.content_type, item.data) for item in selected]
 
     @pytest.mark.regression
     @given(contents=hostile_mailboxes)
     @example(contents=b'From a\nSubject: s\nReceived:\n\t')
     @example(contents=b'From a\nContent-Type: message/rfc822\n\nno headers here\n')
-    def test_shared_header_members_equal_the_lazy_messages(
+    def test_shared_header_members_equal_the_selected_headers(
         self, mailbox_writer: MailboxWriter, contents: bytes
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write_raw(contents))
-        for entry, message in zip(mailbox.entries(), mailbox, strict=True):
+        rows = mailbox.select(
+            Header('Subject'),
+            Header('From').addresses(),
+            Header('To').addresses(),
+            Header('Cc').addresses(),
+            Header('Date').date(),
+            Header('Message-ID').message_id(),
+        )
+        for entry, row in zip(mailbox.entries(), rows, strict=True):
             headers = entry.headers
-            assert headers.subject == message.subject
-            assert headers.from_ == message.from_
-            assert headers.to == message.to
-            assert headers.cc == message.cc
-            assert headers.date == message.date
-            assert headers.message_id == message.message_id
-            for name in (
-                'subject',
-                'received',
-                'x-mixed-case',
-                'date',
-                'from',
-                'nothing',
-            ):
-                assert headers.get(name) == message.get(name)
-                assert headers.get_all(name) == message.get_all(name)
+            assert headers.subject == row[0]
+            assert [address.email for address in headers.from_] == row[1]
+            assert [address.email for address in headers.to] == row[2]
+            assert [address.email for address in headers.cc] == row[3]
+            assert headers.date == row[4]
+            assert headers.message_id == row[5]
+
+    @pytest.mark.regression
+    @given(contents=hostile_mailboxes)
+    @example(contents=b'From a\nSubject: s\nReceived:\n\t')
+    @example(contents=b'From a\nContent-Type: message/rfc822\n\nno headers here\n')
+    def test_header_lookups_equal_the_selected_raw_values(
+        self, mailbox_writer: MailboxWriter, contents: bytes
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(contents))
+        rows = mailbox.select(*(Header(name).all() for name in PARITY_NAMES))
+        for entry, row in zip(mailbox.entries(), rows, strict=True):
+            for name, values in zip(PARITY_NAMES, row, strict=True):
+                assert entry.headers.get(name) == (values[0] if values else None)
+                assert entry.headers.get_all(name) == values
 
 
 class TestRepr:

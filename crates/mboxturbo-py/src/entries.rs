@@ -76,6 +76,14 @@ pub(crate) struct MboxEntries {
 }
 
 impl MboxEntries {
+    pub(crate) fn fresh_iterator(&self) -> EntryIterator {
+        EntryIterator {
+            cursor: Cursor::new(),
+            load: self.load,
+            kept: self.kept.clone(),
+        }
+    }
+
     pub(crate) const fn new(mailbox: Shared) -> Self {
         Self::selected(mailbox, None)
     }

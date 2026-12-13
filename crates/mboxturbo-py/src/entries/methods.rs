@@ -15,11 +15,7 @@ use crate::entry::PyMboxEntry;
 impl MboxEntries {
     /// A fresh iterator over every entry, so the same object can be looped over again.
     fn __iter__(&self) -> EntryIterator {
-        EntryIterator {
-            cursor: Cursor::new(),
-            load: self.load,
-            kept: self.kept.clone(),
-        }
+        self.fresh_iterator()
     }
 
     /// ``MboxEntries(messages=N)``.

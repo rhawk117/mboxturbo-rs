@@ -2,6 +2,7 @@
 and has a functional index builder."""
 
 import gc
+import operator
 import re
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from mboxturbo import Mailbox, MboxMessage, index_mbox_file
+from mboxturbo import Mailbox, MboxEntry, MboxMessage, index_mbox_file
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pytestmark = pytest.mark.integration
@@ -58,11 +59,26 @@ class TestSequence:
         assert isinstance(mailbox, Sequence)
 
     def test_reversed_yields_the_last_message_first(self, mailbox: Mailbox) -> None:
-        subjects = [message.subject for message in reversed(mailbox)]
-        assert subjects == ['first', 'second', 'first']
-        assert [message.raw for message in reversed(mailbox)] == [
-            message.raw for message in list(mailbox)[::-1]
+        backwards = list(reversed(mailbox))
+        assert [entry.headers.subject for entry in backwards] == [
+            'first',
+            'second',
+            'first',
         ]
+        assert [entry.position for entry in backwards] == [2, 1, 0]
+        assert [entry.raw_bytes for entry in backwards] == [
+            entry.raw_bytes for entry in list(mailbox)[::-1]
+        ]
+
+    def test_looping_yields_entries_in_file_order_like_entries(
+        self, mailbox: Mailbox
+    ) -> None:
+        looped = list(mailbox)
+        assert [entry.position for entry in looped] == [0, 1, 2]
+        assert [entry.raw_bytes for entry in looped] == [
+            entry.raw_bytes for entry in mailbox.entries()
+        ]
+        assert all(isinstance(entry, MboxEntry) for entry in looped)
 
     def test_messages_with_equal_bytes_are_equal_and_hash_alike(
         self, mailbox: Mailbox
@@ -146,9 +162,11 @@ class TestEntrySearch:
         entry = next(iter(closed.entries()))
         assert 'first' not in closed
         assert closed.count(3) == 0
+        with pytest.raises(ValueError, match='not in the mailbox'):
+            closed.index('first')
         closed.close()
         with pytest.raises(ValueError, match='closed'):
-            entry in closed  # noqa: B015
+            operator.contains(closed, entry)
         with pytest.raises(ValueError, match='closed'):
             closed.index(entry)
         with pytest.raises(ValueError, match='closed'):
@@ -253,7 +271,7 @@ class TestIndexMboxFile:
         target = mailbox_writer.index_path()
         assert index_mbox_file(path, target) == target
         with Mailbox(path, index=target) as reopened:
-            assert [message.subject for message in reopened] == [
+            assert [entry.headers.subject for entry in reopened] == [
                 'first',
                 'second',
                 'first',
