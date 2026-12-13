@@ -179,15 +179,14 @@ class TestCatalogue:
     def test_no_two_selectors_are_equal(self) -> None:
         assert len(set(SELECTORS.values())) == len(SELECTORS)
 
-    def test_triage_is_the_defaults_and_every_structured_and_verdict_column(
+    def test_triage_is_the_defaults_then_the_structured_and_verdict_columns_in_order(
         self, mailbox: Mailbox
     ) -> None:
         triage = Security.triage()
-        assert {str(selector) for selector in triage} == {
+        assert [str(selector) for selector in triage] == [
             *DEFAULT_NAMES,
             *STRUCTURED_NAMES,
-        }
-        assert 'raw' not in {str(selector) for selector in triage}
+        ]
         assert all(selector == SELECTORS[str(selector)] for selector in triage)
         assert mailbox.select(*triage).columns == [str(selector) for selector in triage]
 
