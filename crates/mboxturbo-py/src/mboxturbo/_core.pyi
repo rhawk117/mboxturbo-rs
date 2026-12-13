@@ -114,97 +114,6 @@ class EntryAttachment:
         """
 
 @final
-class MboxMessage:
-    """One message from a mailbox, parsed in Rust on first access.
-
-    Two messages are equal, and hash alike, when their raw bytes are equal.
-    """
-
-    @property
-    def raw(self) -> bytes:
-        """The message exactly as stored, without the ``From `` separator line."""
-
-    @property
-    def subject(self) -> str | None:
-        """The decoded ``Subject`` header."""
-
-    @property
-    def from_(self) -> list[Address]:
-        """The addresses of the ``From`` header."""
-
-    @property
-    def to(self) -> list[Address]:
-        """The addresses of the ``To`` header."""
-
-    @property
-    def cc(self) -> list[Address]:
-        """The addresses of the ``Cc`` header."""
-
-    @property
-    def date(self) -> datetime | None:
-        """The ``Date`` header as an aware datetime.
-
-        ``None`` if absent, unreadable, or outside the years 1 to 9999 in UTC or in
-        its own offset.
-        """
-
-    @property
-    def message_id(self) -> str | None:
-        """The ``Message-ID`` header without its angle brackets."""
-
-    @property
-    def text(self) -> list[str]:
-        """Every ``text/plain`` body part, decoded."""
-
-    @property
-    def html(self) -> list[str]:
-        """Every ``text/html`` body part, decoded."""
-
-    @property
-    def attachments(self) -> list[EntryAttachment]:
-        """Every attachment, decoded."""
-
-    def get(self, name: str) -> str | None:
-        """Return the first value of header ``name``.
-
-        Parameters
-        ----------
-        name : str
-            The header name, matched case-insensitively.
-
-        Returns
-        -------
-        str or None
-            The decoded value, or ``None`` when the header is absent.
-        """
-
-    def get_all(self, name: str) -> list[str]:
-        """Return every value of header ``name``, in order.
-
-        Parameters
-        ----------
-        name : str
-            The header name, matched case-insensitively.
-
-        Returns
-        -------
-        list of str
-            The decoded values; empty when the header is absent.
-        """
-
-    def to_email_message(self) -> EmailMessage:
-        """Parse the raw bytes with the standard library.
-
-        Returns
-        -------
-        email.message.EmailMessage
-            The message parsed with ``email.policy.default``.
-        """
-
-    def __eq__(self, other: object) -> bool: ...
-    def __hash__(self) -> int: ...
-
-@final
 class MessageHeaders:
     """The decoded headers of one ``MboxEntry``.
 
@@ -1067,23 +976,6 @@ class Mailbox(Sequence[MboxEntry]):
         ------
         ValueError
             Once closed.
-        """
-
-    def batches(self, size: int) -> Iterator[list[MboxMessage]]:
-        """Iterate lists of up to ``size`` messages with bodies already decoded.
-
-        Bodies and attachments are decoded in parallel in Rust while the next batch is
-        read ahead. For passes that read only headers, plain iteration is faster.
-
-        Parameters
-        ----------
-        size : int
-            Messages per list.
-
-        Raises
-        ------
-        ValueError
-            For a zero ``size``, or once closed.
         """
 
     @overload
