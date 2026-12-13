@@ -68,7 +68,7 @@ class Address:
 
 @final
 class EntryAttachment:
-    """One attachment of a message or of an ``MboxEntry``."""
+    """One attachment of a message, of an ``MboxEntry`` or of a selected row."""
 
     @property
     def filename(self) -> str | None:
@@ -86,7 +86,8 @@ class EntryAttachment:
         them in a variable when you use them more than once. When the entry came from
         ``MboxEntries.eager_load_attachments()``, every read returns the same ``bytes``
         object, also across separate reads of ``MboxEntry.attachments`` and
-        ``MboxEntry.inline_parts``.
+        ``MboxEntry.inline_parts``. An attachment read by looping over a selection holds
+        its decoded bytes and returns the same object on every read.
         """
 
     @property
@@ -274,10 +275,11 @@ class MessageHeaders:
 
 @final
 class MessageBody:
-    """The decoded bodies of one ``MboxEntry``.
+    """The decoded bodies of one message.
 
-    The body keeps its entry in memory, raw bytes included, for as long as it is alive.
-    Converted bodies are computed on each read.
+    The body of an ``MboxEntry`` keeps its entry in memory, raw bytes included, for as
+    long as it is alive, and computes converted bodies on each read. The body read by
+    looping over a selection holds its texts only.
     """
 
     @property
@@ -716,8 +718,30 @@ class MboxSelection:
     """Chosen columns over a mailbox, narrowed by ``filter_messages``.
 
     Any Arrow consumer reads it directly (``pyarrow.table``, ``polars.DataFrame``,
-    DuckDB). Each read extracts afresh, in parallel, parsing only what the columns need.
+    DuckDB). Looping over it gives one tuple of Python values per message. Each read
+    extracts afresh, in parallel, parsing only what the columns need.
     """
+
+    def __iter__(self) -> Iterator[tuple[object, ...]]:
+        """Iterate one tuple per message, holding one value per selector.
+
+        Rows come in mailbox order, and each loop starts afresh. ``Body()`` gives a
+        ``MessageBody``, ``Attachment()`` and ``Attachment().inline()`` give lists of
+        ``EntryAttachment``, and every other selector gives what ``to_pylist`` of its
+        Arrow column gives, with dates in UTC. A date outside the years 1 to 9999 reads
+        as ``None``. The values stay usable after the mailbox is closed.
+
+        Messages are extracted ahead, in parallel, with the interpreter released. A
+        batch holds at most 16 messages when raw bytes or whole attachments are
+        selected, 128 for other body reads and 1024 for headers, or ``batch_size`` when
+        that is smaller; two batches per thread are kept ready. Threads can share one
+        iterator: each row is read once.
+
+        Raises
+        ------
+        MailboxChangedError
+            When the mailbox file changed while looping. The iterator then ends.
+        """
 
     @property
     def columns(self) -> list[str]:

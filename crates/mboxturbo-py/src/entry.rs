@@ -11,7 +11,7 @@ mod methods;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-pub(crate) use body::PyMessageBody;
+pub(crate) use body::{BodySource, PyMessageBody};
 pub(crate) use headers::PyMessageHeaders;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;

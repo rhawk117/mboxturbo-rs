@@ -82,7 +82,21 @@ impl OwnedRecordBatchReader {
         })
     }
 
-    pub(crate) fn next_batch(&mut self) -> Option<Result<RecordBatch, MboxTurboError>> {
+    /// The next batch in selection order, or `None` once every batch has been handed over. It
+    /// blocks until that batch is extracted and leaves later ones extracting in the background.
+    ///
+    /// An error covers only the messages of its own batch: a further call returns the batch
+    /// after it, so a caller that wants the selection or nothing stops at the first error.
+    ///
+    /// # Errors
+    ///
+    /// [`MboxTurboError::MailboxChanged`] when the mailbox file changed since it was opened, and
+    /// [`MboxTurboError::Arrow`] when the columns cannot be assembled into a batch.
+    ///
+    /// # Panics
+    ///
+    /// Raises a panic of the job that extracted the batch again, on the calling thread.
+    pub fn next_batch(&mut self) -> Option<Result<RecordBatch, MboxTurboError>> {
         self.fill();
         let batch = self.stream.next();
         self.fill();

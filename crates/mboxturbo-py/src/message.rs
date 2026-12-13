@@ -36,6 +36,7 @@ use std::sync::Arc;
 use cell::Held;
 use pyo3::intern;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 
 use crate::entry::EntryData;
@@ -44,6 +45,10 @@ use crate::mailbox::Shared;
 
 const FIRST_DATETIME_SECOND: i64 = -62_135_596_800;
 const LAST_DATETIME_SECOND: i64 = 253_402_300_799;
+const MICROS_PER_SECOND: i64 = 1_000_000;
+const SECONDS_PER_DAY: i64 = 86_400;
+
+static UTC_EPOCH: PyOnceLock<Py<PyDateTime>> = PyOnceLock::new();
 
 /// One message from a mailbox. Fields parse in Rust on first access and are not copied out
 /// of the mapping until read.
@@ -53,7 +58,7 @@ pub(crate) struct PyMboxMessage {
     inner: Held,
 }
 
-/// One attachment of a message or an entry.
+/// One attachment of a message, an entry or a selected row.
 #[pyclass(frozen, module = "mboxturbo", name = "EntryAttachment")]
 #[derive(Debug)]
 pub(crate) struct PyEntryAttachment {
@@ -66,6 +71,27 @@ pub(crate) struct PyEntryAttachment {
     filename: Option<String>,
     #[pyo3(get)]
     is_inline: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct PartLabels {
+    content_id: Option<String>,
+    content_type: Option<String>,
+    filename: Option<String>,
+}
+
+impl PartLabels {
+    pub(crate) const fn new(
+        content_id: Option<String>,
+        content_type: Option<String>,
+        filename: Option<String>,
+    ) -> Self {
+        Self {
+            content_id,
+            content_type,
+            filename,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +143,16 @@ impl PyEntryAttachment {
         }
     }
 
+    pub(crate) fn held(labels: PartLabels, data: Py<PyBytes>) -> Self {
+        Self {
+            content_id: labels.content_id,
+            content_type: labels.content_type,
+            data: PartData::Decoded(data),
+            filename: labels.filename,
+            is_inline: false,
+        }
+    }
+
     pub(crate) fn in_entry(
         entry: &Arc<EntryData>,
         slot: PartSlot,
@@ -131,6 +167,13 @@ impl PyEntryAttachment {
             },
             filename: part.filename().map(str::to_owned),
             is_inline: part.is_inline(),
+        }
+    }
+
+    pub(crate) fn shown_inline(self) -> Self {
+        Self {
+            is_inline: true,
+            ..self
         }
     }
 }
@@ -201,11 +244,14 @@ pub(crate) fn email_message<'py>(
         .call((raw,), Some(&options))
 }
 
+fn is_within_datetime(unix_seconds: i64) -> bool {
+    (FIRST_DATETIME_SECOND..=LAST_DATETIME_SECOND).contains(&unix_seconds)
+}
+
 fn offset_seconds_within_datetime(timestamp: mboxturbo::Timestamp) -> Option<i32> {
-    let in_range = |seconds: i64| (FIRST_DATETIME_SECOND..=LAST_DATETIME_SECOND).contains(&seconds);
     let offset = timestamp.offset_minutes.checked_mul(60)?;
     let local = timestamp.unix_seconds.checked_add(i64::from(offset))?;
-    (in_range(timestamp.unix_seconds) && in_range(local)).then_some(offset)
+    (is_within_datetime(timestamp.unix_seconds) && is_within_datetime(local)).then_some(offset)
 }
 
 #[expect(
@@ -224,4 +270,28 @@ pub(crate) fn aware_datetime(
     let offset = PyDelta::new(py, 0, offset_seconds, 0, true)?;
     let zone = PyTzInfo::fixed_offset(py, offset)?;
     PyDateTime::from_timestamp(py, timestamp.unix_seconds as f64, Some(&zone)).map(Some)
+}
+
+fn utc_epoch(py: Python<'_>) -> PyResult<&Bound<'_, PyDateTime>> {
+    UTC_EPOCH
+        .get_or_try_init(py, || {
+            PyDateTime::from_timestamp(py, 0.0, Some(&PyTzInfo::utc(py)?.to_owned()))
+                .map(Bound::unbind)
+        })
+        .map(|epoch| epoch.bind(py))
+}
+
+pub(crate) fn utc_datetime(py: Python<'_>, unix_micros: i64) -> PyResult<Option<Bound<'_, PyAny>>> {
+    let unix_seconds = unix_micros.div_euclid(MICROS_PER_SECOND);
+    if !is_within_datetime(unix_seconds) {
+        return Ok(None);
+    }
+    let since_epoch = PyDelta::new(
+        py,
+        i32::try_from(unix_seconds.div_euclid(SECONDS_PER_DAY))?,
+        i32::try_from(unix_seconds.rem_euclid(SECONDS_PER_DAY))?,
+        i32::try_from(unix_micros.rem_euclid(MICROS_PER_SECOND))?,
+        false,
+    )?;
+    utc_epoch(py)?.add(since_epoch).map(Some)
 }

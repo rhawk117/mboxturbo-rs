@@ -10,8 +10,8 @@ use pyo3::prelude::*;
 use super::{
     Arc, CancelToken, Destination, DestinationKind, FFI_ArrowArrayStream, MailboxExporterOptions,
     MboxSelection, OwnedRecordBatchReader, ParquetExporter, ParquetSink, PyCapsule, PyDict,
-    PyTuple, PythonExporter, Wanted, instantiated, into_py_err, parquet_compression, pipeline_for,
-    relays_of, run_export,
+    PyTuple, PythonExporter, RowIterator, Wanted, instantiated, into_py_err, parquet_compression,
+    pipeline_for, relays_of, rows_per_batch, run_export,
 };
 
 #[pymethods]
@@ -52,6 +52,23 @@ impl MboxSelection {
         .map_err(|error| into_py_err(py, error))?;
         let stream = FFI_ArrowArrayStream::new(Box::new(reader));
         PyCapsule::new_with_value(py, stream, c"arrow_array_stream")
+    }
+
+    /// A fresh iterator of one tuple per message, one value per column, in mailbox order. Batches
+    /// are extracted ahead in parallel with the interpreter released; a batch holds at most 16
+    /// messages when raw bytes or whole attachments are selected, 128 for other body reads and
+    /// 1024 for headers, or ``batch_size`` when that is smaller.
+    fn __iter__(&self, py: Python<'_>) -> PyResult<RowIterator> {
+        let rows = rows_per_batch(&self.columns, self.options.rows_per_batch());
+        // with_batch_size consumes its receiver, and the selection keeps its own options.
+        let options = self.options.clone().with_batch_size(rows)?;
+        let reader = OwnedRecordBatchReader::new(
+            Arc::clone(&self.mailbox),
+            Arc::new(pipeline_for(&self.columns, &options)),
+            self.core_rows(),
+        )
+        .map_err(|error| into_py_err(py, error))?;
+        Ok(RowIterator::new(Arc::clone(&self.columns), reader))
     }
 
     /// ``MboxSelection(columns=N, messages=M)``, counting the rows the selection keeps.

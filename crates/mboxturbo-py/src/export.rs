@@ -5,6 +5,8 @@
 )]
 
 mod exporter;
+mod rows;
+mod values;
 mod worker;
 
 mod methods;
@@ -21,6 +23,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyMapping, PyTuple, PyType};
 
 use self::exporter::PythonExporter;
+use self::rows::{RowIterator, rows_per_batch};
 use self::worker::run_export;
 use crate::errors::into_py_err;
 use crate::policy::{
@@ -36,7 +39,8 @@ pub(crate) struct CancelToken {
 
 /// Chosen columns over a mailbox, narrowed by ``filter_messages``. Any Arrow consumer reads it
 /// directly (``pyarrow.table``, ``polars.DataFrame``, ``DuckDB``), and ``use_exporter`` writes it.
-/// Each read extracts afresh, in parallel, parsing only what the columns need.
+/// Looping over it gives one tuple of Python values per message. Each read extracts afresh, in
+/// parallel, parsing only what the columns need.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Clone, Debug)]
 pub(crate) struct MboxSelection {
