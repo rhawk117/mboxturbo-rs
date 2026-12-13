@@ -122,7 +122,7 @@ pub(crate) fn email_message<'py>(
               the year 285 million; the core parser caps |offset_minutes| below 24 * 60, so \
               * 60 fits in i32"
 )]
-fn aware_datetime(
+pub(crate) fn aware_datetime(
     py: Python<'_>,
     timestamp: mboxturbo::Timestamp,
 ) -> PyResult<Bound<'_, PyDateTime>> {

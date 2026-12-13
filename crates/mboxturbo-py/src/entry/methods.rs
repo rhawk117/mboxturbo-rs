@@ -32,6 +32,13 @@ impl PyMboxEntry {
         ))
     }
 
+    /// The decoded headers. They share this entry's data, so keeping them keeps the whole entry
+    /// in memory.
+    #[getter]
+    fn headers(&self) -> PyMessageHeaders {
+        PyMessageHeaders::new(Arc::clone(&self.inner))
+    }
+
     /// The zero-based position the message had in its mailbox. It plays no part in equality.
     #[getter]
     fn position(&self) -> usize {

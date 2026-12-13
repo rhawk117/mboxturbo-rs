@@ -27,7 +27,7 @@ mod _core {
     #[pymodule_export]
     use super::entries::MboxEntries;
     #[pymodule_export]
-    use super::entry::PyMboxEntry;
+    use super::entry::{PyMboxEntry, PyMessageHeaders};
     #[pymodule_export]
     use super::errors::{
         Cancelled, CorruptIndexError, MailboxChangedError, MailboxLockWarning, MailboxLockedError,
