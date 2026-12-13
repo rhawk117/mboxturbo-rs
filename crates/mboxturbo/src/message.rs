@@ -7,7 +7,7 @@ pub(crate) mod record;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-pub use self::entry::{MboxEntry, MessageBody, MessageHeaders};
+pub use self::entry::{EntryAttachment, MboxEntry, MessageBody, MessageHeaders};
 use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 
 /// A mailbox address as written in a header: either part may be missing.
@@ -48,11 +48,7 @@ impl Attachment<'_> {
     /// The full media type, such as `application/pdf`.
     #[must_use]
     pub fn content_type(&self) -> Option<String> {
-        let media_type = self.media_type?;
-        Some(self.media_subtype.map_or_else(
-            || media_type.to_owned(),
-            |subtype| format!("{media_type}/{subtype}"),
-        ))
+        full_media_type(self.media_type, self.media_subtype)
     }
 }
 
@@ -211,7 +207,8 @@ impl<'mailbox> MboxMessage<'mailbox> {
         fields::addresses(self.head().and_then(mail_parser::Message::to))
     }
 
-    /// Copies the raw bytes and decodes the headers into an entry that outlives the mailbox.
+    /// Copies the raw bytes and decodes the headers, the bodies and the attachment names into an
+    /// entry that outlives the mailbox. Attachment data stays encoded in the copy until it is read.
     #[must_use]
     pub fn to_entry(&self) -> MboxEntry {
         MboxEntry::new(self)
@@ -222,6 +219,14 @@ impl<'mailbox> MboxMessage<'mailbox> {
             .get_or_init(|| contain_parser_panic(|| FULL_PARSER.parse(strip_separator(self.raw))))
             .as_ref()
     }
+}
+
+fn full_media_type(top: Option<&str>, subtype: Option<&str>) -> Option<String> {
+    let top_level = top?;
+    Some(subtype.map_or_else(
+        || top_level.to_owned(),
+        |second| format!("{top_level}/{second}"),
+    ))
 }
 
 #[cfg(test)]

@@ -1,11 +1,14 @@
 //! A message that owns its bytes and decoded headers, so it outlives the mailbox.
 
+mod attachment;
 mod body;
 
 use std::hash::{Hash, Hasher};
 
 use mail_parser::AddressList;
 
+pub use self::attachment::EntryAttachment;
+use self::attachment::StoredAttachment;
 pub use self::body::MessageBody;
 use super::fields::{self, Mail};
 use super::{Address, MboxMessage, Timestamp};
@@ -17,6 +20,7 @@ use super::{Address, MboxMessage, Timestamp};
 /// whatever their positions or headers.
 #[derive(Debug)]
 pub struct MboxEntry {
+    attachments: Box<[StoredAttachment]>,
     body: MessageBody,
     headers: MessageHeaders,
     position: usize,
@@ -24,6 +28,14 @@ pub struct MboxEntry {
 }
 
 impl MboxEntry {
+    /// Every attachment, the same parts in the same order as [`MboxMessage::attachments`]. Each
+    /// one is decoded only when its data is read.
+    pub fn attachments(&self) -> impl Iterator<Item = EntryAttachment<'_>> {
+        self.attachments
+            .iter()
+            .map(|stored| EntryAttachment::new(&self.raw, stored))
+    }
+
     /// The decoded text and HTML bodies, read once when the entry was made.
     #[must_use]
     pub const fn body(&self) -> &MessageBody {
@@ -39,6 +51,7 @@ impl MboxEntry {
     pub(super) fn new(message: &MboxMessage<'_>) -> Self {
         let body = MessageBody::read(message);
         Self {
+            attachments: attachment::read(message),
             body,
             headers: MessageHeaders::read(message),
             position: message.position(),

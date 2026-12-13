@@ -60,26 +60,30 @@ impl MessageBody {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum StoredKind {
+    Html,
+    Text,
+}
+
 #[derive(Debug)]
 struct StoredPart {
-    html: bool,
+    kind: StoredKind,
     text: Box<str>,
 }
 
 impl StoredPart {
     fn as_html(&self) -> Cow<'_, str> {
-        if self.html {
-            Cow::Borrowed(&*self.text)
-        } else {
-            Cow::Owned(text_to_html(&self.text))
+        match self.kind {
+            StoredKind::Html => Cow::Borrowed(&*self.text),
+            StoredKind::Text => Cow::Owned(text_to_html(&self.text)),
         }
     }
 
     fn as_text(&self) -> Cow<'_, str> {
-        if self.html {
-            Cow::Owned(html_to_text(&self.text))
-        } else {
-            Cow::Borrowed(&*self.text)
+        match self.kind {
+            StoredKind::Html => Cow::Owned(html_to_text(&self.text)),
+            StoredKind::Text => Cow::Borrowed(&*self.text),
         }
     }
 }
@@ -98,8 +102,13 @@ impl Store {
         }
         let text = part.text()?;
         self.ids.push(id);
+        let kind = if matches!(part.kind(), PartKind::Html) {
+            StoredKind::Html
+        } else {
+            StoredKind::Text
+        };
         self.parts.push(StoredPart {
-            html: matches!(part.kind(), PartKind::Html),
+            kind,
             text: text.into_owned().into_boxed_str(),
         });
         self.parts.len().checked_sub(1)

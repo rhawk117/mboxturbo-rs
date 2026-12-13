@@ -10,7 +10,7 @@ mod entry {
     use std::hash::{Hash as _, Hasher as _};
     use std::path::Path;
 
-    use mboxturbo::message::{Address, MboxEntry};
+    use mboxturbo::message::{Address, EntryAttachment, MboxEntry};
     use mboxturbo::{Mailbox, MboxMessage, MboxTurboError};
     use proptest::prelude::*;
     use tempfile::TempDir;
@@ -42,7 +42,28 @@ Subject: h\nContent-Type: text/html\n\n<p>hello</p>\n";
 Content-Type: multipart/alternative; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nplain\n\
 --B\nContent-Type: text/html\n\n<p>rich</p>\n--B--\n";
 
+    const ATTACHMENTS: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nhi\n\
+--B\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: base64\n\
+Content-Disposition: attachment; filename=\"a.bin\"\n\nAAEC\n\
+--B\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\
+Content-Disposition: attachment; filename=\"q.txt\"\n\ncaf=C3=A9 ok\n\
+--B\nContent-Type: application/pdf\nContent-ID: <logo@example.com>\n\
+Content-Disposition: inline; filename=\"l.pdf\"\n\nraw\n--B--\n";
+
+    const NESTED: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nhi\n\
+--B\nContent-Type: message/rfc822\nContent-Disposition: attachment; filename=\"n.eml\"\n\n\
+Subject: n\n\nhi\n--B--\n";
+
+    const NESTED_BASE64: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nhi\n\
+--B\nContent-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\
+Content-Disposition: attachment; filename=\"n.eml\"\n\nU3ViamVjdDogbgoKaGkK\n--B--\n";
+
     type EmailAndName = (Option<String>, Option<String>);
+
+    type Reported = (Option<String>, Option<String>, Vec<u8>);
 
     fn open(contents: &[u8]) -> (TempDir, Mailbox) {
         let directory =
@@ -78,6 +99,50 @@ Content-Type: multipart/alternative; boundary=\"B\"\n\n--B\nContent-Type: text/p
                 )
             })
             .collect()
+    }
+
+    fn reported_by_entry(entry: &MboxEntry) -> Vec<Reported> {
+        entry
+            .attachments()
+            .map(|attachment| {
+                (
+                    attachment.filename().map(str::to_owned),
+                    attachment.content_type().map(str::to_owned),
+                    attachment.data().into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn reported_by_message(message: &MboxMessage<'_>) -> Vec<Reported> {
+        message
+            .attachments()
+            .map(|attachment| {
+                (
+                    attachment.filename.map(str::to_owned),
+                    attachment.content_type(),
+                    attachment.data.into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn only_attachment(entry: &MboxEntry) -> EntryAttachment<'_> {
+        let mut attachments = entry.attachments();
+        let attachment = attachments.next().expect("the fixture holds an attachment");
+        assert!(
+            attachments.next().is_none(),
+            "the fixture holds only one attachment"
+        );
+        attachment
+    }
+
+    fn entry_with_attachments(contents: &[u8]) -> MboxEntry {
+        let (_directory, mailbox) = open(contents);
+        mailbox
+            .message(0)
+            .expect("the fixture holds a message")
+            .to_entry()
     }
 
     fn entry_agrees_with(message: &MboxMessage<'_>) -> Result<(), TestCaseError> {
@@ -209,6 +274,20 @@ Content-Type: multipart/alternative; boundary=\"B\"\n\n--B\nContent-Type: text/p
         }
 
         #[test]
+        fn attachments_equal_the_messages_on_any_input(contents in hostile_fragments()) {
+            let (_directory, mailbox) = open(&contents);
+            for position in 0..mailbox.len() {
+                let message = mailbox.message(position).expect("a position below len() is indexed");
+                let entry = message.to_entry();
+                prop_assert_eq!(
+                    reported_by_entry(&entry),
+                    reported_by_message(&message),
+                    "same names, types, bytes and order"
+                );
+            }
+        }
+
+        #[test]
         fn the_raw_bytes_of_an_entry_are_the_messages_on_any_input(
             contents in hostile_fragments()
         ) {
@@ -303,6 +382,121 @@ Content-Type: multipart/alternative; boundary=\"B\"\n\n--B\nContent-Type: text/p
             entry.headers().subject(),
             Some("kept"),
             "the subject is kept"
+        );
+    }
+
+    #[test]
+    fn base64_quoted_printable_and_unencoded_attachments_are_decoded_on_read() {
+        let entry = first_entry(ATTACHMENTS);
+        let data: Vec<Cow<'_, [u8]>> = entry.attachments().map(|found| found.data()).collect();
+        assert_eq!(
+            data,
+            [
+                Cow::Borrowed(&[0_u8, 1, 2][..]),
+                Cow::Borrowed(&b"caf\xc3\xa9 ok"[..]),
+                Cow::Borrowed(&b"raw"[..]),
+            ],
+            "each attachment is decoded by its own transfer encoding"
+        );
+        assert!(
+            matches!(data.last(), Some(Cow::Borrowed(_))),
+            "an unencoded attachment is borrowed from the entry"
+        );
+    }
+
+    #[test]
+    fn an_attachment_reports_its_names_content_id_and_inline_flag() {
+        let entry = first_entry(ATTACHMENTS);
+        let found: Vec<_> = entry
+            .attachments()
+            .map(|attachment| {
+                (
+                    attachment.filename(),
+                    attachment.content_type(),
+                    attachment.content_id(),
+                    attachment.is_inline(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (Some("a.bin"), Some("application/octet-stream"), None, false),
+                (Some("q.txt"), Some("text/plain"), None, false),
+                (
+                    Some("l.pdf"),
+                    Some("application/pdf"),
+                    Some("logo@example.com"),
+                    true
+                ),
+            ],
+            "names, media type, content id without brackets and the inline flag"
+        );
+    }
+
+    #[test]
+    fn a_nested_message_attachment_is_its_bytes_as_written() {
+        let entry = first_entry(NESTED);
+        assert_eq!(
+            only_attachment(&entry).data(),
+            Cow::Borrowed(&b"Subject: n\n\nhi"[..]),
+            "a plain nested message is a range of the entry's bytes"
+        );
+        assert_eq!(
+            only_attachment(&entry).content_type(),
+            Some("message/rfc822"),
+            "the nested part keeps its media type"
+        );
+    }
+
+    #[test]
+    fn a_base64_nested_message_attachment_is_its_decoded_bytes() {
+        let entry = first_entry(NESTED_BASE64);
+        let (_directory, mailbox) = open(NESTED_BASE64);
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let attachment = only_attachment(&entry);
+        assert_eq!(
+            attachment.data().as_ref(),
+            b"Subject: n\n\nhi\n",
+            "the nested message is the decoded text"
+        );
+        assert_eq!(
+            reported_by_entry(&entry),
+            reported_by_message(&message),
+            "the entry reports what the message reports"
+        );
+    }
+
+    #[test]
+    fn an_attachment_is_readable_after_its_mailbox_is_dropped() {
+        let (directory, mailbox) = open(ATTACHMENTS);
+        let entry = mailbox
+            .message(0)
+            .expect("the fixture holds a message")
+            .to_entry();
+        drop(mailbox);
+        drop(directory);
+        assert_eq!(
+            entry.attachments().count(),
+            3,
+            "the attachments are kept with the entry"
+        );
+        assert_eq!(
+            entry
+                .attachments()
+                .next()
+                .map(|found| found.data().into_owned()),
+            Some(vec![0, 1, 2]),
+            "the data is decoded from the entry's own bytes"
+        );
+    }
+
+    #[test]
+    fn an_entry_without_attachments_lists_none() {
+        assert_eq!(
+            entry_with_attachments(TEXT_ONLY).attachments().count(),
+            0,
+            "a plain text message has no attachment"
         );
     }
 
