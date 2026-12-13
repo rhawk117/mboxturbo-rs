@@ -1,6 +1,8 @@
 """Indexing, access, iteration, batching, caching and lifecycle of Mailbox."""
 
+import gc
 import os
+import sys
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +14,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from mboxturbo import CorruptIndexError, Mailbox, MboxEntry, MboxMessage
+from mboxturbo import CorruptIndexError, Mailbox, MboxEntry
 from mboxturbo.tests.drafts import (
     MailboxWriter,
     MessageDraft,
@@ -23,8 +25,16 @@ from mboxturbo.tests.drafts import (
 pytestmark = pytest.mark.integration
 
 
-def raw_of(message: MboxMessage) -> bytes:
-    return message.raw
+def raw_of(entry: MboxEntry) -> bytes:
+    return entry.raw_bytes
+
+
+def is_mapped(path: Path) -> bool:
+    """Whether this process maps ``path`` (the mailbox, not its index sidecar)."""
+    gc.collect()
+    wanted = str(path.resolve())
+    with Path('/proc/self/maps').open(encoding='utf-8') as maps:
+        return any(line.rstrip('\n').endswith(f' {wanted}') for line in maps)
 
 
 def render_all(drafts: Sequence[MessageDraft]) -> list[bytes]:
@@ -52,7 +62,10 @@ class TestIndexing:
     ) -> None:
         position = data.draw(st.integers(-len(drafts), len(drafts) - 1))
         mailbox = Mailbox(mailbox_writer.write(drafts))
-        assert mailbox[position].raw == render_all(drafts)[position]
+        entry = mailbox[position]
+        assert isinstance(entry, MboxEntry)
+        assert entry.raw_bytes == render_all(drafts)[position]
+        assert entry.position == position % len(drafts)
 
     @pytest.mark.regression
     @given(drafts=mailbox_drafts, overshoot=st.integers(0, 2**80))
@@ -78,7 +91,11 @@ class TestIndexing:
     ) -> None:
         selection = data.draw(st.slices(len(drafts)))
         mailbox = Mailbox(mailbox_writer.write(drafts))
-        assert list(map(raw_of, mailbox[selection])) == render_all(drafts)[selection]
+        entries = mailbox[selection]
+        assert list(map(raw_of, entries)) == render_all(drafts)[selection]
+        assert [entry.position for entry in entries] == list(range(len(drafts)))[
+            selection
+        ]
 
     @given(drafts=mailbox_drafts, key=st.text() | st.floats() | st.none())
     def test_keys_that_are_not_integers_or_slices_raise_type_error(
@@ -128,6 +145,52 @@ class TestSharedIteration:
         assert sorted(entry.position for entry in claimed) == list(range(self.MESSAGES))
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith('linux'), reason='the probe reads /proc/self/maps'
+)
+class TestMapping:
+    SAMPLE = (MessageDraft(sender='a@example.com', subject='kept', body=['x']),)
+
+    def test_the_probe_finds_the_file_while_the_mailbox_is_open(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        path = mailbox_writer.write(self.SAMPLE)
+        mailbox = Mailbox(path)
+        assert is_mapped(path)
+        mailbox.close()
+        assert not is_mapped(path)
+
+    def test_entries_do_not_keep_the_file_mapped_after_close(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        path = mailbox_writer.write(self.SAMPLE * 3)
+        mailbox = Mailbox(path)
+        looked_up, sliced, looped = mailbox[0], mailbox[0:2], list(mailbox)
+        mailbox.close()
+        assert not is_mapped(path)
+        assert looked_up.headers.subject == 'kept'
+        assert [entry.position for entry in sliced] == [0, 1]
+        assert [entry.position for entry in looped] == [0, 1, 2]
+
+    @pytest.mark.parametrize('holder', ['iter', 'reversed', 'entries', 'select'], ids=str)
+    def test_the_file_stays_mapped_until_the_last_holder_is_dropped(
+        self, mailbox_writer: MailboxWriter, holder: str
+    ) -> None:
+        path = mailbox_writer.write(self.SAMPLE)
+        mailbox = Mailbox(path)
+        makers = {
+            'iter': lambda: iter(mailbox),
+            'reversed': lambda: reversed(mailbox),
+            'entries': mailbox.entries,
+            'select': mailbox.select,
+        }
+        kept = makers[holder]()
+        mailbox.close()
+        assert is_mapped(path)
+        del kept
+        assert not is_mapped(path)
+
+
 class TestLifecycle:
     SAMPLE = (MessageDraft(sender='a@example.com', subject='kept', body=['x']),)
 
@@ -140,18 +203,27 @@ class TestLifecycle:
         with pytest.raises(ValueError, match='closed mailbox'):
             len(mailbox)
 
-    def test_messages_and_iterators_taken_before_close_keep_working(
-        self, mailbox: Mailbox
+    def test_entries_and_iterators_taken_before_close_keep_working(
+        self, mailbox_writer: MailboxWriter
     ) -> None:
-        message, iterator, backwards = mailbox[0], iter(mailbox), reversed(mailbox)
+        drafts = [
+            MessageDraft(sender='a@example.com', subject=f'n{number}', body=['x'])
+            for number in range(4)
+        ]
+        mailbox = Mailbox(mailbox_writer.write(drafts))
+        looked_up, sliced = mailbox[1], mailbox[::2]
+        iterator, backwards = iter(mailbox), reversed(mailbox)
         mailbox.close()
-        assert message.subject == 'kept'
-        first, last = next(iterator), next(backwards)
-        assert first.headers.subject == 'kept'
-        assert first.position == 0
-        assert last.headers.subject == 'kept'
-        assert last.position == 0
-        assert first.raw_bytes == last.raw_bytes == message.raw
+        assert looked_up.headers.subject == 'n1'
+        assert [entry.position for entry in sliced] == [0, 2]
+        assert [entry.raw_bytes for entry in sliced] == render_all(drafts)[::2]
+        forward = list(iterator)
+        reverse = list(backwards)
+        assert [entry.position for entry in forward] == [0, 1, 2, 3]
+        assert [entry.position for entry in reverse] == [3, 2, 1, 0]
+        assert [entry.raw_bytes for entry in forward] == render_all(drafts)
+        assert [entry.raw_bytes for entry in reverse] == render_all(drafts)[::-1]
+        assert looked_up.raw_bytes == forward[1].raw_bytes
 
     def test_the_context_manager_closes_on_exit(self, mailbox: Mailbox) -> None:
         with mailbox as opened:

@@ -27,19 +27,30 @@ impl Mailbox {
         self.slot.clear();
     }
 
-    /// The message at an integer position (negative counts from the end) or a list for a slice;
-    /// ``IndexError`` when the position is out of range, ``ValueError`` once closed.
+    /// The ``MboxEntry`` at an integer position (negative counts from the end) or a list of
+    /// entries for a slice of any step. Each entry is a full copy of its mail and a slice holds
+    /// full copies of every mail in it, so loop or use ``select()`` on large files. The entries
+    /// stay readable after ``close()``. ``IndexError`` when the position is out of range,
+    /// ``MboxTurboError`` naming a position whose message cannot be read, ``ValueError`` once
+    /// closed. The interpreter is released while the mail is copied.
     fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let mailbox = self.slot.get()?;
         if let Ok(slice) = key.cast::<PySlice>() {
-            return select(&mailbox, slice)?.into_py_any(py);
+            let positions = slice_positions(&mailbox, slice)?;
+            let read = py.detach(|| read_positions(mailbox, positions))?;
+            let entries: Vec<PyMboxEntry> = read
+                .into_iter()
+                .map(|entry| entry.into_python(py))
+                .collect();
+            return entries.into_py_any(py);
         }
         let position = key
             .extract::<isize>()
             .map_err(|error| overflow_as_out_of_range(py, error))?;
-        resolve(position, mailbox.len())
-            .and_then(|resolved| PyMboxMessage::at(mailbox, resolved))
-            .ok_or_else(out_of_range)?
+        let resolved = resolve(position, mailbox.len()).ok_or_else(out_of_range)?;
+        py.detach(|| ReadEntry::at(&mailbox, resolved, AttachmentLoad::Lazy))
+            .ok_or_else(|| lookup_failed(&mailbox, resolved))?
+            .into_python(py)
             .into_py_any(py)
     }
 
@@ -88,8 +99,9 @@ impl Mailbox {
         })
     }
 
-    /// Releases this handle. Messages, iterators, selections and Arrow streams already taken keep
-    /// the mapping, and with it the lock, alive until they are dropped.
+    /// Releases this handle. Iterators, ``entries()`` objects, selections and Arrow streams
+    /// already taken keep the mapping, and with it the lock, alive until they are dropped; an
+    /// ``MboxEntry`` does not, and stays readable.
     fn close(&self) {
         self.slot.clear();
     }
@@ -126,8 +138,9 @@ impl Mailbox {
 
     /// Opens ``path`` with its index, kept where the class documentation says.
     ///
-    /// Neither ``path`` nor the index file may be written or truncated while the mailbox, or
-    /// any message taken from it, is alive; a violation is undefined behaviour (a crash), not
+    /// Neither ``path`` nor the index file may be written or truncated while the mailbox, an
+    /// iterator, an ``entries()`` object, a selection or an Arrow stream taken from it is alive
+    /// (an ``MboxEntry`` does not count); a violation is undefined behaviour (a crash), not
     /// an exception.
     #[new]
     #[pyo3(signature = (path, *, index = None))]

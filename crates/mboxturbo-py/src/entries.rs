@@ -116,3 +116,11 @@ pub(crate) struct EntryBatchIterator {
     load: AttachmentLoad,
     size: usize,
 }
+
+pub(crate) fn read_positions(mailbox: Shared, positions: Vec<usize>) -> PyResult<Vec<ReadEntry>> {
+    let kept = Kept {
+        mailbox,
+        rows: Some(positions.into()),
+    };
+    kept.read_rows(0..kept.len(), AttachmentLoad::Lazy)
+}

@@ -23,7 +23,7 @@ use pyo3::types::{PySlice, PyTuple};
 use rayon::prelude::*;
 
 pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
-use crate::entries::{EntryIterator, MboxEntries};
+use crate::entries::{EntryIterator, MboxEntries, read_positions};
 use crate::entry::{AttachmentLoad, PyMboxEntry, ReadEntry};
 use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
 use crate::export::{MboxSelection, select_columns};
@@ -101,12 +101,16 @@ impl Cursor {
 /// in memory. ``index`` names a cache file instead: it is reused while it matches the mailbox
 /// and rebuilt and rewritten when it is missing or stale. Neither the mbox file nor its index
 /// file (the ``<path>.mbxidx`` sidecar, or ``index``) may be written or truncated while the
-/// mailbox, or any message taken from it, is alive. Python cannot enforce this: a violation is
-/// undefined behaviour, typically a crash of the process, not an exception. Parallel work uses a
-/// thread pool that does not survive ``os.fork()``; use the ``forkserver`` or ``spawn`` start
-/// method for multiprocessing. An open mailbox that is garbage-collected, including by the final
-/// collection when the interpreter exits, raises ``ResourceWarning`` naming its path (as an
-/// unclosed file does) unless ``disable_memory_leak_warnings()`` was called.
+/// mailbox, an iterator, an ``entries()`` object, a selection or an Arrow stream taken from it is
+/// alive; an ``MboxEntry`` does not keep the file mapped. Python cannot enforce this: a violation
+/// is undefined behaviour, typically a crash of the process, not an exception. Looping over a
+/// mailbox, or over ``reversed(mailbox)``, gives ``MboxEntry`` objects; each one holds a full copy
+/// of its mail, and a slice holds full copies of every mail in it, so loop or use ``select()`` on
+/// large files. Parallel work uses a thread pool that does not survive ``os.fork()``; use the
+/// ``forkserver`` or ``spawn`` start method for multiprocessing. An open mailbox that is
+/// garbage-collected, including by the final collection when the interpreter exits, raises
+/// ``ResourceWarning`` naming its path (as an unclosed file does) unless
+/// ``disable_memory_leak_warnings()`` was called.
 #[pyclass(frozen, sequence, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Mailbox {
@@ -166,15 +170,14 @@ pub(crate) struct ReversedIterator {
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
               index, so every index is non-negative and below len and none is dropped"
 )]
-fn select(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<PyMboxMessage>> {
+fn slice_positions(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<usize>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
-    successors(Some(selection.start), |at| at.checked_add(selection.step))
-        .take(selection.slicelength)
-        .filter_map(|at| usize::try_from(at).ok())
-        .map(|at| {
-            PyMboxMessage::at(Arc::clone(mailbox), at).ok_or_else(|| lookup_failed(mailbox, at))
-        })
-        .collect()
+    Ok(
+        successors(Some(selection.start), |at| at.checked_add(selection.step))
+            .take(selection.slicelength)
+            .filter_map(|at| usize::try_from(at).ok())
+            .collect(),
+    )
 }
 
 fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {

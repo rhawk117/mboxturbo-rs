@@ -952,19 +952,22 @@ class MboxSelection[Row: tuple[object, ...] = tuple[object, ...]]:
         """Write the selection through a Python exporter; see the first overload."""
 
 @final
-class Mailbox(Sequence[MboxMessage | MboxEntry]):
+class Mailbox(Sequence[MboxEntry]):
     """An mbox file mapped read-only and indexed in parallel.
 
     A ``collections.abc.Sequence``: it supports ``len``, indexing and slicing, iteration,
     ``reversed``, ``in``, ``index`` and ``count`` (messages compare by raw bytes). Looping
     over a mailbox, or over ``reversed(mailbox)``, gives ``MboxEntry`` objects; each one
     holds a full copy of its mail, so ``select()`` is the fast way to read a few fields.
+    Indexing gives one ``MboxEntry`` and a slice a list of them, each a full copy, so loop
+    or use ``select()`` on large files.
 
     Parameters
     ----------
     path : str or os.PathLike
         The mbox file. Neither it nor the index file may be written or truncated while
-        the mailbox, or any message taken from it, is alive.
+        the mailbox, an iterator, an ``entries()`` object, a selection or an Arrow stream
+        taken from it is alive. An ``MboxEntry`` does not keep the file mapped.
     index : str or os.PathLike, optional
         An index cache file, reused while it matches and rebuilt and rewritten when it is
         missing or stale. Without it the index is kept beside the mailbox as
@@ -982,8 +985,9 @@ class Mailbox(Sequence[MboxMessage | MboxEntry]):
     Notes
     -----
     Python cannot enforce the no-write rule: writing or truncating the mbox or its
-    index sidecar while the mailbox or a message from it is alive is undefined
-    behaviour, typically a crash of the process, not an exception.
+    index sidecar while the mailbox, an iterator, an ``entries()`` object, a selection or
+    an Arrow stream taken from it is alive is undefined behaviour, typically a crash of
+    the process, not an exception.
 
     Parallel work uses a thread pool that does not survive ``os.fork()``; use the
     ``forkserver`` or ``spawn`` start method for multiprocessing.
@@ -994,9 +998,22 @@ class Mailbox(Sequence[MboxMessage | MboxEntry]):
         """The number of messages; ``ValueError`` once closed."""
 
     @overload
-    def __getitem__(self, key: int) -> MboxMessage: ...
+    def __getitem__(self, key: int) -> MboxEntry:
+        """Return the entry at a position; negative counts from the end.
+
+        ``IndexError`` when out of range, ``MboxTurboError`` naming a position whose
+        message cannot be read, ``ValueError`` once closed. The entry is a full copy of
+        its mail and stays readable after ``close``.
+        """
+
     @overload
-    def __getitem__(self, key: slice) -> list[MboxMessage]: ...
+    def __getitem__(self, key: slice) -> list[MboxEntry]:
+        """Return the entries of a slice of any step.
+
+        Each entry is a full copy of its mail and the list holds full copies of every
+        mail in the slice, so loop or use ``select()`` on large files.
+        """
+
     def __iter__(self) -> Iterator[MboxEntry]:
         """Iterate every message as an ``MboxEntry`` in file order.
 
@@ -1020,7 +1037,7 @@ class Mailbox(Sequence[MboxMessage | MboxEntry]):
 
         Parameters
         ----------
-        value : MboxMessage
+        value : MboxEntry
             The message to look for.
         start, stop : int, optional
             Slice bounds of the search; negative values count from the end.
