@@ -1,6 +1,7 @@
 """The selector classes say what to read from each message: equal when they select the
 same column, written as the code that makes them, and named like the Arrow column."""
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import assert_type, get_origin
 
@@ -131,8 +132,9 @@ class TestErrors:
             Header(name)
 
     def test_selector_has_no_constructor(self) -> None:
+        construct: Callable[[], object] = Selector
         with pytest.raises(TypeError):
-            Selector()  # type: ignore[call-arg]
+            construct()
 
     def test_message_and_security_are_not_selectors(self) -> None:
         assert not isinstance(Message(), Selector)
@@ -158,6 +160,7 @@ class TestTypes:
         assert_type(Attachment().inline(), Attachment)
         assert_type(Message().raw(), Selector[bytes])
         assert_type(Security().dmarc(), Selector[str | None])
+        assert_type(Security().received_hops(), Selector[dict[str, object]])
         assert_type(Security.triage(), tuple[Selector[object], ...])
         body: Selector[MessageBody] = Body()
         assert body == Body()

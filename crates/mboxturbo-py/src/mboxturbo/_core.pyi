@@ -406,7 +406,6 @@ class Selector[T]:
     def _value(self) -> T: ...
     def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
-    def __class_getitem__(cls, item: object, /) -> object: ...
 
 @final
 class Header(Selector[str | None]):
@@ -424,11 +423,11 @@ class Header(Selector[str | None]):
     def addresses(self) -> Selector[list[str]]:
         """The addresses of the last value, empty when there are none."""
     def date(self) -> Selector[datetime | None]:
-        """The last value as an aware datetime, ``None`` when absent or unreadable."""
+        """The last value as an aware UTC datetime, ``None`` when absent or unreadable."""
     def utc_offset(self) -> Selector[int | None]:
         """The UTC offset of the last value read as a date, in minutes."""
     def message_id(self) -> Selector[str | None]:
-        """The last value as a message id without angle brackets."""
+        """The last id, without angle brackets, when the header holds several."""
 
 @final
 class Body(Selector[MessageBody]):
@@ -436,9 +435,17 @@ class Body(Selector[MessageBody]):
 
     def __new__(cls) -> Body: ...
     def text(self) -> Selector[str | None]:
-        """The plain-text bodies joined by newlines, ``None`` when there are none."""
+        """The plain-text bodies joined by newlines.
+
+        An empty string when the message has no body, ``None`` only when it could not be
+        parsed. An HTML-only message gives its HTML converted to text.
+        """
     def html(self) -> Selector[str | None]:
-        """The HTML bodies joined by newlines, ``None`` when there are none."""
+        """The HTML bodies joined by newlines.
+
+        An empty string when the message has no body, ``None`` only when it could not be
+        parsed. A text-only message gives its text converted to HTML.
+        """
 
 @final
 class Attachment(Selector[list[EntryAttachment]]):
@@ -466,9 +473,9 @@ class Message:
     def offset(self) -> Selector[int]:
         """The byte offset of the message in the mbox file."""
     def size(self) -> Selector[int]:
-        """The size of the message in bytes."""
+        """The size in bytes, including the mbox ``From`` separator line."""
     def raw(self) -> Selector[bytes]:
-        """The raw bytes of the message."""
+        """The raw bytes of the message, including the mbox ``From`` separator line."""
 
 @final
 class Security:
@@ -492,8 +499,8 @@ class Security:
         """The ARC sets of the message, parsed."""
     def dkim_signatures(self) -> Selector[list[dict[str, object]]]:
         """Every ``DKIM-Signature`` header, parsed."""
-    def received_hops(self) -> Selector[list[dict[str, object]]]:
-        """The hops of the ``Received`` headers, parsed."""
+    def received_hops(self) -> Selector[dict[str, object]]:
+        """One struct per message: the parsed ``hops`` and their ``issues``."""
     def received_spf(self) -> Selector[list[dict[str, object]]]:
         """Every ``Received-SPF`` header, parsed."""
     def microsoft_antispam(self) -> Selector[list[dict[str, object]]]:

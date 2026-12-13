@@ -15,7 +15,6 @@ use super::{
 
 #[pymethods]
 impl Selector {
-    /// ``Selector[T]``, so a selector can be annotated with what it reads at runtime too.
     #[classmethod]
     fn __class_getitem__<'py>(
         cls: &Bound<'py, PyType>,
@@ -58,12 +57,12 @@ impl HeaderSelector {
         Selector::of_header(py, &self.name, Read::All)
     }
 
-    /// The last value as a date, ``None`` when it is absent or unreadable.
+    /// The last value as a datetime in UTC, ``None`` when it is absent or unreadable.
     fn date(&self, py: Python<'_>) -> PyResult<Selector> {
         Selector::of_header(py, &self.name, Read::Date)
     }
 
-    /// The last value read as a message id, without angle brackets.
+    /// The last id without angle brackets; the last one when the header holds several.
     fn message_id(&self, py: Python<'_>) -> PyResult<Selector> {
         Selector::of_header(py, &self.name, Read::MessageId)
     }
@@ -87,6 +86,9 @@ impl HeaderSelector {
 #[pymethods]
 impl BodySelector {
     /// The HTML bodies joined by newlines.
+    ///
+    /// An empty string when the message has no body, ``None`` only when it could not be
+    /// parsed. A text-only message gives its text converted to HTML.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
     fn html(&self) -> PyResult<Selector> {
         Selector::of_form(Owner::Body, "html")
@@ -98,6 +100,9 @@ impl BodySelector {
     }
 
     /// The plain-text bodies joined by newlines.
+    ///
+    /// An empty string when the message has no body, ``None`` only when it could not be
+    /// parsed. An HTML-only message gives its HTML converted to text.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
     fn text(&self) -> PyResult<Selector> {
         Selector::of_form(Owner::Body, "text")
@@ -158,13 +163,13 @@ impl MessageSelector {
         Selector::of_form(Owner::Message, "position")
     }
 
-    /// The raw bytes of the message.
+    /// The raw bytes of the message, including the mbox ``From`` separator line.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
     fn raw(&self) -> PyResult<Selector> {
         Selector::of_form(Owner::Message, "raw")
     }
 
-    /// The size of the message in bytes.
+    /// The size of the message in bytes, including the mbox ``From`` separator line.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
     fn size(&self) -> PyResult<Selector> {
         Selector::of_form(Owner::Message, "size")
@@ -220,7 +225,8 @@ impl SecuritySelector {
         Self
     }
 
-    /// The hops of the ``Received`` headers, parsed.
+    /// One struct per message, with the parsed ``hops`` of the ``Received`` headers and their
+    /// ``issues``.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
     fn received_hops(&self) -> PyResult<Selector> {
         Selector::of_form(Owner::Security, "received_hops")

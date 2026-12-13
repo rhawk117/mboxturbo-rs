@@ -222,8 +222,6 @@ impl CatalogueColumn {
     }
 }
 
-/// The catalogue columns for security triage, in catalogue order: the defaults plus every opt-in
-/// column but `raw`.
 pub(crate) fn security_columns() -> Vec<Column> {
     let defaults = Column::defaults();
     Column::catalogue()

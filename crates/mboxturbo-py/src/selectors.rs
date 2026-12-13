@@ -123,7 +123,6 @@ static HEADER_FORMS: [HeaderForm; 13] = [
     },
 ];
 
-/// The class a non-header form is called on; ``Inline`` is ``Attachment().inline()``.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owner {
     Attachment,
@@ -133,7 +132,6 @@ enum Owner {
     Security,
 }
 
-/// How a header is read: every raw value, or one of the readings of the last value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
     Addresses,
@@ -154,16 +152,12 @@ pub(crate) struct AttachmentSelector {
 #[pyclass(frozen, extends = Selector, name = "Body", module = "mboxturbo")]
 pub(crate) struct BodySelector;
 
-/// One method of a class that is not ``Header``, and the column it selects; an empty method is
-/// the class itself.
 struct Form {
     column: Column,
     method: &'static str,
     owner: Owner,
 }
 
-/// A header the catalogue has a column for, read one way. Header names are compared ignoring
-/// ASCII case.
 struct HeaderForm {
     column: Column,
     header: &'static str,
@@ -171,7 +165,8 @@ struct HeaderForm {
 }
 
 /// The header ``name``, as written. ``Header('Subject')`` selects the decoded last value; the
-/// methods read it another way.
+/// methods read it another way. ``Header('Return-Path')`` selects the first raw value instead,
+/// because the final delivery writes that header on top.
 #[pyclass(frozen, extends = Selector, name = "Header", module = "mboxturbo")]
 pub(crate) struct HeaderSelector {
     name: String,
@@ -188,7 +183,7 @@ pub(crate) struct SecuritySelector;
 /// What ``select`` is asked to read: one column of the core catalogue or a header read, and the
 /// code that makes it. Equal selectors select the same column.
 #[pyclass(frozen, subclass, module = "mboxturbo")]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub(crate) struct Selector {
     code: String,
     column: Column,
@@ -263,7 +258,6 @@ impl Selector {
         hasher.finish()
     }
 
-    /// The selector of one catalogue column, as the form that selects it is written.
     fn of_column(py: Python<'_>, column: &Column) -> PyResult<Self> {
         if let Some(row) = HEADER_FORMS.iter().find(|row| row.column == *column) {
             return Ok(Self {
