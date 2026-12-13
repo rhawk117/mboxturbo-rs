@@ -2,6 +2,7 @@
 
 mod fragments;
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -143,13 +144,45 @@ proptest! {
         for position in 0..mailbox.len() {
             let message = mailbox.message(position).expect("a position below len() is indexed");
             let entry = message.to_entry();
-            for (name, value) in entry.headers().fields() {
-                prop_assert!(
-                    message.header_values(name).any(|found| found == value),
-                    "the listed value of {} is one the message reports",
+            let mut names: Vec<&str> = entry.headers().fields().map(|(name, _)| name).collect();
+            names.sort_by_key(|name| name.to_ascii_lowercase());
+            names.dedup_by_key(|name| name.to_ascii_lowercase());
+            for name in names {
+                let listed: Vec<&str> = entry
+                    .headers()
+                    .fields()
+                    .filter(|(written, _)| written.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value)
+                    .collect();
+                let reported: Vec<String> = message
+                    .header_values(name)
+                    .map(Cow::into_owned)
+                    .collect();
+                prop_assert_eq!(
+                    listed,
+                    reported,
+                    "the listed values of {} are the message's, in order, none missing",
                     name
                 );
             }
+        }
+    }
+
+    #[test]
+    fn bodies_and_the_parse_flag_equal_the_messages_on_any_input(contents in hostile_fragments()) {
+        let (_directory, mailbox) = open(&contents);
+        for position in 0..mailbox.len() {
+            let message = mailbox.message(position).expect("a position below len() is indexed");
+            let entry = message.to_entry();
+            prop_assert_eq!(entry.body().is_parsed(), message.parse(), "same parse flag");
+            prop_assert!(
+                entry.body().text_bodies().eq(message.text_bodies()),
+                "same text bodies in the same order"
+            );
+            prop_assert!(
+                entry.body().html_bodies().eq(message.html_bodies()),
+                "same HTML bodies in the same order"
+            );
         }
     }
 
@@ -163,6 +196,74 @@ proptest! {
             prop_assert_eq!(entry.position(), position, "same position");
         }
     }
+}
+
+const TEXT_ONLY: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Subject: t\nContent-Type: text/plain\n\nplain & simple\n";
+
+const HTML_ONLY: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Subject: h\nContent-Type: text/html\n\n<p>hello</p>\n";
+
+const ALTERNATIVE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/alternative; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nplain\n\
+--B\nContent-Type: text/html\n\n<p>rich</p>\n--B--\n";
+
+fn bodies_agree(contents: &[u8]) {
+    let (_directory, mailbox) = open(contents);
+    let message = mailbox.message(0).expect("the fixture holds a message");
+    let entry = message.to_entry();
+    assert!(entry.body().is_parsed(), "the fixture parses");
+    assert!(
+        entry.body().text_bodies().eq(message.text_bodies()),
+        "same text bodies"
+    );
+    assert!(
+        entry.body().html_bodies().eq(message.html_bodies()),
+        "same HTML bodies"
+    );
+}
+
+#[test]
+fn text_only_html_only_and_alternative_bodies_equal_the_messages() {
+    for contents in [TEXT_ONLY, HTML_ONLY, ALTERNATIVE] {
+        bodies_agree(contents);
+    }
+}
+
+#[test]
+fn a_body_in_one_version_is_borrowed_there_and_converted_in_the_other() {
+    let text_only = first_entry(TEXT_ONLY);
+    assert!(
+        text_only
+            .body()
+            .text_bodies()
+            .all(|body| matches!(body, Cow::Borrowed(_))),
+        "a text part is read as stored"
+    );
+    assert!(
+        text_only.body().html_bodies().count() == 1
+            && text_only
+                .body()
+                .html_bodies()
+                .all(|body| matches!(body, Cow::Owned(_))),
+        "a text part is converted to HTML on each read"
+    );
+    let html_only = first_entry(HTML_ONLY);
+    assert!(
+        html_only
+            .body()
+            .text_bodies()
+            .all(|body| matches!(body, Cow::Owned(_))),
+        "an HTML part is converted to text on each read"
+    );
+    let both = first_entry(ALTERNATIVE);
+    assert!(
+        both.body()
+            .text_bodies()
+            .chain(both.body().html_bodies())
+            .all(|body| matches!(body, Cow::Borrowed(_))),
+        "each version of a two-version message is read as stored"
+    );
 }
 
 #[test]

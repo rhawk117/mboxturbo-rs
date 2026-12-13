@@ -1,9 +1,12 @@
 //! A message that owns its bytes and decoded headers, so it outlives the mailbox.
 
+mod body;
+
 use std::hash::{Hash, Hasher};
 
 use mail_parser::AddressList;
 
+pub use self::body::MessageBody;
 use super::fields::{self, Mail};
 use super::{Address, MboxMessage, Timestamp};
 
@@ -18,12 +21,19 @@ use super::{Address, MboxMessage, Timestamp};
     reason = "MboxEntry is the frozen public name; the module stays entry"
 )]
 pub struct MboxEntry {
+    body: MessageBody,
     headers: MessageHeaders,
     position: usize,
     raw: Box<[u8]>,
 }
 
 impl MboxEntry {
+    /// The decoded text and HTML bodies, read once when the entry was made.
+    #[must_use]
+    pub const fn body(&self) -> &MessageBody {
+        &self.body
+    }
+
     /// The decoded headers, read once when the entry was made.
     #[must_use]
     pub const fn headers(&self) -> &MessageHeaders {
@@ -31,7 +41,9 @@ impl MboxEntry {
     }
 
     pub(super) fn new(message: &MboxMessage<'_>) -> Self {
+        let body = MessageBody::read(message);
         Self {
+            body,
             headers: MessageHeaders::read(message),
             position: message.position(),
             raw: Box::from(message.raw()),
@@ -133,7 +145,10 @@ impl MessageHeaders {
 
     fn read(message: &MboxMessage<'_>) -> Self {
         let Some(mail) = message.head() else {
-            return Self::default();
+            return Self {
+                date: message.date(),
+                ..Self::default()
+            };
         };
         let (text, fields) = read_fields(mail);
         Self {

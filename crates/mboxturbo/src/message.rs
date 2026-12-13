@@ -7,7 +7,7 @@ pub(crate) mod record;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-pub use self::entry::{MboxEntry, MessageHeaders};
+pub use self::entry::{MboxEntry, MessageBody, MessageHeaders};
 use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 
 /// A mailbox address as written in a header: either part may be missing.
@@ -230,7 +230,7 @@ mod tests {
     use std::fs;
 
     use crate::message::fields::unfold;
-    use crate::{Mailbox, test_open};
+    use crate::{Mailbox, MboxMessage, test_open};
 
     const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
 From: A <a@example.com>\nSubject: lazy\nMessage-ID: <m@example.com>\n\
@@ -328,6 +328,22 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
             Some("m@example.com"),
             "the message id also falls back to the header-only parse"
         );
+    }
+
+    #[test]
+    fn an_entry_of_a_failed_parse_keeps_the_date_and_reports_no_bodies() {
+        let with_date =
+            MboxMessage::new(0, b"From a\nDate: Mon, 01 Jan 2024 12:00:00 +0000\n\nx\n");
+        assert!(with_date.whole.set(None).is_ok(), "the cell was empty");
+        let entry = with_date.to_entry();
+        assert_eq!(
+            entry.headers().date(),
+            with_date.date(),
+            "the date survives a failed parse"
+        );
+        assert!(with_date.date().is_some(), "the fixture has a valid date");
+        assert!(!entry.body().is_parsed(), "the parse flag is false");
+        assert_eq!(entry.body().text_bodies().count(), 0, "no bodies");
     }
 
     #[test]
