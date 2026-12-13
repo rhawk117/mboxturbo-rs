@@ -193,13 +193,18 @@ def owner_reads(node: ast.ClassDef) -> list[Read]:
     return reads
 
 
-def stub_reads() -> list[Read]:
-    """Every selector the stub offers, with the value type the stub declares for it."""
-    nodes = [
+def stub_classes() -> list[ast.ClassDef]:
+    """The stub classes that own selectors."""
+    return [
         node
         for node in ast.parse(STUB.read_text()).body
         if isinstance(node, ast.ClassDef) and node.name in OWNERS
     ]
+
+
+def stub_reads() -> list[Read]:
+    """Every selector the stub offers, with the value type the stub declares for it."""
+    nodes = stub_classes()
     return [read for node in nodes for read in owner_reads(node)]
 
 
@@ -336,11 +341,7 @@ def meaningful(value: object) -> bool:
 def read_groups() -> dict[tuple[str, str | None], list[Selector[Any]]]:
     """The selectors of each stub class and method, over all its headers or owners."""
     groups: dict[tuple[str, str | None], list[Selector[Any]]] = {}
-    nodes = [
-        node
-        for node in ast.parse(STUB.read_text()).body
-        if isinstance(node, ast.ClassDef) and node.name in OWNERS
-    ]
+    nodes = stub_classes()
     for node in nodes:
         for name, _ in class_reads(node):
             groups[node.name, name] = [

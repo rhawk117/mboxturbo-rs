@@ -9,8 +9,10 @@ import pyarrow as pa
 import pytest
 
 from mboxturbo import (
+    Attachment,
     Body,
     DatetimeRange,
+    EntryAttachment,
     Header,
     Mailbox,
     MailboxExporterOptions,
@@ -37,6 +39,7 @@ JAN_2 = datetime(2024, 1, 2, tzinfo=UTC)
 JAN_3 = datetime(2024, 1, 3, tzinfo=UTC)
 UNDATED = [3, 5]
 BATCH_SIZE = 2
+EIGHT = 8
 DEFAULT_NAMES = [
     'position', 'offset', 'size', 'from', 'to', 'cc', 'reply_to', 'subject', 'date',
     'date_offset_minutes', 'message_id', 'received', 'authentication_results',
@@ -400,11 +403,87 @@ class TestSelectorArguments:
             mailbox.select(Header('Subject'), argument)  # ty: ignore[no-matching-overload]
 
 
-class TestRowTypes:
-    def test_the_rows_are_typed_by_their_selectors(self, mailbox: Mailbox) -> None:
-        subject = Header('Subject')
+class TestRowTypesByCount:
+    def test_three_selectors_type_a_row_of_three(self, mailbox: Mailbox) -> None:
+        assert_type(
+            mailbox.select(Header('Subject'), Body(), Message().size()),
+            MboxSelection[tuple[str | None, MessageBody, int]],
+        )
+
+    def test_four_selectors_type_a_row_of_four(self, mailbox: Mailbox) -> None:
+        assert_type(
+            mailbox.select(Header('Subject'), Body(), Message().size(), Message().raw()),
+            MboxSelection[tuple[str | None, MessageBody, int, bytes]],
+        )
+
+    def test_five_selectors_type_a_row_of_five(self, mailbox: Mailbox) -> None:
+        assert_type(
+            mailbox.select(
+                Header('Subject'),
+                Body(),
+                Message().size(),
+                Message().raw(),
+                Header('Date').date(),
+            ),
+            MboxSelection[tuple[str | None, MessageBody, int, bytes, datetime | None]],
+        )
+
+    def test_six_selectors_type_a_row_of_six(self, mailbox: Mailbox) -> None:
+        assert_type(
+            mailbox.select(
+                Header('Subject'),
+                Body(),
+                Message().size(),
+                Message().raw(),
+                Header('Date').date(),
+                Attachment(),
+            ),
+            MboxSelection[
+                tuple[
+                    str | None,
+                    MessageBody,
+                    int,
+                    bytes,
+                    datetime | None,
+                    list[EntryAttachment],
+                ]
+            ],
+        )
+
+    def test_seven_selectors_type_a_row_of_seven(self, mailbox: Mailbox) -> None:
+        assert_type(
+            mailbox.select(
+                Header('Subject'),
+                Body(),
+                Message().size(),
+                Message().raw(),
+                Header('Date').date(),
+                Attachment(),
+                Header('Received').all(),
+            ),
+            MboxSelection[
+                tuple[
+                    str | None,
+                    MessageBody,
+                    int,
+                    bytes,
+                    datetime | None,
+                    list[EntryAttachment],
+                    list[str],
+                ]
+            ],
+        )
+
+    def test_eight_selectors_type_and_fill_a_row_of_eight(self, mailbox: Mailbox) -> None:
         eight = mailbox.select(
-            subject, Body(), subject, subject, subject, subject, subject, Message().size()
+            Header('Subject'),
+            Body(),
+            Message().size(),
+            Message().raw(),
+            Header('Date').date(),
+            Attachment(),
+            Header('Received').all(),
+            Attachment().sizes(),
         )
         assert_type(
             eight,
@@ -412,15 +491,21 @@ class TestRowTypes:
                 tuple[
                     str | None,
                     MessageBody,
-                    str | None,
-                    str | None,
-                    str | None,
-                    str | None,
-                    str | None,
                     int,
+                    bytes,
+                    datetime | None,
+                    list[EntryAttachment],
+                    list[str],
+                    list[int],
                 ]
             ],
         )
+        assert {len(row) for row in eight} == {EIGHT}
+
+
+class TestRowTypes:
+    def test_the_rows_are_typed_by_their_selectors(self, mailbox: Mailbox) -> None:
+        subject = Header('Subject')
         assert_type(mailbox.select(), MboxSelection)
         assert_type(
             mailbox.select(subject, options={'batch_size': 2}),
