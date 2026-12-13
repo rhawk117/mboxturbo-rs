@@ -89,36 +89,6 @@ class TestIndexing:
             mailbox[key]  # ty: ignore[invalid-argument-type]
 
 
-class TestBatches:
-    SAMPLE = (
-        MessageDraft(sender='a@example.com', subject='one', body=['x']),
-        MessageDraft(sender='b@example.com', subject='two', body=['y']),
-    )
-
-    @pytest.fixture
-    def mailbox(self, mailbox_writer: MailboxWriter) -> Mailbox:
-        return Mailbox(mailbox_writer.write(self.SAMPLE))
-
-    @given(drafts=mailbox_drafts, size=st.integers(1, 15))
-    def test_batches_concatenate_to_the_whole_mailbox_in_order(
-        self,
-        mailbox_writer: MailboxWriter,
-        drafts: Sequence[MessageDraft],
-        size: int,
-    ) -> None:
-        batches = list(Mailbox(mailbox_writer.write(drafts)).batches(size))
-        assert all(len(batch) <= size for batch in batches)
-        assert list(map(raw_of, chain.from_iterable(batches))) == render_all(drafts)
-
-    def test_batches_arrive_already_parsed(self, mailbox: Mailbox) -> None:
-        subjects = [message.subject for message in next(mailbox.batches(10))]
-        assert subjects == ['one', 'two']
-
-    def test_a_batch_size_of_zero_is_rejected(self, mailbox: Mailbox) -> None:
-        with pytest.raises(ValueError, match='batch size must be positive'):
-            mailbox.batches(0)
-
-
 class TestSharedIteration:
     WORKERS = 4
     MESSAGES = 2_000
@@ -143,16 +113,6 @@ class TestSharedIteration:
         self, mailbox: Mailbox
     ) -> None:
         claimed = self.drain_concurrently(iter(mailbox))
-        assert claimed == Counter(f'n{number}' for number in range(self.MESSAGES))
-
-    def test_threads_sharing_one_batch_iterator_each_claim_distinct_batches(
-        self, mailbox: Mailbox
-    ) -> None:
-        batches = mailbox.batches(37)
-        with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
-            drained = [pool.submit(list, batches) for _ in range(self.WORKERS)]
-        messages = chain.from_iterable(chain.from_iterable(f.result() for f in drained))
-        claimed = Counter(message.subject for message in messages)
         assert claimed == Counter(f'n{number}' for number in range(self.MESSAGES))
 
 

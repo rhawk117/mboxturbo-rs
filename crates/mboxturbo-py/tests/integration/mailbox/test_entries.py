@@ -89,7 +89,19 @@ class TestBatches:
         assert all(0 < len(batch) <= size for batch in batches)
         joined = list(chain.from_iterable(batches))
         assert positions(joined) == list(range(len(drafts)))
+        assert [entry.raw_bytes for entry in joined] == [
+            draft.render() for draft in drafts
+        ]
         assert joined == list(mailbox.entries())
+
+    def test_batches_arrive_already_parsed(self, mailbox_writer: MailboxWriter) -> None:
+        drafts = [
+            MessageDraft(sender='a@example.com', subject='one', body=['x']),
+            MessageDraft(sender='b@example.com', subject='two', body=['y']),
+        ]
+        entries = Mailbox(mailbox_writer.write(drafts)).entries()
+        subjects = [entry.headers.subject for entry in next(entries.batches(10))]
+        assert subjects == ['one', 'two']
 
     @given(drafts=mailbox_drafts, size=st.integers(1, 15))
     def test_eager_batches_join_to_the_same_entries(
@@ -294,7 +306,8 @@ class TestSelectionEntries:
         expected = [entry for entry in mailbox.entries() if entry.position in kept]
         assert list(entries) == expected
         assert list(chain.from_iterable(entries.batches(2))) == expected
-        assert positions(expected) == sorted(kept)
+        assert positions(list(entries)) == sorted(kept)
+        assert positions(list(chain.from_iterable(entries.batches(2)))) == sorted(kept)
 
     @pytest.mark.parametrize('read', READERS, ids=READER_IDS)
     @pytest.mark.parametrize(
