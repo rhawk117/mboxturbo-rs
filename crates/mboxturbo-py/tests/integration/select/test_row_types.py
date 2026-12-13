@@ -1,24 +1,31 @@
-"""The TypedDicts of the parsed security headers match the rows the library returns.
+"""The types the stub declares for each selector match the rows the library returns.
 
-The declarations are compared with real rows, key by key and type by type, for rich and
-damaged mail, with and without ``TrustedRelays``.
+The stub is the source: every selector method it types as ``Selector[X]``, and the
+``Selector[X]`` base of ``Header``, ``Body`` and ``Attachment``, is read from the stub
+and its ``X`` compared with real rows, key by key and type by type, for rich and damaged
+mail, with and without ``TrustedRelays``.
 """
 
+import ast
 import types
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints, is_typeddict
 
 import pytest
 
+import mboxturbo
 from mboxturbo import (
-    ArcSets,
-    DkimSignature,
+    Attachment,
+    Body,
+    EntryAttachment,
+    Header,
     Mailbox,
-    MicrosoftAntispam,
-    ParsedAuthenticationResults,
+    Message,
+    MessageBody,
     ReceivedHops,
-    ReceivedSpf,
     Security,
     Selector,
     TrustedRelays,
@@ -91,15 +98,98 @@ HOSTLESS = (
 )
 MESSAGES = (RICH, PLAIN, DAMAGED, HOSTLESS)
 RELAYS = TrustedRelays(authserv_ids=['mx.example.org'])
-TYPES: tuple[tuple[Selector[Any], object], ...] = (
-    (Security().auth_results(), list[ParsedAuthenticationResults]),
-    (Security().arc_sets(), ArcSets),
-    (Security().dkim_signatures(), list[DkimSignature]),
-    (Security().received_hops(), ReceivedHops),
-    (Security().received_spf(), list[ReceivedSpf]),
-    (Security().microsoft_antispam(), list[MicrosoftAntispam]),
+ATTACHED = (
+    f'{SEPARATOR}'
+    'Date: Mon, 01 Jan 2024 12:00:00 +0100\n'
+    'Message-ID: <attached@example.com>\n'
+    'To: Bob <b@example.com>, c@example.com\n'
+    'Subject: attached\n'
+    'Content-Type: multipart/mixed; boundary="M"\n'
+    '\n'
+    '--M\n'
+    'Content-Type: text/html\n'
+    '\n'
+    '<p>html text</p>\n'
+    '--M\n'
+    'Content-Type: application/octet-stream; name="x.bin"\n'
+    'Content-Disposition: attachment; filename="x.bin"\n'
+    'Content-Transfer-Encoding: base64\n'
+    '\n'
+    'AAEC\n'
+    '--M\n'
+    'Content-Type: image/png\n'
+    'Content-Disposition: inline\n'
+    'Content-ID: <logo>\n'
+    'Content-Transfer-Encoding: base64\n'
+    '\n'
+    'AwQF\n'
+    '--M--\n'
+    '\n'
 )
+MESSAGES = (RICH, PLAIN, DAMAGED, HOSTLESS, ATTACHED)
+RELAYS = TrustedRelays(authserv_ids=['mx.example.org'])
+STUB = Path(mboxturbo.__file__).with_name('_core.pyi')
+NAMESPACE = {**vars(mboxturbo), 'datetime': datetime}
+OWNERS: dict[str, tuple[Callable[[], Any], ...]] = {
+    'Header': (lambda: Header('From'),),
+    'Body': (Body,),
+    'Attachment': (Attachment, lambda: Attachment().inline()),
+    'Message': (Message,),
+    'Security': (Security,),
+}
 type Seen = defaultdict[tuple[str, str], set[bool]]
+type Read = tuple[Selector[Any], object]
+
+
+def declared_value(annotation: ast.expr | None) -> ast.expr | None:
+    """The ``X`` of ``Selector[X]``, ``None`` for any other annotation."""
+    if (
+        isinstance(annotation, ast.Subscript)
+        and isinstance(annotation.value, ast.Name)
+        and annotation.value.id == 'Selector'
+    ):
+        return annotation.slice
+    return None
+
+
+def evaluated(value: ast.expr) -> object:
+    return eval(ast.unparse(value), NAMESPACE)  # noqa: S307
+
+
+def class_reads(node: ast.ClassDef) -> list[tuple[str | None, ast.expr]]:
+    """The base and the methods of a stub class that are typed ``Selector[X]``."""
+    reads = [(None, value) for base in node.bases if (value := declared_value(base))]
+    methods = [item for item in node.body if isinstance(item, ast.FunctionDef)]
+    reads += [
+        (method.name, value)
+        for method in methods
+        if (value := declared_value(method.returns))
+    ]
+    return reads
+
+
+def owner_reads(node: ast.ClassDef) -> list[Read]:
+    reads: list[Read] = []
+    for name, value in class_reads(node):
+        hint = evaluated(value)
+        reads += [
+            (owner() if name is None else getattr(owner(), name)(), hint)
+            for owner in OWNERS[node.name]
+        ]
+    return reads
+
+
+def stub_reads() -> list[Read]:
+    """Every selector the stub offers, with the value type the stub declares for it."""
+    nodes = [
+        node
+        for node in ast.parse(STUB.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name in OWNERS
+    ]
+    return [read for node in nodes for read in owner_reads(node)]
+
+
+READS = stub_reads()
 
 
 def is_optional(hint: object) -> bool:
@@ -113,7 +203,7 @@ class Walker:
     """Compares values with TypedDict declarations and records which fields are None."""
 
     def __init__(self) -> None:
-        self.seen: defaultdict[tuple[str, str], set[bool]] = defaultdict(set)
+        self.seen: Seen = defaultdict(set)
 
     def check(self, value: object, hint: object, path: str) -> None:
         """Fail unless ``value`` has the type ``hint`` declares, down to every key."""
@@ -125,6 +215,9 @@ class Walker:
             self.check_dict(value, hint, path)
         elif get_origin(hint) is list:
             self.check_list(value, get_args(hint)[0], path)
+        elif hint in (MessageBody, EntryAttachment):
+            assert isinstance(hint, type)
+            assert isinstance(value, hint), f'{path}: {value!r} is not {hint}'
         else:
             assert type(value) is hint, f'{path}: {value!r} is not {hint}'
 
@@ -154,7 +247,7 @@ def read(
 
 
 def walk_all(mailbox: Mailbox, walker: Walker, relays: TrustedRelays | None) -> None:
-    for selector, hint in TYPES:
+    for selector, hint in READS:
         for number, value in enumerate(read(mailbox, selector, relays)):
             walker.check(value, hint, f'{selector} message {number}')
 
@@ -186,11 +279,34 @@ def test_the_walker_fails_on_a_missing_added_or_retyped_key() -> None:
         walker.check({**good, 'issues': [{'kind': 1, 'offset': 0}]}, ReceivedHops, 'row')
 
 
+def declared_or_none(hint: object, found: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Every ``X | None`` field of the TypedDicts inside ``hint``, as (class, key)."""
+    fields = get_type_hints(hint) if is_typeddict(hint) else {}
+    name = getattr(hint, '__name__', '')
+    found.update((name, key) for key, key_hint in fields.items() if is_optional(key_hint))
+    for inner in (*get_args(hint), *fields.values()):
+        declared_or_none(inner, found)
+    return found
+
+
+def gaps(walker: Walker) -> dict[tuple[str, str], list[bool]]:
+    """The declared or-None fields that did not come both ways, True meaning None."""
+    declared: set[tuple[str, str]] = set()
+    for _, hint in READS:
+        declared_or_none(hint, declared)
+    return {
+        key: sorted(walker.seen[key])
+        for key in sorted(declared)
+        if walker.seen[key] != {True, False}
+    }
+
+
 def test_every_or_none_field_comes_both_ways(mailbox: Mailbox) -> None:
     walker = Walker()
     walk_all(mailbox, walker, None)
     walk_all(mailbox, walker, RELAYS)
-    gaps = {
-        key: sorted(ways) for key, ways in walker.seen.items() if ways != {True, False}
-    }
-    assert not gaps, f'fields that came only one way (True means None): {gaps}'
+    assert not gaps(walker), 'fields that came only one way (True means None)'
+
+
+def test_a_declared_or_none_field_the_walker_never_reached_is_a_gap() -> None:
+    assert ('ReceivedHop', 'from_host') in gaps(Walker())

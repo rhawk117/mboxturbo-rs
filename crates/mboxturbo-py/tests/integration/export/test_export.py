@@ -166,7 +166,7 @@ class TestConsumers:
         self, mailbox: Mailbox
     ) -> None:
         with pytest.raises(TypeError, match=r"name a header with Header\('Subject'\)"):
-            mailbox.select('subjekt')  # ty: ignore[invalid-argument-type]
+            mailbox.select('subjekt')  # ty: ignore[no-matching-overload]
 
     def test_a_batch_size_of_zero_is_rejected(self, mailbox: Mailbox) -> None:
         with pytest.raises(ValueError, match='batch size must be positive'):

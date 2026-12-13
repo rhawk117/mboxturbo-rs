@@ -16,6 +16,7 @@ from mboxturbo import (
     Mailbox,
     Message,
     MessageBody,
+    ReceivedHops,
     Security,
     Selector,
 )
@@ -272,7 +273,7 @@ class TestTypes:
         assert_type(Attachment().inline(), Attachment)
         assert_type(Message().raw(), Selector[bytes])
         assert_type(Security().dmarc(), Selector[str | None])
-        assert_type(Security().received_hops(), Selector[dict[str, object]])
+        assert_type(Security().received_hops(), Selector[ReceivedHops])
         assert_type(Security.triage(), tuple[Selector[object], ...])
         body: Selector[MessageBody] = Body()
         assert body == Body()

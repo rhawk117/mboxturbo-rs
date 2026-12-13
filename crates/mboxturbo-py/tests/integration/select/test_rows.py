@@ -274,7 +274,6 @@ class TestValues:
         selection = mailbox.select(Security().received_hops())
         assert python_rows(selection) == arrow_rows(selection)
         hops = [row[0] for row in selection][-1]
-        assert isinstance(hops, dict)
         assert [hop['date'] for hop in hops['hops']] == [None]
 
     def test_a_date_is_an_aware_datetime_in_utc(self, mailbox: Mailbox) -> None:
@@ -315,10 +314,7 @@ class TestObjects:
                 opened.select(Body(), Attachment(), Attachment().inline()).batch_size(1)
             )
         ((body, attachments, inline),) = rows
-        assert isinstance(body, MessageBody)
         assert [text.strip() for text in body.plain_text] == ['plain text']
-        assert isinstance(attachments, list)
-        assert isinstance(inline, list)
         assert [part.data for part in attachments] == [b'\x00\x01\x02']
         assert [part.filename for part in attachments] == ['x.bin']
         assert [part.content_id for part in inline] == ['logo']
@@ -328,14 +324,12 @@ class TestObjects:
         self, mailbox: Mailbox
     ) -> None:
         (attachments,) = next(iter(mailbox.select(Attachment())))
-        assert isinstance(attachments, list)
         assert attachments[0].data is attachments[0].data
 
     def test_changing_a_body_list_does_not_change_the_body(
         self, mailbox: Mailbox
     ) -> None:
         (body,) = next(iter(mailbox.select(Body())))
-        assert isinstance(body, MessageBody)
         body.plain_text.clear()
         body.html.clear()
         assert len(body.plain_text) == len(body.html) == 1
@@ -376,7 +370,7 @@ class TestThreads:
 
         def read(mine: list[int]) -> None:
             start.wait()
-            mine.extend(position for position, _ in rows if isinstance(position, int))
+            mine.extend(position for position, _ in rows)
 
         readers = [threading.Thread(target=read, args=(mine,)) for mine in seen]
         for reader in readers:
@@ -484,9 +478,7 @@ class TestBatches:
 
         def read(mine: list[list[int]]) -> None:
             start.wait()
-            mine.extend(
-                [row[0] for row in rows if isinstance(row[0], int)] for rows in lists
-            )
+            mine.extend([row[0] for row in rows] for rows in lists)
 
         readers = [threading.Thread(target=read, args=(mine,)) for mine in seen]
         for reader in readers:

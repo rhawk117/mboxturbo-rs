@@ -7,7 +7,16 @@ from types import CapsuleType
 from typing import ClassVar, Literal, Self, final, overload
 
 from mboxturbo._interfaces import ByteSink, MailboxExporter
-from mboxturbo._type_shed import ColumnSelectionOptions, ParquetOptions
+from mboxturbo._type_shed import (
+    ArcSets,
+    ColumnSelectionOptions,
+    DkimSignature,
+    MicrosoftAntispam,
+    ParquetOptions,
+    ParsedAuthenticationResults,
+    ReceivedHops,
+    ReceivedSpf,
+)
 
 type StrPath = str | PathLike[str]
 type MessageFilter = DatetimeRange | Positions
@@ -495,17 +504,17 @@ class Security:
         """The DKIM verdict of the newest trusted ``Authentication-Results``."""
     def compauth(self) -> Selector[str | None]:
         """The ``compauth`` verdict of the newest trusted ``Authentication-Results``."""
-    def auth_results(self) -> Selector[list[dict[str, object]]]:
+    def auth_results(self) -> Selector[list[ParsedAuthenticationResults]]:
         """Every ``Authentication-Results`` header, parsed."""
-    def arc_sets(self) -> Selector[dict[str, object]]:
+    def arc_sets(self) -> Selector[ArcSets]:
         """The ARC sets of the message, parsed."""
-    def dkim_signatures(self) -> Selector[list[dict[str, object]]]:
+    def dkim_signatures(self) -> Selector[list[DkimSignature]]:
         """Every ``DKIM-Signature`` header, parsed."""
-    def received_hops(self) -> Selector[dict[str, object]]:
+    def received_hops(self) -> Selector[ReceivedHops]:
         """One struct per message: the parsed ``hops`` and their ``issues``."""
-    def received_spf(self) -> Selector[list[dict[str, object]]]:
+    def received_spf(self) -> Selector[list[ReceivedSpf]]:
         """Every ``Received-SPF`` header, parsed."""
-    def microsoft_antispam(self) -> Selector[list[dict[str, object]]]:
+    def microsoft_antispam(self) -> Selector[list[MicrosoftAntispam]]:
         """Every ``X-Microsoft-Antispam`` or ``X-Forefront-Antispam-Report``, parsed."""
     @staticmethod
     def triage() -> tuple[Selector[object], ...]:
@@ -714,7 +723,7 @@ class ParquetExporter:
     def __init__(self) -> None: ...
 
 @final
-class MboxSelection:
+class MboxSelection[Row: tuple[object, ...] = tuple[object, ...]]:
     """Chosen columns over a mailbox, narrowed by ``filter_messages``.
 
     Any Arrow consumer reads it directly (``pyarrow.table``, ``polars.DataFrame``,
@@ -722,7 +731,7 @@ class MboxSelection:
     extracts afresh, in parallel, parsing only what the columns need.
     """
 
-    def __iter__(self) -> Iterator[tuple[object, ...]]:
+    def __iter__(self) -> Iterator[Row]:
         """Iterate one tuple per message, holding one value per selector.
 
         Rows come in mailbox order, and each loop starts afresh. ``Body()`` gives a
@@ -743,7 +752,11 @@ class MboxSelection:
             When the mailbox file changed while looping. The iterator then ends.
         """
 
-    def batches(self, size: int) -> Iterator[list[tuple[object, ...]]]:
+    # Typed through self: with list[Row] the checker makes Row invariant, and a function
+    # that takes a plain MboxSelection would then reject a typed one.
+    def batches[Rows: tuple[object, ...]](
+        self: MboxSelection[Rows], size: int
+    ) -> Iterator[list[Rows]]:
         """Iterate lists of ``size`` row tuples, the last one shorter.
 
         The rows are those of looping, in the same order. ``size`` is how many rows a
@@ -839,7 +852,7 @@ class MboxSelection:
             An ``arrow_array_stream`` capsule.
         """
 
-    def filter_messages(self, *filters: MessageFilter) -> MboxSelection:
+    def filter_messages(self, *filters: MessageFilter) -> Self:
         """Return a new selection keeping the rows every filter admits.
 
         This selection is left unchanged, so calls chain:
@@ -1025,16 +1038,115 @@ class Mailbox(Sequence[MboxMessage]):
             For a zero ``size``, or once closed.
         """
 
+    @overload
     def select(
+        self, *, options: ColumnSelectionOptions | None = None
+    ) -> MboxSelection: ...
+    @overload
+    def select[A](
         self,
-        *selectors: Selector[object],
+        a: Selector[A],
+        /,
+        *,
         options: ColumnSelectionOptions | None = None,
-    ) -> MboxSelection:
+    ) -> MboxSelection[tuple[A]]: ...
+    @overload
+    def select[A, B](
+        self,
+        a: Selector[A],
+        b: Selector[B],
+        /,
+        *,
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection[tuple[A, B]]: ...
+    @overload
+    def select[A, B, C](
+        self,
+        a: Selector[A],
+        b: Selector[B],
+        c: Selector[C],
+        /,
+        *,
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection[tuple[A, B, C]]: ...
+    @overload
+    def select[A, B, C, D](
+        self,
+        a: Selector[A],
+        b: Selector[B],
+        c: Selector[C],
+        d: Selector[D],
+        /,
+        *,
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection[tuple[A, B, C, D]]: ...
+    @overload
+    def select[A, B, C, D, E](
+        self,
+        a: Selector[A],
+        b: Selector[B],
+        c: Selector[C],
+        d: Selector[D],
+        e: Selector[E],
+        /,
+        *,
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection[tuple[A, B, C, D, E]]: ...
+    @overload
+    def select[A, B, C, D, E, F](
+        self,
+        a: Selector[A],
+        b: Selector[B],
+        c: Selector[C],
+        d: Selector[D],
+        e: Selector[E],
+        f: Selector[F],
+        /,
+        *,
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection[tuple[A, B, C, D, E, F]]: ...
+    @overload
+    def select[A, B, C, D, E, F, G](
+        self,
+        a: Selector[A],
+        b: Selector[B],
+        c: Selector[C],
+        d: Selector[D],
+        e: Selector[E],
+        f: Selector[F],
+        g: Selector[G],
+        /,
+        *,
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection[tuple[A, B, C, D, E, F, G]]: ...
+    @overload
+    def select[A, B, C, D, E, F, G, H](
+        self,
+        a: Selector[A],
+        b: Selector[B],
+        c: Selector[C],
+        d: Selector[D],
+        e: Selector[E],
+        f: Selector[F],
+        g: Selector[G],
+        h: Selector[H],
+        /,
+        *,
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection[tuple[A, B, C, D, E, F, G, H]]: ...
+    @overload
+    def select[T](
+        self,
+        *selectors: Selector[T],
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection[tuple[T, ...]]:
         """Select what to read from every message, in the order given.
 
         ``select(Header('Subject'), Body().text())`` reads those two, named like their
         Arrow columns. Without selectors it reads the default columns, those that need
-        only headers.
+        only headers. A row is typed by its selectors, one value type each, up to eight
+        selectors; rows of more than eight, or of a list built at run time, are typed by
+        the union of their value types.
 
         Parameters
         ----------

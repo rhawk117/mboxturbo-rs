@@ -6,6 +6,7 @@
 )]
 
 use pyo3::prelude::*;
+use pyo3::types::{PyGenericAlias, PyType};
 
 use super::{
     Arc, CancelToken, Destination, DestinationKind, FFI_ArrowArrayStream, MailboxExporterOptions,
@@ -52,6 +53,14 @@ impl MboxSelection {
         .map_err(|error| into_py_err(py, error))?;
         let stream = FFI_ArrowArrayStream::new(Box::new(reader));
         PyCapsule::new_with_value(py, stream, c"arrow_array_stream")
+    }
+
+    #[classmethod]
+    fn __class_getitem__<'py>(
+        cls: &Bound<'py, PyType>,
+        item: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyGenericAlias>> {
+        PyGenericAlias::new(cls.py(), cls.as_any(), item)
     }
 
     /// A fresh iterator of one tuple per message, one value per column, in mailbox order. Batches

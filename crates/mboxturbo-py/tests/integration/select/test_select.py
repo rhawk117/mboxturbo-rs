@@ -1,8 +1,9 @@
 """MboxSelection.filter_messages narrows rows by position and index date;
 the trusted relays decide the verdict columns whichever order they are set in."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta, timezone
+from typing import assert_type, get_origin
 
 import pyarrow as pa
 import pytest
@@ -16,6 +17,7 @@ from mboxturbo import (
     MboxSelection,
     MboxTurboError,
     Message,
+    MessageBody,
     ParquetExporter,
     Positions,
     Security,
@@ -279,7 +281,7 @@ class TestArgumentTypes:
         with pytest.raises(
             ValueError, match=r'unknown ColumnSelectionOptions key .trust.'
         ):
-            mailbox.select(options=UNKNOWN_OPTION)  # ty: ignore[invalid-argument-type]
+            mailbox.select(options=UNKNOWN_OPTION)  # ty: ignore[no-matching-overload]
 
 
 class TestChaining:
@@ -375,13 +377,13 @@ class TestSelectorArguments:
         self, mailbox: Mailbox, argument: object, advice: str
     ) -> None:
         with pytest.raises(TypeError, match=advice):
-            mailbox.select(argument)  # ty: ignore[invalid-argument-type]
+            mailbox.select(argument)  # ty: ignore[no-matching-overload]
 
     def test_an_argument_that_is_not_a_selector_is_named_with_its_place(
         self, mailbox: Mailbox
     ) -> None:
         with pytest.raises(TypeError, match=r'not str \(argument 2\)'):
-            mailbox.select(Header('Subject'), 'date')  # ty: ignore[invalid-argument-type]
+            mailbox.select(Header('Subject'), 'date')  # ty: ignore[no-matching-overload]
 
     @pytest.mark.parametrize(
         ('argument', 'advice'),
@@ -395,4 +397,82 @@ class TestSelectorArguments:
         self, mailbox: Mailbox, argument: object, advice: str
     ) -> None:
         with pytest.raises(TypeError, match=advice):
-            mailbox.select(Header('Subject'), argument)  # ty: ignore[invalid-argument-type]
+            mailbox.select(Header('Subject'), argument)  # ty: ignore[no-matching-overload]
+
+
+class TestRowTypes:
+    def test_the_rows_are_typed_by_their_selectors(self, mailbox: Mailbox) -> None:
+        subject = Header('Subject')
+        eight = mailbox.select(
+            subject, Body(), subject, subject, subject, subject, subject, Message().size()
+        )
+        assert_type(
+            eight,
+            MboxSelection[
+                tuple[
+                    str | None,
+                    MessageBody,
+                    str | None,
+                    str | None,
+                    str | None,
+                    str | None,
+                    str | None,
+                    int,
+                ]
+            ],
+        )
+        assert_type(mailbox.select(), MboxSelection)
+        assert_type(
+            mailbox.select(subject, options={'batch_size': 2}),
+            MboxSelection[tuple[str | None]],
+        )
+        assert_type(
+            mailbox
+            .select(subject, Body())
+            .filter_messages(Positions([0]))
+            .batch_size(1)
+            .trusted_relays(None),
+            MboxSelection[tuple[str | None, MessageBody]],
+        )
+        for text, body in mailbox.select(subject, Body()):
+            assert_type(text, str | None)
+            assert_type(body, MessageBody)
+        for rows in mailbox.select(subject, Body()).batches(2):
+            assert_type(rows, list[tuple[str | None, MessageBody]])
+
+    def test_a_selection_built_at_run_time_keeps_its_value_types(
+        self, mailbox: Mailbox
+    ) -> None:
+        names: Sequence[str] = ['Subject', 'Date']
+        assert_type(
+            mailbox.select(*[Header(name) for name in names]),
+            MboxSelection[tuple[str | None, ...]],
+        )
+        assert_type(
+            mailbox.select(Body(), *[Header(name) for name in names]),
+            MboxSelection[tuple[MessageBody | str | None, ...]],
+        )
+
+    def test_a_typed_selection_is_accepted_as_a_plain_one(self, mailbox: Mailbox) -> None:
+        def count(selection: MboxSelection) -> int:
+            return len(list(selection))
+
+        assert count(mailbox.select(Header('Subject'), Body())) == len(mailbox)
+
+    def test_a_typed_selection_is_subscriptable_at_runtime(self) -> None:
+        assert get_origin(MboxSelection[tuple[str]]) is MboxSelection
+
+    def test_the_checker_refuses_a_value_that_may_be_none(self, mailbox: Mailbox) -> None:
+        def shout(selection: MboxSelection[tuple[str | None]]) -> str:
+            for (only,) in selection:
+                return only.upper()  # ty: ignore[missing-union-attribute]
+            return ''
+
+        assert shout(mailbox.select(Header('Subject'))) == 'ZERO'
+
+    def test_the_checker_refuses_the_wrong_number_of_values(
+        self, mailbox: Mailbox
+    ) -> None:
+        with pytest.raises(ValueError, match='not enough values'):
+            for _first, _second in mailbox.select(Header('Subject')):  # ty: ignore[invalid-assignment]
+                pass
