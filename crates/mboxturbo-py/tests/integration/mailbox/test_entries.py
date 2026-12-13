@@ -1,16 +1,25 @@
 """Batches and eager attachment loading of MboxEntries."""
 
 import base64
+import operator
 from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from itertools import chain
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mboxturbo import Mailbox, MboxEntries, MboxEntry
+from mboxturbo import (
+    DatetimeRange,
+    Mailbox,
+    MboxEntries,
+    MboxEntry,
+    Message,
+    Positions,
+)
 from mboxturbo.tests.drafts import (
     MailboxWriter,
     MessageDraft,
@@ -99,6 +108,13 @@ class TestBatches:
         entries = Mailbox(mailbox_writer.write([])).entries()
         with pytest.raises(ValueError, match='batch size must be positive'):
             entries.batches(0)
+
+    def test_a_negative_batch_size_is_an_overflow(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        entries = Mailbox(mailbox_writer.write([])).entries()
+        with pytest.raises(OverflowError):
+            entries.batches(-1)
 
     def test_a_size_larger_than_the_mailbox_gives_one_batch(
         self, mailbox_writer: MailboxWriter
@@ -220,3 +236,180 @@ class TestEagerLoading:
     ) -> None:
         part = next(iter(entries.eager_load_attachments())).attachments[0]
         assert part.data == b'attached 0'
+
+
+def lazy_by_loop(entries: MboxEntries) -> list[MboxEntry]:
+    return read_by_loop(entries)
+
+
+def eager_by_loop(entries: MboxEntries) -> list[MboxEntry]:
+    return read_by_loop(entries.eager_load_attachments())
+
+
+def eager_by_batches(entries: MboxEntries) -> list[MboxEntry]:
+    return read_by_batches(entries.eager_load_attachments())
+
+
+READERS = [lazy_by_loop, read_by_batches, eager_by_loop, eager_by_batches]
+READER_IDS = ['loop', 'batches', 'eager-loop', 'eager-batches']
+JAN_2 = datetime(2024, 1, 2, tzinfo=UTC)
+
+
+def positions_of(selection_entries: MboxEntries) -> list[int]:
+    return positions(list(selection_entries))
+
+
+SELECTED_MESSAGES = 12
+KEPT = 3
+
+
+@pytest.fixture
+def mailbox(mailbox_writer: MailboxWriter) -> Mailbox:
+    contents = b''.join(
+        with_attachments(f'n{number}', b'inline %d' % number, b'attached %d' % number)
+        for number in range(SELECTED_MESSAGES)
+    )
+    return Mailbox(mailbox_writer.write_raw(contents))
+
+
+class TestSelectionEntries:
+    @given(
+        drafts=mailbox_drafts,
+        wanted=st.sets(st.integers(0, 11)),
+    )
+    def test_a_filtered_selection_gives_exactly_the_kept_entries(
+        self,
+        mailbox_writer: MailboxWriter,
+        drafts: Sequence[MessageDraft],
+        wanted: set[int],
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write(drafts))
+        kept = {position for position in wanted if position < len(drafts)}
+        entries = (
+            mailbox
+            .select(Message().position())
+            .filter_messages(Positions(sorted(kept)))
+            .entries()
+        )
+        expected = [entry for entry in mailbox.entries() if entry.position in kept]
+        assert list(entries) == expected
+        assert list(chain.from_iterable(entries.batches(2))) == expected
+        assert positions(expected) == sorted(kept)
+
+    @pytest.mark.parametrize('read', READERS, ids=READER_IDS)
+    @pytest.mark.parametrize(
+        'kept',
+        [[1, 3, 7], [4, 5, 6, 7, 8], [0, 1, 4, 5, 6, 10, 11], [3], [0, 11]],
+        ids=['gaps', 'one-run', 'runs-and-gaps', 'single', 'both-ends'],
+    )
+    def test_kept_positions_with_gaps_and_runs_read_every_way(
+        self,
+        mailbox: Mailbox,
+        read: Callable[[MboxEntries], list[MboxEntry]],
+        kept: list[int],
+    ) -> None:
+        entries = (
+            mailbox
+            .select(Message().position())
+            .filter_messages(Positions(kept))
+            .entries()
+        )
+        expected = [entry for entry in mailbox.entries() if entry.position in kept]
+        got = read(entries)
+        assert got == expected
+        assert [parts_of(entry) for entry in got] == [
+            parts_of(entry) for entry in expected
+        ]
+
+
+class TestSelectionEntriesShape:
+    def test_an_unfiltered_selection_gives_the_mailbox_entries(
+        self, mailbox: Mailbox
+    ) -> None:
+        entries = mailbox.select(Message().position()).entries()
+        assert list(entries) == list(mailbox.entries())
+
+    def test_an_empty_selection_gives_no_entries(self, mailbox: Mailbox) -> None:
+        entries = (
+            mailbox.select(Message().position()).filter_messages(Positions([])).entries()
+        )
+        assert list(entries) == []
+        assert list(entries.batches(3)) == []
+
+    def test_an_entry_is_whole_whichever_selectors_were_named(
+        self, mailbox: Mailbox
+    ) -> None:
+        entry = next(iter(mailbox.select(Message().position()).entries()))
+        whole = next(iter(mailbox.entries()))
+        assert entry == whole
+        assert parts_of(entry) == [b'attached 0', b'inline 0']
+        assert entry.headers.get('Subject') == 'n0'
+
+    def test_repr_and_length_hint_count_the_kept_messages(self, mailbox: Mailbox) -> None:
+        entries = (
+            mailbox
+            .select(Message().position())
+            .filter_messages(Positions([2, 3, 9]))
+            .entries()
+        )
+        assert repr(entries) == 'MboxEntries(messages=3)'
+        iterator = iter(entries)
+        assert operator.length_hint(iterator) == KEPT
+        next(iterator)
+        assert operator.length_hint(iterator) == KEPT - 1
+
+    def test_batch_lengths_count_the_kept_messages(self, mailbox: Mailbox) -> None:
+        entries = (
+            mailbox
+            .select(Message().position())
+            .filter_messages(Positions([0, 1, 5, 6, 7, 11]))
+            .entries()
+        )
+        assert [len(batch) for batch in entries.batches(4)] == [4, 2]
+
+    def test_threads_sharing_one_iterator_get_every_kept_message_once(
+        self, mailbox: Mailbox
+    ) -> None:
+        kept = [0, 2, 3, 4, 8, 9, 11]
+        iterator = iter(
+            mailbox
+            .select(Message().position())
+            .filter_messages(Positions(kept))
+            .entries()
+        )
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            drained = [pool.submit(list, iterator) for _ in range(4)]
+        claimed = Counter(entry.position for done in drained for entry in done.result())
+        assert claimed == Counter(kept)
+
+    def test_entries_work_after_the_mailbox_is_closed(self, mailbox: Mailbox) -> None:
+        entries = (
+            mailbox
+            .select(Message().position())
+            .filter_messages(Positions([4, 5, 9]))
+            .entries()
+        )
+        mailbox.close()
+        assert positions_of(entries) == [4, 5, 9]
+        assert positions(list(chain.from_iterable(entries.batches(2)))) == [4, 5, 9]
+
+    def test_a_date_filter_keeps_only_the_dated_messages_in_range(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        contents = b''.join(
+            b'From a@example.com Mon Jan  1 00:00:00 2024\n'
+            b'Date: %s\nSubject: s%d\n\nx\n\n' % (date, number)
+            for number, date in enumerate([
+                b'Mon, 01 Jan 2024 00:00:00 +0000',
+                b'Tue, 02 Jan 2024 00:00:00 +0000',
+                b'Wed, 03 Jan 2024 00:00:00 +0000',
+            ])
+        )
+        mailbox = Mailbox(mailbox_writer.write_raw(contents))
+        entries = (
+            mailbox
+            .select(Message().position())
+            .filter_messages(DatetimeRange(since=JAN_2))
+            .entries()
+        )
+        assert positions_of(entries) == [1, 2]

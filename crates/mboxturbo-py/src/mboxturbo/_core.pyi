@@ -372,7 +372,7 @@ class MboxEntry:
 
 @final
 class MboxEntries:
-    """Every message of a mailbox as an ``MboxEntry``, in mailbox order.
+    """The messages of a mailbox or of a selection as ``MboxEntry``, in mailbox order.
 
     Each entry holds a full copy of its mail, so a list or a slice of entries holds full
     copies. Looping starts afresh each time, and the object keeps working after the
@@ -387,7 +387,13 @@ class MboxEntries:
 
         Each ``next`` claims a distinct batch, so threads can share the iterator, and the
         interpreter is released while a batch is read, so other threads run meanwhile.
-        ``ValueError`` when ``size`` is not positive.
+
+        Raises
+        ------
+        ValueError
+            When ``size`` is zero.
+        OverflowError
+            When ``size`` is negative.
         """
 
     def eager_load_attachments(self) -> MboxEntries:
@@ -778,6 +784,17 @@ class MboxSelection[Row: tuple[object, ...] = tuple[object, ...]]:
         MailboxChangedError
             When the mailbox file changed while reading. The iterator then ends, and the
             rows claimed by the failing ``next`` are not returned.
+        """
+
+    def entries(self) -> MboxEntries:
+        """Return the whole messages this selection keeps, as ``Mailbox.entries()`` does.
+
+        An entry is the whole message, with every header, body and attachment, whichever
+        selectors were named. Filters hold: only the kept messages are given, each with
+        its position in the mailbox. ``batch_size`` and ``trusted_relays`` do not affect
+        entries. Each entry holds a full copy of its mail, so prefer looping over the
+        selection when a few fields are enough. The entries keep working after the mailbox
+        is closed.
         """
 
     @property

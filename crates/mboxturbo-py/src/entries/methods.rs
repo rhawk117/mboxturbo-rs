@@ -5,16 +5,10 @@
               expectation on the impl block is unfulfilled and it must stay at module scope"
 )]
 
-use std::sync::Arc;
-
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
 
-use super::{
-    AttachmentLoad, Cursor, EntryBatchIterator, EntryIterator, MboxEntries, ReadEntry,
-    lookup_failed,
-};
+use super::{AttachmentLoad, Cursor, EntryBatchIterator, EntryIterator, MboxEntries};
 use crate::entry::PyMboxEntry;
 
 #[pymethods]
@@ -24,17 +18,18 @@ impl MboxEntries {
         EntryIterator {
             cursor: Cursor::new(),
             load: self.load,
-            mailbox: Arc::clone(&self.mailbox),
+            kept: self.kept.clone(),
         }
     }
 
     /// ``MboxEntries(messages=N)``.
     fn __repr__(&self) -> String {
-        format!("MboxEntries(messages={})", self.mailbox.len())
+        format!("MboxEntries(messages={})", self.kept.len())
     }
 
     /// Lists of ``size`` entries, the last one shorter, claimed by whichever thread asks first.
-    /// ``ValueError`` when ``size`` is zero. The interpreter is released while a batch is read.
+    /// ``ValueError`` when ``size`` is zero, ``OverflowError`` when it is negative. The interpreter
+    /// is released while a batch is read.
     fn batches(&self, size: usize) -> PyResult<EntryBatchIterator> {
         if size == 0 {
             return Err(PyValueError::new_err("batch size must be positive"));
@@ -42,7 +37,7 @@ impl MboxEntries {
         Ok(EntryBatchIterator {
             cursor: Cursor::new(),
             load: self.load,
-            mailbox: Arc::clone(&self.mailbox),
+            kept: self.kept.clone(),
             size,
         })
     }
@@ -52,7 +47,7 @@ impl MboxEntries {
     fn eager_load_attachments(&self) -> Self {
         Self {
             load: AttachmentLoad::Eager,
-            mailbox: Arc::clone(&self.mailbox),
+            kept: self.kept.clone(),
         }
     }
 }
@@ -66,19 +61,18 @@ impl EntryIterator {
 
     /// The entries not yet claimed; a hint only, since other threads may claim concurrently.
     fn __length_hint__(&self) -> usize {
-        self.mailbox.len().saturating_sub(self.cursor.position())
+        self.kept.len().saturating_sub(self.cursor.position())
     }
 
     /// The next unclaimed entry, or ``None`` (ending iteration) after the last. The interpreter
     /// is released while the entry is made.
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<PyMboxEntry>> {
-        let position = self.cursor.advance(1);
-        if position >= self.mailbox.len() {
+        let row = self.cursor.advance(1);
+        if row >= self.kept.len() {
             return Ok(None);
         }
-        py.detach(|| ReadEntry::at(&self.mailbox, position, self.load))
-            .map(|read| Some(read.into_python(py)))
-            .ok_or_else(|| lookup_failed(&self.mailbox, position))
+        let read = py.detach(|| self.kept.read(row, self.load))?;
+        Ok(Some(read.into_python(py)))
     }
 }
 
@@ -94,19 +88,14 @@ impl EntryBatchIterator {
     /// eager object, decoded.
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Vec<PyMboxEntry>>> {
         let start = self.cursor.advance(self.size);
-        if start >= self.mailbox.len() {
+        if start >= self.kept.len() {
             return Ok(None);
         }
         let end = start.saturating_add(self.size);
-        let read: PyResult<Vec<ReadEntry>> = py.detach(|| {
-            self.mailbox.prefetch(end..end.saturating_add(self.size));
-            (start..end.min(self.mailbox.len()))
-                .into_par_iter()
-                .map(|position| {
-                    ReadEntry::at(&self.mailbox, position, self.load)
-                        .ok_or_else(|| lookup_failed(&self.mailbox, position))
-                })
-                .collect()
+        let read = py.detach(|| {
+            self.kept.prefetch(end..end.saturating_add(self.size));
+            self.kept
+                .read_rows(start..end.min(self.kept.len()), self.load)
         });
         Ok(Some(
             read?

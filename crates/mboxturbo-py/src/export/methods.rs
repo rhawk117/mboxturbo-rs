@@ -14,6 +14,7 @@ use super::{
     PyTuple, PyValueError, PythonExporter, RowBatchIterator, RowIterator, Wanted, instantiated,
     into_py_err, parquet_compression, pipeline_for, relays_of, run_export,
 };
+use crate::entries::MboxEntries;
 
 #[pymethods]
 impl CancelToken {
@@ -108,6 +109,13 @@ impl MboxSelection {
             .iter()
             .map(|column| column.name().into_owned())
             .collect()
+    }
+
+    /// The whole messages this selection keeps, as the same ``MboxEntries`` that
+    /// ``Mailbox.entries()`` returns: every header, body and attachment, whichever columns were
+    /// selected. Filters hold; ``batch_size`` and ``trusted_relays`` do not affect entries.
+    fn entries(&self) -> MboxEntries {
+        MboxEntries::selected(Arc::clone(&self.mailbox), self.rows.clone())
     }
 
     /// The undated messages the date filters excluded from the rows they looked at, summed over

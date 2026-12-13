@@ -19,16 +19,12 @@ use pyo3::types::PyBytes;
 use crate::mailbox::Shared;
 use crate::message::{PartList, PartSlot, PyEntryAttachment, email_message, python_repr};
 
-/// Whether an entries object decodes every attachment while it reads, or leaves each one to be
-/// decoded when its data is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttachmentLoad {
     Eager,
     Lazy,
 }
 
-/// What the Python classes of one entry share: the mail and, for an eager entry, the decoded
-/// bytes of its attachments and inline parts.
 #[derive(Debug)]
 pub(crate) struct EntryData {
     decoded: Option<DecodedParts>,
@@ -86,8 +82,6 @@ impl AheadParts {
     }
 }
 
-/// An entry read with the interpreter released; it becomes a Python object once the interpreter
-/// is held again.
 #[derive(Debug)]
 pub(crate) struct ReadEntry {
     ahead: Option<AheadParts>,
