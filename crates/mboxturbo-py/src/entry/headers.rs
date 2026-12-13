@@ -49,13 +49,14 @@ impl PyMessageHeaders {
         self.headers().cc().map(Address::from).collect()
     }
 
-    /// ``Date:`` as an aware datetime in the header's own UTC offset.
+    /// ``Date:`` as an aware datetime in the header's own UTC offset, or ``None`` when the
+    /// header is absent, unreadable, or a moment outside the years 1 to 9999 in UTC or in that
+    /// offset.
     #[getter]
     fn date<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDateTime>>> {
         self.headers()
             .date()
-            .map(|timestamp| aware_datetime(py, timestamp))
-            .transpose()
+            .map_or(Ok(None), |timestamp| aware_datetime(py, timestamp))
     }
 
     /// Every header line in file order, repeats included, as ``(name, value)`` with the name as

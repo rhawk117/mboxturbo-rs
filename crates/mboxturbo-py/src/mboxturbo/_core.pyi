@@ -111,7 +111,11 @@ class MboxMessage:
 
     @property
     def date(self) -> datetime | None:
-        """The ``Date`` header as an aware datetime; ``None`` if absent or bad."""
+        """The ``Date`` header as an aware datetime.
+
+        ``None`` if absent, unreadable, or outside the years 1 to 9999 in UTC or in
+        its own offset.
+        """
 
     @property
     def message_id(self) -> str | None:
@@ -201,7 +205,8 @@ class MessageHeaders:
     def date(self) -> datetime | None:
         """The ``Date`` header as an aware datetime in the header's own UTC offset.
 
-        ``None`` if the header is absent or cannot be read as a date.
+        ``None`` if the header is absent, cannot be read as a date, or falls outside the
+        years 1 to 9999 in UTC or in its own offset.
         """
 
     @property

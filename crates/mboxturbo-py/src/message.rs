@@ -39,6 +39,8 @@ use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 
 use crate::mailbox::Shared;
 
+const FIRST_DATETIME_SECOND: i64 = -62_135_596_800;
+const LAST_DATETIME_SECOND: i64 = 253_402_300_799;
 /// One message from a mailbox. Fields parse in Rust on first access and are not copied out
 /// of the mapping until read.
 #[pyclass(frozen, module = "mboxturbo", name = "MboxMessage")]
@@ -114,19 +116,27 @@ pub(crate) fn email_message<'py>(
         .call((raw,), Some(&options))
 }
 
+fn offset_seconds_within_datetime(timestamp: mboxturbo::Timestamp) -> Option<i32> {
+    let in_range = |seconds: i64| (FIRST_DATETIME_SECOND..=LAST_DATETIME_SECOND).contains(&seconds);
+    let offset = timestamp.offset_minutes.checked_mul(60)?;
+    let local = timestamp.unix_seconds.checked_add(i64::from(offset))?;
+    (in_range(timestamp.unix_seconds) && in_range(local)).then_some(offset)
+}
+
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
-    clippy::disallowed_methods,
-    reason = "unix seconds below 2^53 convert to f64 exactly, which covers every date until \
-              the year 285 million; the core parser caps |offset_minutes| below 24 * 60, so \
-              * 60 fits in i32"
+    reason = "a timestamp that offset_seconds_within_datetime accepts is below 2^53, so it \
+              converts to f64 exactly"
 )]
 pub(crate) fn aware_datetime(
     py: Python<'_>,
     timestamp: mboxturbo::Timestamp,
-) -> PyResult<Bound<'_, PyDateTime>> {
-    let offset = PyDelta::new(py, 0, timestamp.offset_minutes.strict_mul(60), 0, true)?;
+) -> PyResult<Option<Bound<'_, PyDateTime>>> {
+    let Some(offset_seconds) = offset_seconds_within_datetime(timestamp) else {
+        return Ok(None);
+    };
+    let offset = PyDelta::new(py, 0, offset_seconds, 0, true)?;
     let zone = PyTzInfo::fixed_offset(py, offset)?;
-    PyDateTime::from_timestamp(py, timestamp.unix_seconds as f64, Some(&zone))
+    PyDateTime::from_timestamp(py, timestamp.unix_seconds as f64, Some(&zone)).map(Some)
 }

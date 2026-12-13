@@ -1,6 +1,6 @@
 """Owned entries: use after close, equality, headers and parity with the lazy message."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from hypothesis import example, given
@@ -150,6 +150,35 @@ class TestHeaders:
     def test_the_date_keeps_its_own_offset(self, headers: MessageHeaders) -> None:
         assert headers.date is not None
         assert headers.date.utcoffset() == timedelta(hours=13)
+
+
+class TestDatesOutsideDatetimeRange:
+    @pytest.mark.parametrize(
+        ('date', 'expected'),
+        [
+            ('Mon, 1 Jan 0000 00:00:00 +0000', None),
+            ('Mon, 1 Jan 0001 00:00:00 +1400', None),
+            (
+                'Mon, 1 Jan 0001 00:00:00 -0100',
+                datetime(1, 1, 1, tzinfo=timezone(-timedelta(hours=1))),
+            ),
+            ('Fri, 31 Dec 9999 23:00:00 -1200', None),
+            (
+                'Fri, 31 Dec 9999 23:59:59 +0000',
+                datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC),
+            ),
+            ('Mon, 1 Jan 0001 00:00:00 +0000', datetime(1, 1, 1, tzinfo=UTC)),
+        ],
+    )
+    def test_a_date_datetime_cannot_hold_reads_as_none_on_both_classes(
+        self, mailbox_writer: MailboxWriter, date: str, expected: datetime | None
+    ) -> None:
+        raw = SEPARATOR + f'Date: {date}\n\nbody\n\n'.encode()
+        mailbox = Mailbox(mailbox_writer.write_raw(raw))
+        entry = next(iter(mailbox.entries()))
+        message = next(iter(mailbox))
+        assert entry.headers.date == expected
+        assert message.date == expected
 
 
 class TestParityWithTheLazyMessage:

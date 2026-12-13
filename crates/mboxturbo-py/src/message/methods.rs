@@ -93,13 +93,14 @@ impl PyMboxMessage {
             .with_dependent(|_, message| message.cc().map(Address::from).collect())
     }
 
-    /// ``Date:`` as an aware datetime in the header's own UTC offset.
+    /// ``Date:`` as an aware datetime in the header's own UTC offset, or ``None`` when the
+    /// header is absent, unreadable, or a moment outside the years 1 to 9999 in UTC or in that
+    /// offset.
     #[getter]
     fn date<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDateTime>>> {
         self.inner
             .with_dependent(|_, message| message.date())
-            .map(|timestamp| aware_datetime(py, timestamp))
-            .transpose()
+            .map_or(Ok(None), |timestamp| aware_datetime(py, timestamp))
     }
 
     /// Every address in ``From:``.
