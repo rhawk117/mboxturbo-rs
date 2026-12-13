@@ -1,10 +1,11 @@
 use std::mem::take;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mboxturbo::{Column, OwnedRecordBatchReader};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt as _;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyList, PyTuple};
 
 use super::values::RowBatch;
 use crate::errors::into_py_err;
@@ -22,6 +23,22 @@ pub(crate) struct RowIterator {
 }
 
 impl RowIterator {
+    /// Claims up to `size` consecutive rows under one lock, so no other thread's rows interleave.
+    fn claim_run(&self, py: Python<'_>, size: usize) -> PyResult<Vec<Claim>> {
+        let mut state = self.state(py);
+        let mut claims = Vec::new();
+        let mut left = size;
+        while left > 0 {
+            let Some(claim) = state.claim(py, left)? else {
+                break;
+            };
+            left = left.saturating_sub(claim.rows.len());
+            claims.push(claim);
+        }
+        drop(state);
+        Ok(claims)
+    }
+
     pub(super) const fn new(columns: Arc<[Column]>, reader: OwnedRecordBatchReader) -> Self {
         Self {
             state: Mutex::new(RowState {
@@ -44,7 +61,7 @@ impl RowIterator {
 
 struct Claim {
     batch: Arc<RowBatch>,
-    row: usize,
+    rows: Range<usize>,
 }
 
 #[derive(Debug)]
@@ -57,19 +74,24 @@ struct RowState {
 }
 
 impl RowState {
-    fn claim(&mut self, py: Python<'_>) -> PyResult<Option<Claim>> {
+    /// Claims at most `most` consecutive rows of the current batch, fetching one when none is held.
+    fn claim(&mut self, py: Python<'_>, most: usize) -> PyResult<Option<Claim>> {
         let held = self.batch.take();
         let Some(batch) = held.map_or_else(|| self.fetch(py), |batch| Ok(Some(batch)))? else {
             return Ok(None);
         };
-        let row = self.next_row;
-        self.next_row = row.saturating_add(1);
-        self.unclaimed = self.unclaimed.saturating_sub(1);
+        let start = self.next_row;
+        let end = start.saturating_add(most).min(batch.len());
+        self.next_row = end;
+        self.unclaimed = self.unclaimed.saturating_sub(end.saturating_sub(start));
         // A batch whose last row is claimed is not kept, so its memory goes with that row.
         if self.next_row < batch.len() {
             self.batch = Some(Arc::clone(&batch));
         }
-        Ok(Some(Claim { batch, row }))
+        Ok(Some(Claim {
+            batch,
+            rows: start..end,
+        }))
     }
 
     fn fetch(&mut self, py: Python<'_>) -> PyResult<Option<Arc<RowBatch>>> {
@@ -113,14 +135,57 @@ impl RowIterator {
     /// The next unclaimed row, or ``None`` (ending iteration) after the last. The interpreter is
     /// released while it waits for the next batch.
     fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
-        let claimed = self.state(py).claim(py)?;
-        let Some(Claim { batch, row }) = claimed else {
+        let claimed = self.state(py).claim(py, 1)?;
+        let Some(Claim { batch, rows }) = claimed else {
             return Ok(None);
         };
         batch
-            .row(py, row)
+            .row(py, rows.start)
             .inspect_err(|_| self.state(py).finish())
             .map(Some)
+    }
+}
+
+/// Iterates lists of rows in selection order; safe to share between threads, each ``next``
+/// claiming a distinct run of consecutive rows. It ends for good after the last row or the first
+/// error.
+#[pyclass(frozen, module = "mboxturbo")]
+#[derive(Debug)]
+pub(crate) struct RowBatchIterator {
+    rows: RowIterator,
+    size: usize,
+}
+
+impl RowBatchIterator {
+    pub(super) const fn new(rows: RowIterator, size: usize) -> Self {
+        Self { rows, size }
+    }
+}
+
+#[pymethods]
+impl RowBatchIterator {
+    /// Returns the iterator itself.
+    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
+        slf
+    }
+
+    /// The next list of up to ``size`` rows, or ``None`` (ending iteration) after the last. The
+    /// interpreter is released while it waits for the next batch.
+    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyList>>> {
+        let claims = self.rows.claim_run(py, self.size)?;
+        if claims.is_empty() {
+            return Ok(None);
+        }
+        let list = PyList::empty(py);
+        for Claim { batch, rows } in claims {
+            for row in rows {
+                let tuple = batch
+                    .row(py, row)
+                    .inspect_err(|_| self.rows.state(py).finish())?;
+                list.append(tuple)?;
+            }
+        }
+        Ok(Some(list))
     }
 }
 

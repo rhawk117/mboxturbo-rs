@@ -743,6 +743,26 @@ class MboxSelection:
             When the mailbox file changed while looping. The iterator then ends.
         """
 
+    def batches(self, size: int) -> Iterator[list[tuple[object, ...]]]:
+        """Iterate lists of ``size`` row tuples, the last one shorter.
+
+        The rows are those of looping, in the same order. ``size`` is how many rows a
+        list holds; ``batch_size`` stays how many messages are extracted at a time, and
+        its bounds still apply. Each ``next`` claims a run of consecutive rows, so
+        threads can share the iterator, and the interpreter is released while messages
+        are extracted, so other threads run meanwhile. An empty selection gives no list.
+
+        Raises
+        ------
+        ValueError
+            When ``size`` is zero.
+        OverflowError
+            When ``size`` is negative.
+        MailboxChangedError
+            When the mailbox file changed while reading. The iterator then ends, and the
+            rows claimed by the failing ``next`` are not returned.
+        """
+
     @property
     def columns(self) -> list[str]:
         """Names of the selected columns, in order."""

@@ -10,8 +10,8 @@ use pyo3::prelude::*;
 use super::{
     Arc, CancelToken, Destination, DestinationKind, FFI_ArrowArrayStream, MailboxExporterOptions,
     MboxSelection, OwnedRecordBatchReader, ParquetExporter, ParquetSink, PyCapsule, PyDict,
-    PyTuple, PythonExporter, RowIterator, Wanted, instantiated, into_py_err, parquet_compression,
-    pipeline_for, relays_of, rows_per_batch, run_export,
+    PyTuple, PyValueError, PythonExporter, RowBatchIterator, RowIterator, Wanted, instantiated,
+    into_py_err, parquet_compression, pipeline_for, relays_of, run_export,
 };
 
 #[pymethods]
@@ -59,16 +59,7 @@ impl MboxSelection {
     /// messages when raw bytes or whole attachments are selected, 128 for other body reads and
     /// 1024 for headers, or ``batch_size`` when that is smaller.
     fn __iter__(&self, py: Python<'_>) -> PyResult<RowIterator> {
-        let rows = rows_per_batch(&self.columns, self.options.rows_per_batch());
-        // with_batch_size consumes its receiver, and the selection keeps its own options.
-        let options = self.options.clone().with_batch_size(rows)?;
-        let reader = OwnedRecordBatchReader::new(
-            Arc::clone(&self.mailbox),
-            Arc::new(pipeline_for(&self.columns, &options)),
-            self.core_rows(),
-        )
-        .map_err(|error| into_py_err(py, error))?;
-        Ok(RowIterator::new(Arc::clone(&self.columns), reader))
+        self.row_iterator(py)
     }
 
     /// ``MboxSelection(columns=N, messages=M)``, counting the rows the selection keeps.
@@ -88,6 +79,16 @@ impl MboxSelection {
         selection.options = selection.options.with_batch_size(rows)?;
         selection.pipeline = Arc::new(pipeline_for(&selection.columns, &selection.options));
         Ok(selection)
+    }
+
+    /// Lists of ``size`` rows, the last one shorter, claimed by whichever thread asks first. A
+    /// list is a run of consecutive rows, and ``size`` is not the extraction ``batch_size``.
+    /// ``ValueError`` when ``size`` is zero.
+    fn batches(&self, py: Python<'_>, size: usize) -> PyResult<RowBatchIterator> {
+        if size == 0 {
+            return Err(PyValueError::new_err("batch size must be positive"));
+        }
+        Ok(RowBatchIterator::new(self.row_iterator(py)?, size))
     }
 
     /// Names of the selected columns, in order.

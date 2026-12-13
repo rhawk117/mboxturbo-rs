@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from operator import length_hint
 from pathlib import Path
+from typing import Self
 
 import pyarrow as pa
 import pytest
@@ -148,6 +149,7 @@ VERDICTS = (
 MANY = 500
 READERS = 2
 # Extraction keeps two batches ready for each thread, beside the one being read.
+WHOLE_PART_ROWS = 16
 BATCHES_AHEAD = 2 * (os.cpu_count() or 1)
 
 
@@ -432,3 +434,122 @@ class TestChangedFile:
                 read.extend(rows)
         assert bound <= len(read) <= most
         assert len(read) % bound == 0, 'the loop ends at the edge of a batch'
+
+
+class Ticker:
+    """Counts on another thread, so a count that grows shows that thread got to run."""
+
+    def __init__(self) -> None:
+        self.ticks = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.count)
+
+    def count(self) -> None:
+        while not self.stop.is_set():
+            self.ticks += 1
+
+    def __enter__(self) -> Self:
+        self.thread.start()
+        while self.ticks == 0:
+            pass
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop.set()
+        self.thread.join()
+
+
+class TestBatches:
+    @pytest.mark.parametrize('size', [1, 7, 16, 17, 499, MANY, MANY + 1])
+    def test_lists_of_the_size_join_to_the_rows_of_the_loop(
+        self, many: Mailbox, size: int
+    ) -> None:
+        selection = many.select(Message().position(), Header('Subject'))
+        lists = list(selection.batches(size))
+        assert [len(rows) for rows in lists[:-1]] == [size] * (len(lists) - 1)
+        assert 0 < len(lists[-1]) <= size
+        assert [row for rows in lists for row in rows] == list(selection)
+
+    def test_an_empty_selection_gives_no_list(self, mailbox: Mailbox) -> None:
+        empty = mailbox.select(Body()).filter_messages(Positions([]))
+        assert list(empty.batches(3)) == []
+
+    @pytest.mark.parametrize(
+        ('size', 'error'),
+        [(0, ValueError), (-1, OverflowError)],
+        ids=['zero', 'negative'],
+    )
+    def test_a_size_that_is_not_positive_raises_when_called(
+        self, mailbox: Mailbox, size: int, error: type[Exception]
+    ) -> None:
+        with pytest.raises(error):
+            mailbox.select(Body()).batches(size)
+
+    @pytest.mark.parametrize('size', [2**62, 2**64 - 1])
+    def test_a_size_far_beyond_the_mailbox_gives_one_list_of_every_row(
+        self, many: Mailbox, size: int
+    ) -> None:
+        selection = many.select(Message().position())
+        assert list(selection.batches(size)) == [list(selection)]
+
+    @pytest.mark.parametrize('batch_size', [1, 7, 8192])
+    def test_threads_sharing_an_iterator_get_every_row_once_in_consecutive_runs(
+        self, many: Mailbox, batch_size: int
+    ) -> None:
+        lists = many.select(Message().position()).batch_size(batch_size).batches(11)
+        start = threading.Barrier(READERS)
+        seen: list[list[list[int]]] = [[] for _ in range(READERS)]
+
+        def read(mine: list[list[int]]) -> None:
+            start.wait()
+            mine.extend(
+                [row[0] for row in rows if isinstance(row[0], int)] for rows in lists
+            )
+
+        readers = [threading.Thread(target=read, args=(mine,)) for mine in seen]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join()
+        claimed = [rows for mine in seen for rows in mine]
+        assert sorted(number for rows in claimed for number in rows) == list(range(MANY))
+        for rows in claimed:
+            run = list(range(rows[0], rows[0] + len(rows)))
+            assert rows == run, 'rows are consecutive'
+
+    def test_other_threads_run_while_a_batch_is_extracted(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        drafts = [
+            MessageDraft(sender='a@example.com', subject='s', body=['x' * 4_000_000])
+        ]
+        with Mailbox(mailbox_writer.write(drafts * WHOLE_PART_ROWS)) as opened:
+            lists = opened.select(Message().raw()).batches(WHOLE_PART_ROWS)
+            with Ticker() as ticker:
+                before = ticker.ticks
+                claimed = len(next(lists))
+                after = ticker.ticks
+        assert claimed == WHOLE_PART_ROWS
+        assert after > before
+
+    def test_a_file_changed_while_reading_raises_and_ends_the_iterator(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
+        path = mailbox_writer.write(drafts * (BATCHES_AHEAD + 2))
+        with Mailbox(path) as opened:
+            lists = opened.select(Message().position()).batch_size(1).batches(1)
+            assert next(lists) == [(0,)]
+            touch_in_place(path)
+            with pytest.raises(MailboxChangedError) as raised:
+                list(lists)
+            assert str(raised.value.filename) == str(path), 'filename names the mailbox'
+            assert next(lists, None) is None
+
+    def test_filters_and_trusted_relays_hold(self, mailbox: Mailbox) -> None:
+        selection = mailbox.select(Message().position(), *VERDICTS).trusted_relays(RELAYS)
+        kept = selection.filter_messages(Positions([3, 1]))
+        assert list(kept.batches(1)) == [[row] for row in kept]
+        assert [row for rows in kept.batches(5) for row in rows] == list(kept)
+        (first, *_), *_ = selection.batches(5)
+        assert first[1:] == ('pass',) * len(VERDICTS)
