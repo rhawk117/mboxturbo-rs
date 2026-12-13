@@ -4,36 +4,12 @@
               cannot join it"
 )]
 
-mod cell {
-    #![expect(
-        clippy::mem_forget,
-        reason = "self_cell's expansion forgets its guard on purpose once ownership has moved"
-    )]
-
-    use mboxturbo::MboxMessage;
-    use self_cell::self_cell;
-
-    use crate::mailbox::Shared;
-
-    self_cell!(
-        pub(super) struct Held {
-            owner: Shared,
-
-            #[not_covariant]
-            dependent: MboxMessage,
-        }
-
-        impl {Debug}
-    );
-}
-
 mod methods;
 
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use cell::Held;
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -41,7 +17,6 @@ use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 
 use crate::entry::EntryData;
 use crate::errors::MboxTurboError;
-use crate::mailbox::Shared;
 
 const FIRST_DATETIME_SECOND: i64 = -62_135_596_800;
 const LAST_DATETIME_SECOND: i64 = 253_402_300_799;
@@ -50,15 +25,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 static UTC_EPOCH: PyOnceLock<Py<PyDateTime>> = PyOnceLock::new();
 
-/// One message from a mailbox. Fields parse in Rust on first access and are not copied out
-/// of the mapping until read.
-#[pyclass(frozen, module = "mboxturbo", name = "MboxMessage")]
-#[derive(Debug)]
-pub(crate) struct PyMboxMessage {
-    inner: Held,
-}
-
-/// One attachment of a message, an entry or a selected row.
+/// One attachment of an entry or a selected row.
 #[pyclass(frozen, module = "mboxturbo", name = "EntryAttachment")]
 #[derive(Debug)]
 pub(crate) struct PyEntryAttachment {
@@ -175,26 +142,6 @@ impl PyEntryAttachment {
             is_inline: true,
             ..self
         }
-    }
-}
-
-impl PyMboxMessage {
-    pub(crate) fn at(mailbox: Shared, position: usize) -> Option<Self> {
-        let Ok(inner) = Held::try_new(mailbox, |opened| opened.message(position).ok_or(())) else {
-            return None;
-        };
-        Some(Self { inner })
-    }
-
-    pub(crate) fn parsed_at(mailbox: Shared, position: usize) -> Option<Self> {
-        let message = Self::at(mailbox, position)?;
-        // Batches are built with the interpreter released, so the parse cost lands there.
-        let _has_parts = message.inner.with_dependent(|_, parsed| parsed.parse());
-        Some(message)
-    }
-
-    pub(crate) fn raw_bytes(&self) -> &[u8] {
-        self.inner.with_dependent(|_, message| message.raw())
     }
 }
 

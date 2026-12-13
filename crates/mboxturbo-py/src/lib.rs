@@ -16,7 +16,7 @@ mod selectors;
 
 use pyo3::prelude::*;
 
-/// Offset-indexed random access, parallel indexing and Rust-parsed messages for mbox files.
+/// Offset-indexed random access, parallel indexing and Rust-parsed entries for mbox files.
 #[pymodule]
 mod _core {
     use pyo3::prelude::*;
@@ -36,7 +36,7 @@ mod _core {
     #[pymodule_export]
     use super::mailbox::{Mailbox, disable_memory_leak_warnings, index_mbox_file};
     #[pymodule_export]
-    use super::message::{Address, PyEntryAttachment, PyMboxMessage};
+    use super::message::{Address, PyEntryAttachment};
     #[pymodule_export]
     use super::policy::{DatetimeRange, MailboxExporterOptions, Positions, TrustedRelays};
     #[pymodule_export]

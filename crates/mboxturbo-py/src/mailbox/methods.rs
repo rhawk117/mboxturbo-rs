@@ -10,7 +10,7 @@ use super::*;
 #[pymethods]
 impl Mailbox {
     /// Whether a message with ``item``'s raw bytes is in the mailbox; ``False`` for anything
-    /// that is not an ``MboxEntry`` or ``MboxMessage``, ``ValueError`` once closed.
+    /// that is not an ``MboxEntry``, ``ValueError`` once closed.
     fn __contains__(&self, item: &Bound<'_, PyAny>) -> PyResult<bool> {
         let len = self.__len__()?;
         Ok(self.find(item, 0..len)?.is_some())
@@ -82,20 +82,6 @@ impl Mailbox {
             cursor: Cursor::new(),
             remaining: mailbox.len(),
             mailbox,
-        })
-    }
-
-    /// Yields lists of up to ``size`` messages whose bodies and attachments are already decoded,
-    /// in parallel in Rust, while the next batch is read ahead. For passes that read only
-    /// header fields, plain iteration is faster: it never decodes bodies.
-    fn batches(&self, size: usize) -> PyResult<BatchIterator> {
-        if size == 0 {
-            return Err(PyValueError::new_err("batch size must be positive"));
-        }
-        Ok(BatchIterator {
-            mailbox: self.slot.get()?,
-            size,
-            cursor: Cursor::new(),
         })
     }
 
@@ -177,32 +163,6 @@ impl Mailbox {
         let chosen = SelectionOptions::from_python(options)?;
         let columns = selected_columns(selectors)?;
         Ok(select_columns(self.slot.get()?, columns, chosen))
-    }
-}
-
-#[pymethods]
-impl BatchIterator {
-    /// Returns the iterator itself.
-    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    /// The next unclaimed batch, shorter at the end of the file, or ``None`` (ending iteration)
-    /// once all are claimed. The interpreter is released while the batch is parsed.
-    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Vec<PyMboxMessage>>> {
-        let start = self.cursor.advance(self.size);
-        if start >= self.mailbox.len() {
-            return Ok(None);
-        }
-        let end = start.saturating_add(self.size);
-        let batch: PyResult<Vec<PyMboxMessage>> = py.detach(|| {
-            self.mailbox.prefetch(end..end.saturating_add(self.size));
-            (start..end.min(self.mailbox.len()))
-                .into_par_iter()
-                .map(|position| parsed(&self.mailbox, position))
-                .collect()
-        });
-        batch.map(Some)
     }
 }
 

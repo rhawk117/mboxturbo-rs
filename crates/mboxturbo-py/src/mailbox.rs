@@ -20,14 +20,12 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::types::{PySlice, PyTuple};
-use rayon::prelude::*;
 
 pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
 use crate::entries::{EntryIterator, MboxEntries, read_positions};
 use crate::entry::{AttachmentLoad, PyMboxEntry, ReadEntry};
 use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
 use crate::export::{MboxSelection, select_columns};
-use crate::message::PyMboxMessage;
 use crate::policy::SelectionOptions;
 use crate::selectors::selected_columns;
 
@@ -146,16 +144,6 @@ impl Mailbox {
     }
 }
 
-/// Iterates lists of parsed messages; safe to share between threads, each ``next`` claiming a
-/// distinct batch.
-#[pyclass(frozen, module = "mboxturbo")]
-#[derive(Debug)]
-pub(crate) struct BatchIterator {
-    cursor: Cursor,
-    mailbox: Shared,
-    size: usize,
-}
-
 /// Iterates entries from last to first; safe to share between threads, each ``next`` claiming a
 /// distinct message.
 #[pyclass(frozen, module = "mboxturbo")]
@@ -180,19 +168,9 @@ fn slice_positions(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec
     )
 }
 
-fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {
-    PyMboxMessage::parsed_at(Arc::clone(mailbox), position)
-        .ok_or_else(|| lookup_failed(mailbox, position))
-}
-
 fn raw_of<'item>(item: &'item Bound<'_, PyAny>) -> Option<&'item [u8]> {
-    if let Ok(entry) = item.cast::<PyMboxEntry>() {
-        return Some(entry.get().raw());
-    }
-    let Ok(message) = item.cast::<PyMboxMessage>() else {
-        return None;
-    };
-    Some(message.get().raw_bytes())
+    item.cast::<PyMboxEntry>()
+        .map_or(None, |entry| Some(entry.get().raw()))
 }
 
 /// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
