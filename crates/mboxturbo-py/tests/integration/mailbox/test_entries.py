@@ -1,12 +1,10 @@
 """Batches and eager attachment loading of MboxEntries."""
 
 import base64
-import threading
 from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from itertools import chain
-from typing import Self
 
 import pytest
 from hypothesis import given
@@ -18,6 +16,7 @@ from mboxturbo.tests.drafts import (
     MessageDraft,
     mailbox_drafts,
 )
+from mboxturbo.tests.threads import Ticker
 
 pytestmark = pytest.mark.integration
 
@@ -45,29 +44,6 @@ def with_attachments(subject: str, inline: bytes, attached: bytes) -> bytes:
         + base64.encodebytes(attached)
         + b'--zz--\n\n'
     )
-
-
-class Ticker:
-    """Counts on another thread, so a count that grows shows that thread got to run."""
-
-    def __init__(self) -> None:
-        self.ticks = 0
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self.count)
-
-    def count(self) -> None:
-        while not self.stop.is_set():
-            self.ticks += 1
-
-    def __enter__(self) -> Self:
-        self.thread.start()
-        while self.ticks == 0:
-            pass
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self.stop.set()
-        self.thread.join()
 
 
 def stay_lazy(entries: MboxEntries) -> MboxEntries:

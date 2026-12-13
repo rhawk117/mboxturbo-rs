@@ -23,7 +23,7 @@ pub(crate) struct RowIterator {
 }
 
 impl RowIterator {
-    /// Claims up to `size` consecutive rows under one lock, so no other thread's rows interleave.
+    // One lock for the whole run, so no other thread's rows interleave.
     fn claim_run(&self, py: Python<'_>, size: usize) -> PyResult<Vec<Claim>> {
         let mut state = self.state(py);
         let mut claims = Vec::new();
@@ -74,7 +74,6 @@ struct RowState {
 }
 
 impl RowState {
-    /// Claims at most `most` consecutive rows of the current batch, fetching one when none is held.
     fn claim(&mut self, py: Python<'_>, most: usize) -> PyResult<Option<Claim>> {
         let held = self.batch.take();
         let Some(batch) = held.map_or_else(|| self.fetch(py), |batch| Ok(Some(batch)))? else {

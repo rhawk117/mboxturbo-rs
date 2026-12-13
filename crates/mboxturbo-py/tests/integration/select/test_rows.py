@@ -7,7 +7,6 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from operator import length_hint
 from pathlib import Path
-from typing import Self
 
 import pyarrow as pa
 import pytest
@@ -29,6 +28,7 @@ from mboxturbo import (
     TrustedRelays,
 )
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
+from mboxturbo.tests.threads import Ticker
 
 pytestmark = pytest.mark.integration
 
@@ -148,8 +148,8 @@ VERDICTS = (
 )
 MANY = 500
 READERS = 2
-# Extraction keeps two batches ready for each thread, beside the one being read.
 WHOLE_PART_ROWS = 16
+# Extraction keeps two batches ready for each thread, beside the one being read.
 BATCHES_AHEAD = 2 * (os.cpu_count() or 1)
 
 
@@ -436,29 +436,6 @@ class TestChangedFile:
         assert len(read) % bound == 0, 'the loop ends at the edge of a batch'
 
 
-class Ticker:
-    """Counts on another thread, so a count that grows shows that thread got to run."""
-
-    def __init__(self) -> None:
-        self.ticks = 0
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self.count)
-
-    def count(self) -> None:
-        while not self.stop.is_set():
-            self.ticks += 1
-
-    def __enter__(self) -> Self:
-        self.thread.start()
-        while self.ticks == 0:
-            pass
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self.stop.set()
-        self.thread.join()
-
-
 class TestBatches:
     @pytest.mark.parametrize('size', [1, 7, 16, 17, 499, MANY, MANY + 1])
     def test_lists_of_the_size_join_to_the_rows_of_the_loop(
@@ -475,14 +452,19 @@ class TestBatches:
         assert list(empty.batches(3)) == []
 
     @pytest.mark.parametrize(
-        ('size', 'error'),
-        [(0, ValueError), (-1, OverflowError)],
+        ('size', 'error', 'message'),
+        [(0, ValueError, 'batch size must be positive'), (-1, OverflowError, None)],
         ids=['zero', 'negative'],
     )
     def test_a_size_that_is_not_positive_raises_when_called(
-        self, mailbox: Mailbox, size: int, error: type[Exception]
+        self,
+        mailbox: Mailbox,
+        *,
+        size: int,
+        error: type[Exception],
+        message: str | None,
     ) -> None:
-        with pytest.raises(error):
+        with pytest.raises(error, match=message):
             mailbox.select(Body()).batches(size)
 
     @pytest.mark.parametrize('size', [2**62, 2**64 - 1])
