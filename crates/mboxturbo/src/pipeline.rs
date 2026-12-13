@@ -27,7 +27,7 @@ pub use owned_reader::OwnedRecordBatchReader;
 pub use scoped::Extraction;
 
 use crate::arrow_handle;
-use crate::columns::Column;
+pub use crate::columns::{Column, HeaderReading};
 use crate::error::MboxTurboError;
 use crate::mailbox::Mailbox;
 use crate::message::fields::{

@@ -69,7 +69,7 @@ pub mod sink;
 mod structured;
 mod width;
 
-pub use columns::{Column, UnknownColumn};
+pub use columns::{Column, HeaderReading, UnknownColumn};
 pub use error::{Corruption, MailboxChange, MboxTurboError};
 pub use export::borrowed::Export;
 pub use export::{CancelToken, Exporter, Progress};

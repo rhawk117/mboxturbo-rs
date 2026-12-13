@@ -7,11 +7,11 @@ use arrow_array::builder::{
     TimestampMicrosecondBuilder, UInt64Builder,
 };
 use arrow_schema::ArrowError;
-use mail_parser::AddressList;
+use mail_parser::{AddressList, HeaderForm};
 use mboxturbo_headers::AuthMethod;
 use sha2::{Digest as _, Sha256};
 
-use crate::columns::Column;
+use crate::columns::{Column, HeaderReading};
 use crate::message::Attachment;
 use crate::message::fields::{self, Mail};
 use crate::message::record::{ColumnBuilder, Record};
@@ -148,6 +148,86 @@ impl ColumnBuilder for FirstHeaderValueBuilder {
     }
 }
 
+#[derive(Debug)]
+struct HeaderTextBuilder {
+    builder: StringBuilder,
+    form: HeaderForm,
+    name: String,
+}
+
+impl ColumnBuilder for HeaderTextBuilder {
+    fn append(&mut self, record: &Record<'_>) {
+        let parsed = record
+            .mail()
+            .and_then(|mail| fields::reparsed(mail, &self.name, self.form));
+        self.builder
+            .append_option(parsed.as_ref().and_then(|found| found.value().as_text()));
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        finished(&mut self.builder)
+    }
+}
+
+#[derive(Debug)]
+struct HeaderAddressesBuilder {
+    builder: ListBuilder<StringBuilder>,
+    name: String,
+}
+
+impl ColumnBuilder for HeaderAddressesBuilder {
+    fn append(&mut self, record: &Record<'_>) {
+        let parsed = record
+            .mail()
+            .and_then(|mail| fields::reparsed(mail, &self.name, HeaderForm::Addresses));
+        let list = parsed.as_ref().and_then(|found| found.value().as_address());
+        self.builder
+            .values()
+            .extend(fields::addresses(list).map(|address| address.email));
+        self.builder.append(true);
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        finished(&mut self.builder)
+    }
+}
+
+#[derive(Debug)]
+struct HeaderDateBuilder {
+    builder: TimestampMicrosecondBuilder,
+    name: String,
+}
+
+impl ColumnBuilder for HeaderDateBuilder {
+    fn append(&mut self, record: &Record<'_>) {
+        let found = fields::header_date(record.raw(), &self.name);
+        self.builder
+            .append_option(found.map(|date| micros(date.unix_seconds)));
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        finished(&mut self.builder)
+    }
+}
+
+#[derive(Debug)]
+struct HeaderOffsetBuilder {
+    builder: Int32Builder,
+    name: String,
+}
+
+impl ColumnBuilder for HeaderOffsetBuilder {
+    fn append(&mut self, record: &Record<'_>) {
+        let found = fields::header_date(record.raw(), &self.name);
+        self.builder
+            .append_option(found.map(|date| date.offset_minutes));
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        finished(&mut self.builder)
+    }
+}
+
 type AttachmentReader<B> = fn(&mut B, &Attachment<'_>);
 
 #[derive(Debug)]
@@ -274,6 +354,7 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
             values.append_value(sha256_hex(&attachment.data));
         }),
         Column::Header(name) => header_values(name),
+        Column::HeaderAs { name, reading } => reading_builder(name, *reading, rows),
         Column::AuthResults => boxed(AuthResultsColumn::new()),
         Column::ArcSets => boxed(ArcSetsColumn::new()),
         Column::DkimSignatures => boxed(DkimSignaturesColumn::new()),
@@ -284,6 +365,33 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
         Column::VerdictSpf => boxed(VerdictColumn::new(AuthMethod::Spf)),
         Column::VerdictDkim => boxed(VerdictColumn::new(AuthMethod::Dkim)),
         Column::VerdictCompauth => boxed(VerdictColumn::new(AuthMethod::CompAuth)),
+    }
+}
+
+fn reading_builder(header: &str, reading: HeaderReading, rows: usize) -> Box<dyn ColumnBuilder> {
+    let name = header.to_owned();
+    let text = |form| {
+        boxed(HeaderTextBuilder {
+            builder: StringBuilder::new(),
+            form,
+            name: name.clone(),
+        })
+    };
+    match reading {
+        HeaderReading::Addresses => boxed(HeaderAddressesBuilder {
+            builder: text_list(),
+            name,
+        }),
+        HeaderReading::Date => boxed(HeaderDateBuilder {
+            builder: utc_timestamps(rows),
+            name,
+        }),
+        HeaderReading::MessageId => text(HeaderForm::MessageIds),
+        HeaderReading::Text => text(HeaderForm::Text),
+        HeaderReading::UtcOffset => boxed(HeaderOffsetBuilder {
+            builder: Int32Builder::with_capacity(rows),
+            name,
+        }),
     }
 }
 

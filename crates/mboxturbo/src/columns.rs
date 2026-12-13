@@ -15,6 +15,20 @@ const UNPARSED: u8 = 4;
 
 static HEADER_SPEC: ColumnSpec = ColumnSpec::new("", Column::Header(String::new()), text_list);
 
+static ADDRESSES_SPEC: ColumnSpec =
+    ColumnSpec::new("", reading_column(HeaderReading::Addresses), text_list);
+
+static DATE_SPEC: ColumnSpec =
+    ColumnSpec::new("", reading_column(HeaderReading::Date), utc_micros).with_flags(UNPARSED);
+
+static MESSAGE_ID_SPEC: ColumnSpec =
+    ColumnSpec::new("", reading_column(HeaderReading::MessageId), utf8);
+
+static TEXT_SPEC: ColumnSpec = ColumnSpec::new("", reading_column(HeaderReading::Text), utf8);
+
+static UTC_OFFSET_SPEC: ColumnSpec =
+    ColumnSpec::new("", reading_column(HeaderReading::UtcOffset), int32).with_flags(UNPARSED);
+
 static NAMED: [ColumnSpec; 33] = [
     ColumnSpec::new("position", Column::Position, uint64).with_flags(UNPARSED),
     ColumnSpec::new("offset", Column::Offset, uint64).with_flags(UNPARSED),
@@ -185,6 +199,16 @@ pub enum Column {
     From,
     /// Every raw value of any header, named `header:<Name>`.
     Header(String),
+    /// The last header called `name` read as `reading`, named `header:<Name>:<reading>` with
+    /// `<reading>` one of `text`, `addresses`, `date`, `utc_offset` and `message_id`. Header
+    /// names are matched ignoring ASCII case. It needs only the header block, and is opt-in in
+    /// the sense that it is in no default.
+    HeaderAs {
+        /// The header name, without a colon.
+        name: String,
+        /// How the header is read.
+        reading: HeaderReading,
+    },
     /// HTML bodies joined by newlines.
     Html,
     /// `Message-ID:` without angle brackets.
@@ -272,13 +296,70 @@ pub enum Column {
     VerdictSpf,
 }
 
+/// How [`Column::HeaderAs`] reads the last header of a name.
+///
+/// Each reading decodes from the header's raw value, so it never depends on, or conflicts with,
+/// how the shared parse reads that header for another column. Readings of `From`, `To`, `Cc`,
+/// `Reply-To`, `Subject`, `Message-ID` and `Date` equal the columns of those headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HeaderReading {
+    /// The addresses of the header, `List<Utf8>`, empty and never null when the header is
+    /// absent or holds none.
+    Addresses,
+    /// The header as a date, `Timestamp(Microsecond, "UTC")`, null when absent or unreadable;
+    /// like [`Column::Date`] it reads the message bytes without a parse.
+    Date,
+    /// The message id without angle brackets, nullable `Utf8`; the last id when the header holds
+    /// several.
+    MessageId,
+    /// The decoded text with RFC 2047 encoded words resolved, nullable `Utf8`.
+    Text,
+    /// The UTC offset of the date in minutes, nullable `Int32`, null when the date is absent or
+    /// unreadable.
+    UtcOffset,
+}
+
 /// A column name [`Column::from_name`] does not recognise.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "unknown column '{0}'; expected one of {known}, or header:<Name>",
+    "unknown column '{0}'; expected one of {known}, header:<Name> or header:<Name>:<reading>",
     known = Column::names().collect::<Vec<_>>().join(", ")
 )]
 pub struct UnknownColumn(String);
+
+impl HeaderReading {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "addresses" => Some(Self::Addresses),
+            "date" => Some(Self::Date),
+            "message_id" => Some(Self::MessageId),
+            "text" => Some(Self::Text),
+            "utc_offset" => Some(Self::UtcOffset),
+            _ => None,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Addresses => "addresses",
+            Self::Date => "date",
+            Self::MessageId => "message_id",
+            Self::Text => "text",
+            Self::UtcOffset => "utc_offset",
+        }
+    }
+
+    const fn spec(self) -> &'static ColumnSpec {
+        match self {
+            Self::Addresses => &ADDRESSES_SPEC,
+            Self::Date => &DATE_SPEC,
+            Self::MessageId => &MESSAGE_ID_SPEC,
+            Self::Text => &TEXT_SPEC,
+            Self::UtcOffset => &UTC_OFFSET_SPEC,
+        }
+    }
+}
 
 impl ColumnSpec {
     const fn needs_body(&self) -> bool {
@@ -337,11 +418,24 @@ impl Column {
         Field::new(self.name(), self.data_type(), true)
     }
 
+    fn from_header_spec(spec: &str) -> Option<Self> {
+        let Some((header, reading)) = spec.split_once(':') else {
+            return (!spec.is_empty()).then(|| Self::Header(spec.to_owned()));
+        };
+        if header.is_empty() {
+            return None;
+        }
+        Some(Self::HeaderAs {
+            name: header.to_owned(),
+            reading: HeaderReading::from_name(reading)?,
+        })
+    }
+
     /// The column called `name`: one of [`Column::names`], or `header:<Name>` for any header.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         if let Some(header) = name.strip_prefix(HEADER_PREFIX) {
-            return (!header.is_empty()).then(|| Self::Header(header.to_owned()));
+            return Self::from_header_spec(header);
         }
         NAMED
             .iter()
@@ -365,6 +459,9 @@ impl Column {
     pub fn name(&self) -> Cow<'static, str> {
         if let Self::Header(header) = self {
             return Cow::Owned(format!("{HEADER_PREFIX}{header}"));
+        }
+        if let Self::HeaderAs { name, reading } = self {
+            return Cow::Owned(format!("{HEADER_PREFIX}{name}:{}", reading.name()));
         }
         Cow::Borrowed(self.spec().name)
     }
@@ -411,6 +508,9 @@ impl Column {
         if matches!(self, Self::Header(_)) {
             return &HEADER_SPEC;
         }
+        if let Self::HeaderAs { reading, .. } = self {
+            return reading.spec();
+        }
         NAMED
             .iter()
             .find(|spec| spec.column == *self)
@@ -423,6 +523,13 @@ impl UnknownColumn {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.0
+    }
+}
+
+const fn reading_column(reading: HeaderReading) -> Column {
+    Column::HeaderAs {
+        name: String::new(),
+        reading,
     }
 }
 
@@ -507,7 +614,10 @@ mod tests {
                 "{column:?} has a NAMED row, so spec() never falls back to the header row"
             );
             assert!(
-                !matches!(column.spec().column, Column::Header(_)),
+                !matches!(
+                    column.spec().column,
+                    Column::Header(_) | Column::HeaderAs { .. }
+                ),
                 "{column:?} resolves to its own row, not the header row"
             );
         }
@@ -515,7 +625,11 @@ mod tests {
 
     #[test]
     fn every_name_round_trips() {
-        for name in Column::names().chain(["header:X-Mailer"]) {
+        for name in Column::names().chain([
+            "header:X-Mailer",
+            "header:X-Mailer:addresses",
+            "header:X-Mailer:utc_offset",
+        ]) {
             let column = Column::from_name(name)
                 .expect("every catalogued name and a header name parse back to a column");
             assert_eq!(column.name(), name, "name of {column:?}");

@@ -5,7 +5,7 @@ use mboxturbo::message::{
     Timestamp,
 };
 use mboxturbo::narrowing::{DateBounds, Narrowed, Narrowing, Selection};
-use mboxturbo::pipeline::{Compression, OwnedRecordBatchReader, Pipeline};
+use mboxturbo::pipeline::{Column, Compression, HeaderReading, OwnedRecordBatchReader, Pipeline};
 use mboxturbo::sink::{
     CsvExporter, Destination, DestinationKind, DestinationSink, EmlExporter, ExportSummary,
     FormulaEscaping, IpcExporter, JsonlExporter, MboxExporter, Overwrite, ParquetExporter, Staged,
@@ -60,7 +60,9 @@ mod tests {
     fn pipeline_items() -> Vec<(&'static str, &'static str, &'static str)> {
         vec![
             item!(OwnedRecordBatchReader, ::mboxturbo::OwnedRecordBatchReader),
+            item!(Column, ::mboxturbo::Column),
             item!(Compression, ::mboxturbo::Compression),
+            item!(HeaderReading, ::mboxturbo::HeaderReading),
             item!(Pipeline, ::mboxturbo::Pipeline),
         ]
     }

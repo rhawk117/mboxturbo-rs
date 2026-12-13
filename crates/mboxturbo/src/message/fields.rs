@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
 
-use mail_parser::{AddressList, HeaderForm, HeaderName, MessageParser, MessagePart};
+use mail_parser::{AddressList, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue};
 use mboxturbo_headers::parse_date;
 
 use crate::message::{Address, Attachment, Timestamp};
@@ -12,7 +12,7 @@ pub(crate) static FULL_PARSER: LazyLock<MessageParser> =
 
 const SEPARATOR: &[u8] = b"From ";
 
-const DATE_NAME: &[u8; 5] = b"date:";
+const DATE_NAME: &str = "date";
 
 pub(crate) type Mail<'text> = mail_parser::Message<'text>;
 
@@ -79,10 +79,14 @@ pub(crate) fn strip_line_break(raw: &[u8]) -> &[u8] {
 }
 
 pub(crate) fn date(message: &[u8]) -> Option<Timestamp> {
+    header_date(message, DATE_NAME)
+}
+
+pub(crate) fn header_date(message: &[u8], name: &str) -> Option<Timestamp> {
     let mut rest = message;
     let mut last = None;
     while let Some((header, remainder)) = next_header(rest) {
-        if let Some(value) = date_value(header) {
+        if let Some(value) = named_value(header, name) {
             last = Some(value);
         }
         rest = remainder;
@@ -96,10 +100,19 @@ pub(crate) fn date(message: &[u8]) -> Option<Timestamp> {
     })
 }
 
-fn date_value(header: &[u8]) -> Option<Cow<'_, str>> {
-    let (name, value) = header.split_at_checked(DATE_NAME.len())?;
-    name.eq_ignore_ascii_case(DATE_NAME)
+fn named_value<'header>(header: &'header [u8], name: &str) -> Option<Cow<'header, str>> {
+    let (found, value) = header.split_at_checked(name.len().checked_add(1)?)?;
+    let (colon, found_name) = found.split_last()?;
+    (*colon == b':' && found_name.eq_ignore_ascii_case(name.as_bytes()))
         .then(|| unfold(String::from_utf8_lossy(value)))
+}
+
+pub(crate) fn reparsed<'mail>(
+    mail: &'mail Mail<'mail>,
+    name: &str,
+    form: HeaderForm,
+) -> Option<ParsedValue<'mail>> {
+    mail.headers().get(name).map(|header| header.parse_as(form))
 }
 
 fn line_end(bytes: &[u8]) -> usize {

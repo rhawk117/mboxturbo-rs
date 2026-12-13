@@ -10,6 +10,7 @@ mod pipeline {
     use std::fs::{self, File};
     use std::ops::Range;
     use std::path::{Path, PathBuf};
+    use std::slice;
     use std::sync::Arc;
 
     use arrow_array::cast::AsArray as _;
@@ -17,6 +18,7 @@ mod pipeline {
         Int8Type, Int32Type, TimestampMicrosecondType, UInt8Type, UInt64Type,
     };
     use arrow_array::{Array as _, RecordBatch, StructArray};
+    use arrow_schema::DataType;
     use mail_parser::MessageParser;
     use mboxturbo::{
         Column, Compression, Destination, Export, Mailbox, MboxTurboError, OwnedRecordBatchReader,
@@ -51,6 +53,17 @@ Content-Transfer-Encoding: base64\n\
 \n\
 AAEC\n\
 --B--\n";
+
+    const READING_PAIRS: [(&str, &str, &str); 8] = [
+        ("from", "addresses", "from"),
+        ("to", "addresses", "to"),
+        ("cc", "addresses", "cc"),
+        ("reply-to", "addresses", "reply_to"),
+        ("subject", "text", "subject"),
+        ("message-id", "message_id", "message_id"),
+        ("date", "date", "date"),
+        ("date", "utc_offset", "date_offset_minutes"),
+    ];
 
     const DATE_MIX: [&str; 10] = [
         "Date: Mon, 01 Jan 2024 12:00:00 +0000\n",
@@ -313,7 +326,7 @@ body\n";
         let (fixture, batch) = header_batch(&[Column::Raw]);
         assert_eq!(
             batch.schema().field(0).data_type(),
-            &arrow_schema::DataType::LargeBinary,
+            &DataType::LargeBinary,
             "raw uses 64-bit offsets"
         );
         let cells = batch.column(0).as_binary::<i64>();
@@ -1549,6 +1562,176 @@ body\n",
                 0,
                 "column {column} is empty for a bare message"
             );
+        }
+    }
+
+    fn header_as(name: &str, reading: &str) -> Column {
+        Column::from_name(&format!("header:{name}:{reading}"))
+            .expect("a header reading name parses")
+    }
+
+    fn header_line() -> impl Strategy<Value = String> {
+        let names = prop::sample::select(vec![
+            "From",
+            "to",
+            "CC",
+            "Reply-To",
+            "SUBJECT",
+            "Message-ID",
+            "date",
+            "X-Other",
+        ]);
+        let values = prop_oneof![
+            "[ -~]{0,30}",
+            Just(" =?UTF-8?Q?caf=C3=A9?= <a@b.example>".to_owned()),
+            Just(" Mon, 01 Jan 2024 12:00:00 -0500".to_owned()),
+            Just(" <id1@x> <id2@y>".to_owned()),
+            Just(" A <a@x.org>, \"B, C\" <b@y.org>,\n c@z.org".to_owned()),
+            Just(" =?UTF-8?B?w6k=?=\n =?UTF-8?Q?x?=".to_owned()),
+        ];
+        (names, values).prop_map(|(name, value)| format!("{name}:{value}\n"))
+    }
+
+    fn arbitrary_mbox() -> impl Strategy<Value = String> {
+        let message = prop::collection::vec(header_line(), 0..9).prop_map(|lines| {
+            format!(
+                "From x Mon Jan  1 00:00:00 2024\n{}\nbody\n\n",
+                lines.concat()
+            )
+        });
+        prop::collection::vec(message, 1..4).prop_map(|messages| messages.concat())
+    }
+
+    fn first_batch(fixture: &Fixture, columns: &[Column]) -> RecordBatch {
+        fixture
+            .batches(columns, 8)
+            .into_iter()
+            .next()
+            .expect("at most three messages fit one batch of eight")
+    }
+
+    #[test]
+    fn a_header_reading_has_its_own_arrow_name_and_type() {
+        let columns = [
+            (
+                header_as("X-Tag", "text"),
+                "header:X-Tag:text",
+                DataType::Utf8,
+            ),
+            (
+                header_as("X-Tag", "utc_offset"),
+                "header:X-Tag:utc_offset",
+                DataType::Int32,
+            ),
+        ];
+        let pipeline = Pipeline::new(columns.iter().map(|entry| entry.0.clone()).collect(), 1);
+        let schema = pipeline.schema();
+        for (position, (column, name, data_type)) in columns.iter().enumerate() {
+            assert_eq!(
+                column.name(),
+                *name,
+                "the column name is header:<Name>:<reading>"
+            );
+            assert_eq!(
+                schema.field(position).data_type(),
+                data_type,
+                "{name} has its reading's Arrow type"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_header_reading_is_an_unknown_column() {
+        assert_eq!(
+            Column::from_name("header:X-Tag:colour"),
+            None,
+            "an unknown reading after the colon is an unknown column"
+        );
+    }
+
+    #[test]
+    fn header_readings_are_in_no_default_and_need_no_body() {
+        let column = header_as("X-Tag", "addresses");
+        assert!(!column.needs_body(), "a reading parses headers only");
+        assert!(
+            !Column::defaults().contains(&column),
+            "a reading is in none of the defaults"
+        );
+    }
+
+    #[test]
+    fn two_readings_of_a_custom_header_do_not_disturb_each_other() {
+        let fixture = Fixture::with(
+            "From x Mon Jan  1 00:00:00 2024\nX-Tag: Jane <jane@example.com>\n\
+             X-Tag: <id@x.example>\n\nbody\n",
+        );
+        let alone_addresses = first_batch(&fixture, &[header_as("x-tag", "addresses")]);
+        let alone_ids = first_batch(&fixture, &[header_as("x-tag", "message_id")]);
+        let together = first_batch(
+            &fixture,
+            &[
+                header_as("x-tag", "addresses"),
+                header_as("x-tag", "message_id"),
+                header_as("x-tag", "text"),
+            ],
+        );
+        assert_eq!(
+            together.column(0).as_ref(),
+            alone_addresses.column(0).as_ref(),
+            "the address reading is the same beside a message-id reading"
+        );
+        assert_eq!(
+            together.column(1).as_ref(),
+            alone_ids.column(0).as_ref(),
+            "the message-id reading is the same beside an address reading"
+        );
+        assert_eq!(
+            together.column(1).as_string::<i32>().value(0),
+            "id@x.example",
+            "the last X-Tag header supplies the message id"
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn header_readings_equal_the_standard_columns(mbox in arbitrary_mbox()) {
+            let fixture = Fixture::with(&mbox);
+            for (name, reading, existing) in READING_PAIRS {
+                let column = Column::from_name(existing).expect("a standard column name parses");
+                let batch = first_batch(&fixture, &[column, header_as(name, reading)]);
+                prop_assert_eq!(
+                    batch.column(0).as_ref(),
+                    batch.column(1).as_ref(),
+                    "header:{}:{} equals {}", name, reading, existing
+                );
+            }
+        }
+
+        #[test]
+        fn header_readings_beside_other_columns_equal_each_alone(mbox in arbitrary_mbox()) {
+            let fixture = Fixture::with(&mbox);
+            let selection = [
+                header_as("from", "addresses"),
+                header_as("from", "text"),
+                header_as("subject", "text"),
+                header_as("subject", "message_id"),
+                Column::From,
+                Column::Subject,
+                Column::Text,
+                header_as("date", "date"),
+                header_as("date", "utc_offset"),
+            ];
+            let together = first_batch(&fixture, &selection);
+            for (position, column) in selection.iter().enumerate() {
+                let alone = first_batch(&fixture, slice::from_ref(column));
+                prop_assert_eq!(
+                    together.column(position).as_ref(),
+                    alone.column(0).as_ref(),
+                    "{} is the same in a shared selection", column.name()
+                );
+            }
         }
     }
 
