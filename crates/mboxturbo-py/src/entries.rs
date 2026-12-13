@@ -15,6 +15,9 @@ use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
 use crate::entry::{AttachmentLoad, ReadEntry};
 use crate::mailbox::{Cursor, Shared, lookup_failed};
 
+// Waking the rayon pool costs more than reading a short batch on the calling thread.
+const PARALLEL_ROWS: usize = 256;
+
 #[derive(Clone, Debug)]
 struct Kept {
     mailbox: Shared,
@@ -59,6 +62,9 @@ impl Kept {
     }
 
     fn read_rows(&self, rows: Range<usize>, load: AttachmentLoad) -> PyResult<Vec<ReadEntry>> {
+        if rows.len() < PARALLEL_ROWS {
+            return rows.map(|row| self.read(row, load)).collect();
+        }
         rows.into_par_iter()
             .map(|row| self.read(row, load))
             .collect()
