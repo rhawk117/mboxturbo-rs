@@ -156,12 +156,6 @@ impl<'mailbox> MboxMessage<'mailbox> {
             .flat_map(move |mail| fields::header_values(mail, name))
     }
 
-    /// Copies the raw bytes and decodes the headers into an entry that outlives the mailbox.
-    #[must_use]
-    pub fn to_entry(&self) -> MboxEntry {
-        MboxEntry::new(self)
-    }
-
     /// HTML bodies; a text-only message yields its text converted to HTML.
     pub fn html_bodies(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.whole().into_iter().flat_map(fields::html_bodies)
@@ -215,6 +209,12 @@ impl<'mailbox> MboxMessage<'mailbox> {
     /// Every address in `To:`.
     pub fn to(&self) -> impl Iterator<Item = Address<'_>> {
         fields::addresses(self.head().and_then(mail_parser::Message::to))
+    }
+
+    /// Copies the raw bytes and decodes the headers into an entry that outlives the mailbox.
+    #[must_use]
+    pub fn to_entry(&self) -> MboxEntry {
+        MboxEntry::new(self)
     }
 
     fn whole(&self) -> Option<&Mail<'mailbox>> {

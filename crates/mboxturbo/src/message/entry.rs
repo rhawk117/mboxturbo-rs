@@ -16,10 +16,6 @@ use super::{Address, MboxMessage, Timestamp};
 /// the mailbox is dropped. Two entries are equal, and hash alike, when their raw bytes are equal,
 /// whatever their positions or headers.
 #[derive(Debug)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "MboxEntry is the frozen public name; the module stays entry"
-)]
 pub struct MboxEntry {
     body: MessageBody,
     headers: MessageHeaders,
@@ -72,7 +68,10 @@ impl PartialEq for MboxEntry {
 impl Eq for MboxEntry {}
 
 impl Hash for MboxEntry {
-    fn hash<H: Hasher>(&self, state: &mut H) {
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: Hasher,
+    {
         self.raw.hash(state);
     }
 }
@@ -232,7 +231,7 @@ fn own_all(list: Option<AddressList<'_>>) -> Box<[OwnedAddress]> {
 fn read_fields(mail: &Mail<'_>) -> (Box<str>, Box<[Field]>) {
     let mut text = String::new();
     let mut spans = Vec::new();
-    for header in mail.headers().iter() {
+    for header in mail.headers() {
         let start = text.len();
         text.push_str(header.raw_name());
         let split = text.len();

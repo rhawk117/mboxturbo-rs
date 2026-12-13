@@ -2,373 +2,392 @@
 
 mod fragments;
 
-use std::borrow::Cow;
-use std::collections::hash_map::DefaultHasher;
-use std::fs;
-use std::hash::{Hash, Hasher};
-use std::path::Path;
+#[cfg(test)]
+mod entry {
+    use std::borrow::Cow;
+    use std::collections::hash_map::DefaultHasher;
+    use std::fs;
+    use std::hash::{Hash as _, Hasher as _};
+    use std::path::Path;
 
-use mboxturbo::message::MboxEntry;
-use mboxturbo::{Mailbox, MboxMessage, MboxTurboError};
-use proptest::prelude::*;
-use tempfile::TempDir;
+    use mboxturbo::message::{Address, MboxEntry};
+    use mboxturbo::{Mailbox, MboxMessage, MboxTurboError};
+    use proptest::prelude::*;
+    use tempfile::TempDir;
 
-use crate::fragments::hostile_fragments;
+    use crate::fragments::hostile_fragments;
 
-const NAMES: [&str; 8] = [
-    "subject",
-    "SUBJECT",
-    "From",
-    "received",
-    "x.trace",
-    "Message-ID",
-    "date",
-    "Content-Type",
-];
+    const NAMES: [&str; 8] = [
+        "subject",
+        "SUBJECT",
+        "From",
+        "received",
+        "x.trace",
+        "Message-ID",
+        "date",
+        "Content-Type",
+    ];
 
-const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+    const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
 Received: from a\n by b\nSubject: kept\nReply-To: Ann <ann@example.com>, bob@example.com\n\
 received: from c\nTo: Cy <cy@example.com>\nDate: Mon, 01 Jan 2024 12:00:00 +1300\n\nbody\n";
 
-fn open(contents: &[u8]) -> (TempDir, Mailbox) {
-    let directory =
-        tempfile::tempdir().expect("a temporary directory can be created for the fixture mbox");
-    let path = directory.path().join("entry.mbox");
-    fs::write(&path, contents).expect("the fixture bytes are written to the mbox");
-    let mailbox = open_mailbox(&path).expect("the fixture mbox opens");
-    (directory, mailbox)
-}
+    const TEXT_ONLY: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Subject: t\nContent-Type: text/plain\n\nplain & simple\n";
 
-fn first_entry(contents: &[u8]) -> MboxEntry {
-    let (_directory, mailbox) = open(contents);
-    mailbox
-        .message(0)
-        .expect("the fixture mbox holds a message at position 0")
-        .to_entry()
-}
+    const HTML_ONLY: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Subject: h\nContent-Type: text/html\n\n<p>hello</p>\n";
 
-fn hash_of(entry: &MboxEntry) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    entry.hash(&mut hasher);
-    hasher.finish()
-}
+    const ALTERNATIVE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/alternative; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nplain\n\
+--B\nContent-Type: text/html\n\n<p>rich</p>\n--B--\n";
 
-fn addresses_of<'a>(
-    addresses: impl Iterator<Item = mboxturbo::message::Address<'a>>,
-) -> Vec<(Option<String>, Option<String>)> {
-    addresses
-        .map(|address| {
-            (
-                address.email.map(str::to_owned),
-                address.name.map(str::to_owned),
-            )
-        })
-        .collect()
-}
+    type EmailAndName = (Option<String>, Option<String>);
 
-fn entry_agrees_with(message: &MboxMessage<'_>) -> Result<(), TestCaseError> {
-    let entry = message.to_entry();
-    let headers = entry.headers();
-    prop_assert_eq!(headers.subject(), message.subject(), "same subject");
-    prop_assert_eq!(
-        headers.message_id(),
-        message.message_id(),
-        "same message id"
-    );
-    prop_assert_eq!(headers.date(), message.date(), "same date");
-    prop_assert_eq!(
-        addresses_of(headers.from()),
-        addresses_of(message.from()),
-        "same From addresses"
-    );
-    prop_assert_eq!(
-        addresses_of(headers.to()),
-        addresses_of(message.to()),
-        "same To addresses"
-    );
-    prop_assert_eq!(
-        addresses_of(headers.cc()),
-        addresses_of(message.cc()),
-        "same Cc addresses"
-    );
-    Ok(())
-}
+    fn open(contents: &[u8]) -> (TempDir, Mailbox) {
+        let directory =
+            tempfile::tempdir().expect("a temporary directory can be created for the fixture mbox");
+        let path = directory.path().join("entry.mbox");
+        fs::write(&path, contents).expect("the fixture bytes are written to the mbox");
+        let mailbox = open_mailbox(&path).expect("the fixture mbox opens");
+        (directory, mailbox)
+    }
 
-fn lookup_agrees_with(message: &MboxMessage<'_>) -> Result<(), TestCaseError> {
-    let entry = message.to_entry();
-    for name in NAMES {
-        let first = message.header(name);
+    fn first_entry(contents: &[u8]) -> MboxEntry {
+        let (_directory, mailbox) = open(contents);
+        mailbox
+            .message(0)
+            .expect("the fixture mbox holds a message at position 0")
+            .to_entry()
+    }
+
+    fn hash_of(entry: &MboxEntry) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        entry.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn addresses_of<'message>(
+        addresses: impl Iterator<Item = Address<'message>>,
+    ) -> Vec<EmailAndName> {
+        addresses
+            .map(|address| {
+                (
+                    address.email.map(str::to_owned),
+                    address.name.map(str::to_owned),
+                )
+            })
+            .collect()
+    }
+
+    fn entry_agrees_with(message: &MboxMessage<'_>) -> Result<(), TestCaseError> {
+        let entry = message.to_entry();
+        let headers = entry.headers();
+        prop_assert_eq!(headers.subject(), message.subject(), "same subject");
         prop_assert_eq!(
-            entry.headers().get(name),
-            first.as_deref(),
-            "same first value for {}",
-            name
+            headers.message_id(),
+            message.message_id(),
+            "same message id"
         );
-        prop_assert!(
-            entry.headers().get_all(name).eq(message
-                .header_values(name)
-                .collect::<Vec<_>>()
-                .iter()
-                .map(AsRef::as_ref)),
-            "same values in the same order for {}",
-            name
+        prop_assert_eq!(headers.date(), message.date(), "same date");
+        prop_assert_eq!(
+            addresses_of(headers.from()),
+            addresses_of(message.from()),
+            "same From addresses"
         );
-    }
-    Ok(())
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
-
-    #[test]
-    fn envelope_and_addresses_equal_the_messages_on_any_input(contents in hostile_fragments()) {
-        let (_directory, mailbox) = open(&contents);
-        for position in 0..mailbox.len() {
-            let message = mailbox.message(position).expect("a position below len() is indexed");
-            entry_agrees_with(&message)?;
-        }
+        prop_assert_eq!(
+            addresses_of(headers.to()),
+            addresses_of(message.to()),
+            "same To addresses"
+        );
+        prop_assert_eq!(
+            addresses_of(headers.cc()),
+            addresses_of(message.cc()),
+            "same Cc addresses"
+        );
+        Ok(())
     }
 
-    #[test]
-    fn header_lookup_in_any_case_equals_the_messages_on_any_input(contents in hostile_fragments()) {
-        let (_directory, mailbox) = open(&contents);
-        for position in 0..mailbox.len() {
-            let message = mailbox.message(position).expect("a position below len() is indexed");
-            lookup_agrees_with(&message)?;
-        }
-    }
-
-    #[test]
-    fn fields_list_every_header_the_message_reports_in_file_order(contents in hostile_fragments()) {
-        let (_directory, mailbox) = open(&contents);
-        for position in 0..mailbox.len() {
-            let message = mailbox.message(position).expect("a position below len() is indexed");
-            let entry = message.to_entry();
-            let mut names: Vec<&str> = entry.headers().fields().map(|(name, _)| name).collect();
-            names.sort_by_key(|name| name.to_ascii_lowercase());
-            names.dedup_by_key(|name| name.to_ascii_lowercase());
-            for name in names {
-                let listed: Vec<&str> = entry
-                    .headers()
-                    .fields()
-                    .filter(|(written, _)| written.eq_ignore_ascii_case(name))
-                    .map(|(_, value)| value)
-                    .collect();
-                let reported: Vec<String> = message
+    fn lookup_agrees_with(message: &MboxMessage<'_>) -> Result<(), TestCaseError> {
+        let entry = message.to_entry();
+        for name in NAMES {
+            let first = message.header(name);
+            prop_assert_eq!(
+                entry.headers().get(name),
+                first.as_deref(),
+                "same first value for {}",
+                name
+            );
+            prop_assert!(
+                entry.headers().get_all(name).eq(message
                     .header_values(name)
-                    .map(Cow::into_owned)
-                    .collect();
-                prop_assert_eq!(
-                    listed,
-                    reported,
-                    "the listed values of {} are the message's, in order, none missing",
-                    name
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .map(AsRef::as_ref)),
+                "same values in the same order for {}",
+                name
+            );
+        }
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn envelope_and_addresses_equal_the_messages_on_any_input(
+            contents in hostile_fragments()
+        ) {
+            let (_directory, mailbox) = open(&contents);
+            for position in 0..mailbox.len() {
+                let message = mailbox.message(position).expect("a position below len() is indexed");
+                entry_agrees_with(&message)?;
+            }
+        }
+
+        #[test]
+        fn header_lookup_in_any_case_equals_the_messages_on_any_input(
+            contents in hostile_fragments()
+        ) {
+            let (_directory, mailbox) = open(&contents);
+            for position in 0..mailbox.len() {
+                let message = mailbox.message(position).expect("a position below len() is indexed");
+                lookup_agrees_with(&message)?;
+            }
+        }
+
+        #[test]
+        fn fields_list_every_header_the_message_reports_in_file_order(
+            contents in hostile_fragments()
+        ) {
+            let (_directory, mailbox) = open(&contents);
+            for position in 0..mailbox.len() {
+                let message = mailbox.message(position).expect("a position below len() is indexed");
+                let entry = message.to_entry();
+                let mut names: Vec<&str> = entry.headers().fields().map(|(name, _)| name).collect();
+                names.sort_by_key(|name| name.to_ascii_lowercase());
+                names.dedup_by_key(|name| name.to_ascii_lowercase());
+                for name in names {
+                    let listed: Vec<&str> = entry
+                        .headers()
+                        .fields()
+                        .filter(|(written, _)| written.eq_ignore_ascii_case(name))
+                        .map(|(_, value)| value)
+                        .collect();
+                    let reported: Vec<String> = message
+                        .header_values(name)
+                        .map(Cow::into_owned)
+                        .collect();
+                    prop_assert_eq!(
+                        listed,
+                        reported,
+                        "the listed values of {} are the message's, in order, none missing",
+                        name
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn bodies_and_the_parse_flag_equal_the_messages_on_any_input(
+            contents in hostile_fragments()
+        ) {
+            let (_directory, mailbox) = open(&contents);
+            for position in 0..mailbox.len() {
+                let message = mailbox.message(position).expect("a position below len() is indexed");
+                let entry = message.to_entry();
+                prop_assert_eq!(entry.body().is_parsed(), message.parse(), "same parse flag");
+                prop_assert!(
+                    entry.body().text_bodies().eq(message.text_bodies()),
+                    "same text bodies in the same order"
                 );
+                prop_assert!(
+                    entry.body().html_bodies().eq(message.html_bodies()),
+                    "same HTML bodies in the same order"
+                );
+            }
+        }
+
+        #[test]
+        fn the_raw_bytes_of_an_entry_are_the_messages_on_any_input(
+            contents in hostile_fragments()
+        ) {
+            let (_directory, mailbox) = open(&contents);
+            for position in 0..mailbox.len() {
+                let message = mailbox.message(position).expect("a position below len() is indexed");
+                let entry = message.to_entry();
+                prop_assert_eq!(entry.raw_bytes(), message.raw(), "same raw bytes");
+                prop_assert_eq!(entry.position(), position, "same position");
             }
         }
     }
 
+    fn bodies_agree(contents: &[u8]) {
+        let (_directory, mailbox) = open(contents);
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let entry = message.to_entry();
+        assert!(entry.body().is_parsed(), "the fixture parses");
+        assert!(
+            entry.body().text_bodies().eq(message.text_bodies()),
+            "same text bodies"
+        );
+        assert!(
+            entry.body().html_bodies().eq(message.html_bodies()),
+            "same HTML bodies"
+        );
+    }
+
     #[test]
-    fn bodies_and_the_parse_flag_equal_the_messages_on_any_input(contents in hostile_fragments()) {
-        let (_directory, mailbox) = open(&contents);
-        for position in 0..mailbox.len() {
-            let message = mailbox.message(position).expect("a position below len() is indexed");
-            let entry = message.to_entry();
-            prop_assert_eq!(entry.body().is_parsed(), message.parse(), "same parse flag");
-            prop_assert!(
-                entry.body().text_bodies().eq(message.text_bodies()),
-                "same text bodies in the same order"
-            );
-            prop_assert!(
-                entry.body().html_bodies().eq(message.html_bodies()),
-                "same HTML bodies in the same order"
-            );
+    fn text_only_html_only_and_alternative_bodies_equal_the_messages() {
+        for contents in [TEXT_ONLY, HTML_ONLY, ALTERNATIVE] {
+            bodies_agree(contents);
         }
     }
 
     #[test]
-    fn the_raw_bytes_of_an_entry_are_the_messages_on_any_input(contents in hostile_fragments()) {
-        let (_directory, mailbox) = open(&contents);
-        for position in 0..mailbox.len() {
-            let message = mailbox.message(position).expect("a position below len() is indexed");
-            let entry = message.to_entry();
-            prop_assert_eq!(entry.raw_bytes(), message.raw(), "same raw bytes");
-            prop_assert_eq!(entry.position(), position, "same position");
-        }
-    }
-}
-
-const TEXT_ONLY: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
-Subject: t\nContent-Type: text/plain\n\nplain & simple\n";
-
-const HTML_ONLY: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
-Subject: h\nContent-Type: text/html\n\n<p>hello</p>\n";
-
-const ALTERNATIVE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
-Content-Type: multipart/alternative; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n\nplain\n\
---B\nContent-Type: text/html\n\n<p>rich</p>\n--B--\n";
-
-fn bodies_agree(contents: &[u8]) {
-    let (_directory, mailbox) = open(contents);
-    let message = mailbox.message(0).expect("the fixture holds a message");
-    let entry = message.to_entry();
-    assert!(entry.body().is_parsed(), "the fixture parses");
-    assert!(
-        entry.body().text_bodies().eq(message.text_bodies()),
-        "same text bodies"
-    );
-    assert!(
-        entry.body().html_bodies().eq(message.html_bodies()),
-        "same HTML bodies"
-    );
-}
-
-#[test]
-fn text_only_html_only_and_alternative_bodies_equal_the_messages() {
-    for contents in [TEXT_ONLY, HTML_ONLY, ALTERNATIVE] {
-        bodies_agree(contents);
-    }
-}
-
-#[test]
-fn a_body_in_one_version_is_borrowed_there_and_converted_in_the_other() {
-    let text_only = first_entry(TEXT_ONLY);
-    assert!(
-        text_only
-            .body()
-            .text_bodies()
-            .all(|body| matches!(body, Cow::Borrowed(_))),
-        "a text part is read as stored"
-    );
-    assert!(
-        text_only.body().html_bodies().count() == 1
-            && text_only
+    fn a_body_in_one_version_is_borrowed_there_and_converted_in_the_other() {
+        let text_only = first_entry(TEXT_ONLY);
+        assert!(
+            text_only
                 .body()
-                .html_bodies()
+                .text_bodies()
+                .all(|body| matches!(body, Cow::Borrowed(_))),
+            "a text part is read as stored"
+        );
+        assert!(
+            text_only.body().html_bodies().count() == 1
+                && text_only
+                    .body()
+                    .html_bodies()
+                    .all(|body| matches!(body, Cow::Owned(_))),
+            "a text part is converted to HTML on each read"
+        );
+    }
+
+    #[test]
+    fn an_html_only_body_is_converted_and_a_two_version_body_is_read_as_stored() {
+        let html_only = first_entry(HTML_ONLY);
+        assert!(
+            html_only
+                .body()
+                .text_bodies()
                 .all(|body| matches!(body, Cow::Owned(_))),
-        "a text part is converted to HTML on each read"
-    );
-    let html_only = first_entry(HTML_ONLY);
-    assert!(
-        html_only
-            .body()
-            .text_bodies()
-            .all(|body| matches!(body, Cow::Owned(_))),
-        "an HTML part is converted to text on each read"
-    );
-    let both = first_entry(ALTERNATIVE);
-    assert!(
-        both.body()
-            .text_bodies()
-            .chain(both.body().html_bodies())
-            .all(|body| matches!(body, Cow::Borrowed(_))),
-        "each version of a two-version message is read as stored"
-    );
-}
+            "an HTML part is converted to text on each read"
+        );
+        let both = first_entry(ALTERNATIVE);
+        assert!(
+            both.body()
+                .text_bodies()
+                .chain(both.body().html_bodies())
+                .all(|body| matches!(body, Cow::Borrowed(_))),
+            "each version of a two-version message is read as stored"
+        );
+    }
 
-#[test]
-fn an_entry_still_answers_after_its_mailbox_is_dropped() {
-    let (directory, mailbox) = open(MESSAGE);
-    let entry = mailbox
-        .message(0)
-        .expect("the fixture holds a message")
-        .to_entry();
-    drop(mailbox);
-    drop(directory);
-    assert_eq!(entry.position(), 0, "the position is kept");
-    assert_eq!(
-        entry.raw_bytes(),
-        MESSAGE,
-        "the raw bytes include the separator line"
-    );
-    assert_eq!(
-        entry.headers().subject(),
-        Some("kept"),
-        "the subject is kept"
-    );
-}
+    #[test]
+    fn an_entry_still_answers_after_its_mailbox_is_dropped() {
+        let (directory, mailbox) = open(MESSAGE);
+        let entry = mailbox
+            .message(0)
+            .expect("the fixture holds a message")
+            .to_entry();
+        drop(mailbox);
+        drop(directory);
+        assert_eq!(entry.position(), 0, "the position is kept");
+        assert_eq!(
+            entry.raw_bytes(),
+            MESSAGE,
+            "the raw bytes include the separator line"
+        );
+        assert_eq!(
+            entry.headers().subject(),
+            Some("kept"),
+            "the subject is kept"
+        );
+    }
 
-#[test]
-fn fields_keep_file_order_repeats_names_as_written_and_unfolded_values() {
-    let entry = first_entry(MESSAGE);
-    let fields: Vec<(&str, &str)> = entry.headers().fields().collect();
-    assert_eq!(
-        fields,
-        [
-            ("Received", "from a by b"),
-            ("Subject", "kept"),
-            ("Reply-To", "Ann <ann@example.com>, bob@example.com"),
-            ("received", "from c"),
-            ("To", "Cy <cy@example.com>"),
-            ("Date", "Mon, 01 Jan 2024 12:00:00 +1300"),
-        ],
-        "every header appears once, in file order, with its own spelling"
-    );
-}
+    #[test]
+    fn fields_keep_file_order_repeats_names_as_written_and_unfolded_values() {
+        let entry = first_entry(MESSAGE);
+        let fields: Vec<(&str, &str)> = entry.headers().fields().collect();
+        assert_eq!(
+            fields,
+            [
+                ("Received", "from a by b"),
+                ("Subject", "kept"),
+                ("Reply-To", "Ann <ann@example.com>, bob@example.com"),
+                ("received", "from c"),
+                ("To", "Cy <cy@example.com>"),
+                ("Date", "Mon, 01 Jan 2024 12:00:00 +1300"),
+            ],
+            "every header appears once, in file order, with its own spelling"
+        );
+    }
 
-#[test]
-fn get_all_finds_repeated_headers_in_any_case() {
-    let entry = first_entry(MESSAGE);
-    let values: Vec<&str> = entry.headers().get_all("RECEIVED").collect();
-    assert_eq!(
-        values,
-        ["from a by b", "from c"],
-        "both Received lines, in order"
-    );
-}
+    #[test]
+    fn get_all_finds_repeated_headers_in_any_case() {
+        let entry = first_entry(MESSAGE);
+        let values: Vec<&str> = entry.headers().get_all("RECEIVED").collect();
+        assert_eq!(
+            values,
+            ["from a by b", "from c"],
+            "both Received lines, in order"
+        );
+    }
 
-#[test]
-fn reply_to_addresses_are_available() {
-    let entry = first_entry(MESSAGE);
-    assert_eq!(
-        addresses_of(entry.headers().reply_to()),
-        [
-            (Some("ann@example.com".to_owned()), Some("Ann".to_owned())),
-            (Some("bob@example.com".to_owned()), None),
-        ],
-        "both Reply-To mailboxes are listed"
-    );
-}
+    #[test]
+    fn reply_to_addresses_are_available() {
+        let entry = first_entry(MESSAGE);
+        assert_eq!(
+            addresses_of(entry.headers().reply_to()),
+            [
+                (Some("ann@example.com".to_owned()), Some("Ann".to_owned())),
+                (Some("bob@example.com".to_owned()), None),
+            ],
+            "both Reply-To mailboxes are listed"
+        );
+    }
 
-#[test]
-fn entries_with_the_same_raw_bytes_are_equal_and_hash_alike_at_different_positions() {
-    let mut twice = MESSAGE.to_vec();
-    twice.extend_from_slice(MESSAGE);
-    let (_directory, mailbox) = open(&twice);
-    let first = mailbox.message(0).expect("first message").to_entry();
-    let second = mailbox.message(1).expect("second message").to_entry();
-    assert_ne!(
-        first.position(),
-        second.position(),
-        "the copies sit at different positions"
-    );
-    assert_eq!(first, second, "equality ignores the position");
-    assert_eq!(
-        hash_of(&first),
-        hash_of(&second),
-        "the hash ignores the position"
-    );
-}
+    #[test]
+    fn entries_with_the_same_raw_bytes_are_equal_and_hash_alike_at_different_positions() {
+        let mut twice = MESSAGE.to_vec();
+        twice.extend_from_slice(MESSAGE);
+        let (_directory, mailbox) = open(&twice);
+        let first = mailbox.message(0).expect("first message").to_entry();
+        let second = mailbox.message(1).expect("second message").to_entry();
+        assert_ne!(
+            first.position(),
+            second.position(),
+            "the copies sit at different positions"
+        );
+        assert_eq!(first, second, "equality ignores the position");
+        assert_eq!(
+            hash_of(&first),
+            hash_of(&second),
+            "the hash ignores the position"
+        );
+    }
 
-#[test]
-fn entries_with_different_raw_bytes_differ() {
-    let other = first_entry(b"From a\nSubject: kept\n\nother\n");
-    let entry = first_entry(b"From a\nSubject: kept\n\nbody\n");
-    assert_ne!(
-        entry, other,
-        "the same headers over another body are another entry"
-    );
-}
+    #[test]
+    fn entries_with_different_raw_bytes_differ() {
+        let other = first_entry(b"From a\nSubject: kept\n\nother\n");
+        let entry = first_entry(b"From a\nSubject: kept\n\nbody\n");
+        assert_ne!(
+            entry, other,
+            "the same headers over another body are another entry"
+        );
+    }
 
-#[expect(
-    unsafe_code,
-    reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
-)]
-#[expect(
-    clippy::result_large_err,
-    reason = "the helper forwards the open error unchanged"
-)]
-fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
-    // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
-    unsafe { Mailbox::open(path) }
+    #[expect(
+        unsafe_code,
+        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
+    )]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the helper forwards the open error unchanged"
+    )]
+    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
+        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
+        unsafe { Mailbox::open(path) }
+    }
 }
