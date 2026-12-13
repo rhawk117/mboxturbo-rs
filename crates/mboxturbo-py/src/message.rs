@@ -38,6 +38,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 
+use crate::entry::EntryData;
 use crate::errors::MboxTurboError;
 use crate::mailbox::Shared;
 
@@ -52,7 +53,7 @@ pub(crate) struct PyMboxMessage {
     inner: Held,
 }
 
-/// A decoded attachment.
+/// One attachment of a message or an entry.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Attachment {
@@ -67,14 +68,12 @@ pub(crate) struct Attachment {
     is_inline: bool,
 }
 
-/// Which of an entry's two part lists a part is in.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PartList {
     Attachments,
     Inline,
 }
 
-/// A part's place in an entry: which list, and its index there.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PartSlot {
     index: usize,
@@ -87,12 +86,11 @@ impl PartSlot {
     }
 }
 
-/// Where an attachment's bytes come from.
 #[derive(Debug)]
 enum PartData {
     Decoded(Py<PyBytes>),
     InEntry {
-        entry: Arc<mboxturbo::MboxEntry>,
+        entry: Arc<EntryData>,
         slot: PartSlot,
     },
 }
@@ -102,7 +100,10 @@ impl Attachment {
         match &self.data {
             PartData::Decoded(bytes) => Ok(bytes.bind(py).clone()),
             PartData::InEntry { entry, slot } => {
-                let decoded = py.detach(|| part_data(entry, *slot));
+                if let Some(bytes) = entry.decoded_part(slot.list, slot.index) {
+                    return Ok(bytes.bind(py).clone());
+                }
+                let decoded = py.detach(|| part_data(entry.mail(), *slot));
                 decoded.map_or_else(
                     || {
                         Err(MboxTurboError::new_err(format!(
@@ -117,7 +118,7 @@ impl Attachment {
     }
 
     pub(crate) fn in_entry(
-        entry: &Arc<mboxturbo::MboxEntry>,
+        entry: &Arc<EntryData>,
         slot: PartSlot,
         part: &mboxturbo::EntryAttachment<'_>,
     ) -> Self {

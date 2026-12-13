@@ -8,7 +8,7 @@ mod methods;
 
 use pyo3::prelude::*;
 
-use crate::entry::PyMboxEntry;
+use crate::entry::{AttachmentLoad, ReadEntry};
 use crate::mailbox::{Cursor, Shared, lookup_failed};
 
 /// Every message of a mailbox as an ``MboxEntry``, in mailbox order. Each entry holds a full copy
@@ -17,12 +17,16 @@ use crate::mailbox::{Cursor, Shared, lookup_failed};
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct MboxEntries {
+    load: AttachmentLoad,
     mailbox: Shared,
 }
 
 impl MboxEntries {
     pub(crate) const fn new(mailbox: Shared) -> Self {
-        Self { mailbox }
+        Self {
+            load: AttachmentLoad::Lazy,
+            mailbox,
+        }
     }
 }
 
@@ -32,5 +36,17 @@ impl MboxEntries {
 #[derive(Debug)]
 pub(crate) struct EntryIterator {
     cursor: Cursor,
+    load: AttachmentLoad,
     mailbox: Shared,
+}
+
+/// Iterates lists of entries; safe to share between threads, each ``next`` claiming a distinct
+/// batch.
+#[pyclass(frozen, module = "mboxturbo")]
+#[derive(Debug)]
+pub(crate) struct EntryBatchIterator {
+    cursor: Cursor,
+    load: AttachmentLoad,
+    mailbox: Shared,
+    size: usize,
 }

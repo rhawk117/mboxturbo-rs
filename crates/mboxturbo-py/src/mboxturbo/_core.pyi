@@ -68,7 +68,7 @@ class Address:
 
 @final
 class Attachment:
-    """One decoded attachment of a message."""
+    """One attachment of a message or of an ``MboxEntry``."""
 
     @property
     def filename(self) -> str | None:
@@ -83,7 +83,10 @@ class Attachment:
         """The decoded bytes.
 
         An attachment of an ``MboxEntry`` decodes its bytes again on each read, so keep
-        them in a variable when you use them more than once.
+        them in a variable when you use them more than once. When the entry came from
+        ``MboxEntries.eager_load_attachments()``, every read returns the same ``bytes``
+        object, also across separate reads of ``MessageBody.attachments`` and
+        ``MessageBody.inline_parts``.
         """
 
     @property
@@ -366,6 +369,23 @@ class MboxEntries:
 
     def __iter__(self) -> Iterator[MboxEntry]:
         """Iterate every entry in file order."""
+
+    def batches(self, size: int) -> Iterator[list[MboxEntry]]:
+        """Iterate lists of ``size`` entries, the last one shorter.
+
+        Each ``next`` claims a distinct batch, so threads can share the iterator, and the
+        interpreter is released while a batch is read, so other threads run meanwhile.
+        ``ValueError`` when ``size`` is not positive.
+        """
+
+    def eager_load_attachments(self) -> MboxEntries:
+        """Return entries that decode every attachment and inline part as they are read.
+
+        This object is unchanged and stays lazy. The eager entries keep the decoded bytes
+        of every attachment in memory beside the raw mail, so they cost more memory; in
+        return, ``Attachment.data`` is the same ``bytes`` object on every read. Both
+        looping and ``batches`` decode ahead, in parallel for batches.
+        """
 
 @final
 class Column:

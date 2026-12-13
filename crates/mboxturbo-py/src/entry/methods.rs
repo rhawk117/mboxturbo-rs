@@ -12,13 +12,13 @@ impl PyMboxEntry {
     /// Whether ``other`` is an entry with the same raw bytes; ``NotImplemented`` for any other
     /// type.
     fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
-        self.inner == other.get().inner
+        self.inner.mail == other.get().inner.mail
     }
 
     /// A hash of the raw bytes, so equal entries hash alike.
     fn __hash__(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
-        self.inner.raw_bytes().hash(&mut hasher);
+        self.inner.mail.raw_bytes().hash(&mut hasher);
         hasher.finish()
     }
 
@@ -26,9 +26,9 @@ impl PyMboxEntry {
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         Ok(format!(
             "MboxEntry(position={}, subject={}, size={})",
-            self.inner.position(),
-            python_repr(py, self.inner.headers().subject())?,
-            self.inner.raw_bytes().len()
+            self.inner.mail.position(),
+            python_repr(py, self.inner.mail.headers().subject())?,
+            self.inner.mail.raw_bytes().len()
         ))
     }
 
@@ -49,13 +49,13 @@ impl PyMboxEntry {
     /// The zero-based position the message had in its mailbox. It plays no part in equality.
     #[getter]
     fn position(&self) -> usize {
-        self.inner.position()
+        self.inner.mail.position()
     }
 
     /// Raw bytes exactly as stored, including the mbox ``From `` separator line.
     #[getter]
     fn raw_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, self.inner.raw_bytes())
+        PyBytes::new(py, self.inner.mail.raw_bytes())
     }
 
     /// The same message parsed by the standard library, for code that needs ``EmailMessage``.

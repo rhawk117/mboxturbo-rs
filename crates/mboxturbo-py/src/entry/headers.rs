@@ -10,6 +10,7 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 use pyo3::types::PyDateTime;
 
+use crate::entry::EntryData;
 use crate::message::{Address, aware_datetime, python_repr};
 
 /// The decoded headers of one entry.
@@ -19,15 +20,15 @@ use crate::message::{Address, aware_datetime, python_repr};
 #[pyclass(frozen, module = "mboxturbo", name = "MessageHeaders")]
 #[derive(Debug)]
 pub(crate) struct PyMessageHeaders {
-    entry: Arc<mboxturbo::MboxEntry>,
+    entry: Arc<EntryData>,
 }
 
 impl PyMessageHeaders {
     fn headers(&self) -> &mboxturbo::MessageHeaders {
-        self.entry.headers()
+        self.entry.mail.headers()
     }
 
-    pub(super) const fn new(entry: Arc<mboxturbo::MboxEntry>) -> Self {
+    pub(super) const fn new(entry: Arc<EntryData>) -> Self {
         Self { entry }
     }
 }

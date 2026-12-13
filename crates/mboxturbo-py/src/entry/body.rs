@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use pyo3::prelude::*;
 
+use crate::entry::EntryData;
 use crate::message::{Attachment, PartList, PartSlot};
 
 /// The decoded bodies of one entry.
@@ -12,15 +13,15 @@ use crate::message::{Attachment, PartList, PartSlot};
 #[pyclass(frozen, module = "mboxturbo", name = "MessageBody")]
 #[derive(Debug)]
 pub(crate) struct PyMessageBody {
-    entry: Arc<mboxturbo::MboxEntry>,
+    entry: Arc<EntryData>,
 }
 
 impl PyMessageBody {
     fn body(&self) -> &mboxturbo::MessageBody {
-        self.entry.body()
+        self.entry.mail.body()
     }
 
-    pub(super) const fn new(entry: Arc<mboxturbo::MboxEntry>) -> Self {
+    pub(super) const fn new(entry: Arc<EntryData>) -> Self {
         Self { entry }
     }
 
@@ -58,7 +59,7 @@ impl PyMessageBody {
     /// Every attachment. Each one decodes its bytes when ``data`` is read.
     #[getter]
     fn attachments(&self) -> Vec<Attachment> {
-        self.parts(PartList::Attachments, self.entry.attachments())
+        self.parts(PartList::Attachments, self.entry.mail.attachments())
     }
 
     /// HTML bodies; a text-only message yields its text converted to HTML. Converted versions
@@ -72,7 +73,7 @@ impl PyMessageBody {
     /// image. Each one decodes its bytes when ``data`` is read.
     #[getter]
     fn inline_parts(&self) -> Vec<Attachment> {
-        self.parts(PartList::Inline, self.entry.inline_parts())
+        self.parts(PartList::Inline, self.entry.mail.inline_parts())
     }
 
     /// ``False`` when the message could not be parsed, in which case both body lists are empty;
