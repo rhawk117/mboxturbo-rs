@@ -41,6 +41,7 @@ use crate::mailbox::Shared;
 
 const FIRST_DATETIME_SECOND: i64 = -62_135_596_800;
 const LAST_DATETIME_SECOND: i64 = 253_402_300_799;
+
 /// One message from a mailbox. Fields parse in Rust on first access and are not copied out
 /// of the mapping until read.
 #[pyclass(frozen, module = "mboxturbo", name = "MboxMessage")]

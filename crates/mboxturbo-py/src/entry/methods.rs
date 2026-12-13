@@ -32,6 +32,13 @@ impl PyMboxEntry {
         ))
     }
 
+    /// The decoded plain-text and HTML bodies. They share this entry's data, so keeping them
+    /// keeps the whole entry in memory.
+    #[getter]
+    fn body(&self) -> PyMessageBody {
+        PyMessageBody::new(Arc::clone(&self.inner))
+    }
+
     /// The decoded headers. They share this entry's data, so keeping them keeps the whole entry
     /// in memory.
     #[getter]
