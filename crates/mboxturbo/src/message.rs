@@ -1,11 +1,13 @@
 //! One message: raw bytes borrowed from the mailbox mapping, parsed once on first use.
 
+mod entry;
 pub(crate) mod fields;
 pub(crate) mod record;
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+pub use self::entry::{MboxEntry, MessageHeaders};
 use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 
 /// A mailbox address as written in a header: either part may be missing.
@@ -152,6 +154,12 @@ impl<'mailbox> MboxMessage<'mailbox> {
         self.head()
             .into_iter()
             .flat_map(move |mail| fields::header_values(mail, name))
+    }
+
+    /// Copies the raw bytes and decodes the headers into an entry that outlives the mailbox.
+    #[must_use]
+    pub fn to_entry(&self) -> MboxEntry {
+        MboxEntry::new(self)
     }
 
     /// HTML bodies; a text-only message yields its text converted to HTML.
