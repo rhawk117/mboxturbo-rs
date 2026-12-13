@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pyarrow as pa
 import pytest
-from test_selectors import SELECTORS  # ty: ignore[import-not-found]
 
 from mboxturbo import (
     Body,
@@ -342,21 +341,6 @@ class TestSelectorArguments:
         selection = mailbox.select(Message().position(), options={'batch_size': 4})
         batches = pa.table(selection).column('position').chunks
         assert [len(batch) for batch in batches] == [4, 2]
-
-    @pytest.mark.parametrize('name', SELECTORS)
-    def test_every_form_is_read_through_arrow(self, mailbox: Mailbox, name: str) -> None:
-        table = pa.table(mailbox.select(SELECTORS[name]))
-        assert table.column_names == [name]
-        assert table.num_rows == len(mailbox)
-
-    def test_all_forms_together_read_what_each_reads_alone(
-        self, mailbox: Mailbox
-    ) -> None:
-        together = pa.table(mailbox.select(*SELECTORS.values()))
-        assert together.column_names == list(SELECTORS)
-        for name, selector in SELECTORS.items():
-            alone = pa.table(mailbox.select(selector))
-            assert together.column(name).to_pylist() == alone.column(name).to_pylist()
 
     def test_the_list_form_still_works(self, mailbox: Mailbox) -> None:
         assert pa.table(mailbox.select(['position', 'subject'])).column_names == [

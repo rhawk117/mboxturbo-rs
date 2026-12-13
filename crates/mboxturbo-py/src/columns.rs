@@ -281,21 +281,18 @@ fn selector_column(argument: &Bound<'_, PyAny>, index: usize) -> PyResult<Column
     Err(PyTypeError::new_err(not_a_selector(
         argument,
         index.saturating_add(1),
-    )))
+    )?))
 }
 
-fn not_a_selector(argument: &Bound<'_, PyAny>, place: usize) -> String {
+fn not_a_selector(argument: &Bound<'_, PyAny>, place: usize) -> PyResult<String> {
     let base = "select takes selectors such as Header('Subject') or Body()";
     if let Ok(class) = argument.cast::<PyType>() {
-        let name = class
-            .name()
-            .map_or_else(|_| String::new(), |name| name.to_string());
-        return format!("{base}, not the class {name} (argument {place}); call it: {name}()");
+        let name = class.name()?;
+        return Ok(format!(
+            "{base}, not the class {name} (argument {place}); call it: {name}()"
+        ));
     }
-    let name = argument
-        .get_type()
-        .name()
-        .map_or_else(|_| String::new(), |name| name.to_string());
+    let name = argument.get_type().name()?;
     let hint = if argument.is_instance_of::<MessageSelector>() {
         "; call a method, such as Message().position()"
     } else if argument.is_instance_of::<SecuritySelector>() {
@@ -303,5 +300,5 @@ fn not_a_selector(argument: &Bound<'_, PyAny>, place: usize) -> String {
     } else {
         ""
     };
-    format!("{base}, not {name} (argument {place}){hint}")
+    Ok(format!("{base}, not {name} (argument {place}){hint}"))
 }

@@ -1,10 +1,11 @@
 """The selector classes say what to read from each message: equal when they select the
 same column, written as the code that makes them, and named like the Arrow column."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import assert_type, get_origin
 
+import pyarrow as pa
 import pytest
 
 from mboxturbo import (
@@ -13,11 +14,13 @@ from mboxturbo import (
     Column,
     EntryAttachment,
     Header,
+    Mailbox,
     Message,
     MessageBody,
     Security,
     Selector,
 )
+from mboxturbo.tests.drafts import MailboxWriter
 
 pytestmark = pytest.mark.integration
 
@@ -63,6 +66,18 @@ SELECTORS: dict[str, Selector[object]] = {
     'verdict_dkim': Security().dkim(),
     'verdict_compauth': Security().compauth(),
 }
+
+
+MAILBOX = ''.join(
+    f'From a@example.com Mon Jan  1 00:00:00 2024\nSubject: {subject}\n\nbody\n\n'
+    for subject in ('zero', 'one', 'two')
+)
+
+
+@pytest.fixture
+def mailbox(mailbox_writer: MailboxWriter) -> Iterator[Mailbox]:
+    with Mailbox(mailbox_writer.write_raw(MAILBOX.encode())) as opened:
+        yield opened
 
 
 class TestCatalogue:
@@ -166,3 +181,20 @@ class TestTypes:
         assert body == Body()
         parts: Selector[list[EntryAttachment]] = Attachment()
         assert parts == Attachment()
+
+
+class TestRead:
+    @pytest.mark.parametrize('name', SELECTORS)
+    def test_every_form_is_read_through_arrow(self, mailbox: Mailbox, name: str) -> None:
+        table = pa.table(mailbox.select(SELECTORS[name]))
+        assert table.column_names == [name]
+        assert table.num_rows == len(mailbox)
+
+    def test_all_forms_together_read_what_each_reads_alone(
+        self, mailbox: Mailbox
+    ) -> None:
+        together = pa.table(mailbox.select(*SELECTORS.values()))
+        assert together.column_names == list(SELECTORS)
+        for name, selector in SELECTORS.items():
+            alone = pa.table(mailbox.select(selector))
+            assert together.column(name).to_pylist() == alone.column(name).to_pylist()

@@ -88,4 +88,4 @@ class TestSelect:
 
     def test_a_column_of_another_type_is_a_type_error(self, mailbox: Mailbox) -> None:
         with pytest.raises(TypeError):
-            mailbox.select([1])  # ty: ignore[invalid-argument-type]
+            mailbox.select([1])  # ty: ignore[no-matching-overload]
