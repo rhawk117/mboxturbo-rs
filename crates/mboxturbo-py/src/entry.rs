@@ -17,7 +17,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::mailbox::Shared;
-use crate::message::{PartList, email_message, python_repr};
+use crate::message::{PartList, PartSlot, PyEntryAttachment, email_message, python_repr};
 
 /// Whether an entries object decodes every attachment while it reads, or leaves each one to be
 /// decoded when its data is read.
@@ -120,4 +120,19 @@ impl ReadEntry {
 #[derive(Debug)]
 pub(crate) struct PyMboxEntry {
     inner: Arc<EntryData>,
+}
+
+impl PyMboxEntry {
+    fn parts<'part>(
+        &self,
+        list: PartList,
+        parts: impl Iterator<Item = mboxturbo::EntryAttachment<'part>>,
+    ) -> Vec<PyEntryAttachment> {
+        parts
+            .enumerate()
+            .map(|(index, part)| {
+                PyEntryAttachment::in_entry(&self.inner, PartSlot::new(index, list), &part)
+            })
+            .collect()
+    }
 }

@@ -54,9 +54,9 @@ pub(crate) struct PyMboxMessage {
 }
 
 /// One attachment of a message or an entry.
-#[pyclass(frozen, module = "mboxturbo")]
+#[pyclass(frozen, module = "mboxturbo", name = "EntryAttachment")]
 #[derive(Debug)]
-pub(crate) struct Attachment {
+pub(crate) struct PyEntryAttachment {
     #[pyo3(get)]
     content_id: Option<String>,
     #[pyo3(get)]
@@ -95,7 +95,7 @@ enum PartData {
     },
 }
 
-impl Attachment {
+impl PyEntryAttachment {
     fn bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         match &self.data {
             PartData::Decoded(bytes) => Ok(bytes.bind(py).clone()),

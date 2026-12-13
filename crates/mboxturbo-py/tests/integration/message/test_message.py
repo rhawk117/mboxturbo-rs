@@ -135,7 +135,7 @@ class TestBodies:
         assert attachment.content_type == 'application/octet-stream'
         assert attachment.data == b'\x00\x01\x02'
         assert repr(attachment) == (
-            "Attachment(filename='x.bin', "
+            "EntryAttachment(filename='x.bin', "
             "content_type='application/octet-stream', size=3)"
         )
 

@@ -1,5 +1,6 @@
 """Owned entries: use after close, equality, headers and parity with the lazy message."""
 
+import base64
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -13,6 +14,26 @@ pytestmark = pytest.mark.integration
 SEPARATOR = b'From jane@example.com Mon Jan  1 00:00:00 2024\n'
 FIRST = SEPARATOR + b'From: Jane <jane@example.com>\nSubject: one\n\nfirst body\n\n'
 SECOND = SEPARATOR + b'From: Joe <joe@example.com>\nSubject: two\n\nsecond body\n\n'
+
+MIXED = SEPARATOR + b'Subject: s\nContent-Type: multipart/mixed; boundary=zz\n\n'
+PNG = b'\x89PNG\r\n\x1a\n' + bytes(range(64))
+PNG_PART = (
+    b'--zz\nContent-Type: image/png; name=a.png\nContent-ID: <pic@x>\n'
+    b'Content-Disposition: inline; filename=a.png\n'
+    b'Content-Transfer-Encoding: base64\n\n' + base64.encodebytes(PNG)
+)
+PDF_PART = (
+    b'--zz\nContent-Type: application/pdf\nContent-ID: <doc@x>\n'
+    b'Content-Disposition: attachment; filename="b c.pdf"\n'
+    b'Content-Transfer-Encoding: base64\n\naGVsbG8=\n'
+)
+TEXT_PART = b'--zz\nContent-Type: text/plain\n\none\n'
+INLINE_MESSAGE = MIXED + TEXT_PART + PNG_PART + b'--zz--\n\n'
+ATTACHED_MESSAGE = MIXED + TEXT_PART + PDF_PART + b'--zz--\n\n'
+
+
+def only_entry(writer: MailboxWriter, contents: bytes) -> MboxEntry:
+    return next(iter(Mailbox(writer.write_raw(contents)).entries()))
 
 
 def read_every_member(entry: MboxEntry) -> list[object]:
@@ -181,7 +202,93 @@ class TestDatesOutsideDatetimeRange:
         assert message.date == expected
 
 
+class TestInlineParts:
+    def test_an_inline_image_in_a_mixed_message_is_an_inline_part(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        (image,) = only_entry(mailbox_writer, INLINE_MESSAGE).inline_parts
+        assert image.filename == 'a.png'
+        assert image.content_type == 'image/png'
+        assert image.content_id == 'pic@x'
+        assert image.is_inline is True
+        data = image.data
+        assert data == PNG
+
+    def test_an_inline_image_is_not_among_the_attachments(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        assert only_entry(mailbox_writer, INLINE_MESSAGE).attachments == []
+
+
+class TestAttachments:
+    def test_a_base64_attachment_has_its_name_type_and_bytes(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        entry = only_entry(mailbox_writer, ATTACHED_MESSAGE)
+        (document,) = entry.attachments
+        assert document.filename == 'b c.pdf'
+        assert document.content_type == 'application/pdf'
+        assert document.content_id == 'doc@x'
+        assert document.is_inline is False
+        data = document.data
+        assert data == b'hello'
+        assert entry.inline_parts == []
+
+    def test_a_message_without_parts_has_no_attachments(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        entry = only_entry(mailbox_writer, SEPARATOR + b'Subject: s\n\nbody\n\n')
+        assert entry.attachments == []
+        assert entry.inline_parts == []
+
+    def test_a_message_that_fails_to_parse_has_no_parts(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        entry = only_entry(mailbox_writer, b'From b\n')
+        assert entry.attachments == []
+        assert entry.inline_parts == []
+
+    def test_the_parts_stay_usable_after_close(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(INLINE_MESSAGE + ATTACHED_MESSAGE))
+        first, second = mailbox.entries()
+        (image,) = first.inline_parts
+        (document,) = second.attachments
+        mailbox.close()
+        assert image.data == PNG
+        assert document.data == b'hello'
+
+    def test_the_parts_stay_usable_after_the_entry_is_deleted(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(INLINE_MESSAGE))
+        entry = next(iter(mailbox.entries()))
+        (image,) = entry.inline_parts
+        mailbox.close()
+        del entry
+        assert image.data == PNG
+        assert image.content_id == 'pic@x'
+
+
 class TestParityWithTheLazyMessage:
+    @pytest.mark.regression
+    @given(contents=hostile_mailboxes)
+    @example(contents=INLINE_MESSAGE + ATTACHED_MESSAGE)
+    @example(contents=b'From a\nContent-Type: message/rfc822\n\nno headers here\n')
+    def test_attachments_equal_the_lazy_messages(
+        self, mailbox_writer: MailboxWriter, contents: bytes
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(contents))
+        for entry, message in zip(mailbox.entries(), mailbox, strict=True):
+            assert [
+                (item.filename, item.content_type, item.data)
+                for item in entry.attachments
+            ] == [
+                (item.filename, item.content_type, item.data)
+                for item in message.attachments
+            ]
+
     @pytest.mark.regression
     @given(contents=hostile_mailboxes)
     @example(contents=b'From a\nSubject: s\nReceived:\n\t')
@@ -220,3 +327,12 @@ class TestRepr:
         assert repr(entries) == 'MboxEntries(messages=2)'
         assert repr(entry) == f"MboxEntry(position=0, subject='one', size={len(FIRST)})"
         assert repr(entry.headers) == "MessageHeaders(subject='one', fields=2)"
+
+    def test_the_repr_of_an_attachment_names_its_class_and_size(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        (image,) = only_entry(mailbox_writer, INLINE_MESSAGE).inline_parts
+        assert repr(image) == (
+            "EntryAttachment(filename='a.png', content_type='image/png', "
+            f'size={len(PNG)})'
+        )

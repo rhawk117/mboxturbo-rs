@@ -32,6 +32,13 @@ impl PyMboxEntry {
         ))
     }
 
+    /// Every attachment. Each one decodes its bytes when ``data`` is read, unless the entry was
+    /// read with its attachments loaded ahead.
+    #[getter]
+    fn attachments(&self) -> Vec<PyEntryAttachment> {
+        self.parts(PartList::Attachments, self.inner.mail.attachments())
+    }
+
     /// The decoded plain-text and HTML bodies. They share this entry's data, so keeping them
     /// keeps the whole entry in memory.
     #[getter]
@@ -44,6 +51,14 @@ impl PyMboxEntry {
     #[getter]
     fn headers(&self) -> PyMessageHeaders {
         PyMessageHeaders::new(Arc::clone(&self.inner))
+    }
+
+    /// The parts that are neither containers, text bodies nor attachments, such as an inline
+    /// image. Each one decodes its bytes when ``data`` is read, unless the entry was read with
+    /// its attachments loaded ahead.
+    #[getter]
+    fn inline_parts(&self) -> Vec<PyEntryAttachment> {
+        self.parts(PartList::Inline, self.inner.mail.inline_parts())
     }
 
     /// The zero-based position the message had in its mailbox. It plays no part in equality.

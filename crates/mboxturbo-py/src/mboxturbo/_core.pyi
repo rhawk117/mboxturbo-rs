@@ -67,7 +67,7 @@ class Address:
     def __hash__(self) -> int: ...
 
 @final
-class Attachment:
+class EntryAttachment:
     """One attachment of a message or of an ``MboxEntry``."""
 
     @property
@@ -85,8 +85,8 @@ class Attachment:
         An attachment of an ``MboxEntry`` decodes its bytes again on each read, so keep
         them in a variable when you use them more than once. When the entry came from
         ``MboxEntries.eager_load_attachments()``, every read returns the same ``bytes``
-        object, also across separate reads of ``MessageBody.attachments`` and
-        ``MessageBody.inline_parts``.
+        object, also across separate reads of ``MboxEntry.attachments`` and
+        ``MboxEntry.inline_parts``.
         """
 
     @property
@@ -99,7 +99,7 @@ class Attachment:
 
         That is ``Content-Disposition: inline``, or no disposition on a child of
         ``multipart/related`` other than the first. ``Content-Disposition: attachment``
-        is never inline. This says nothing about which list of ``MessageBody`` holds
+        is never inline. This says nothing about which list of ``MboxEntry`` holds
         the part.
         """
 
@@ -151,7 +151,7 @@ class MboxMessage:
         """Every ``text/html`` body part, decoded."""
 
     @property
-    def attachments(self) -> list[Attachment]:
+    def attachments(self) -> list[EntryAttachment]:
         """Every attachment, decoded."""
 
     def get(self, name: str) -> str | None:
@@ -274,10 +274,10 @@ class MessageHeaders:
 
 @final
 class MessageBody:
-    """The decoded bodies and attachments of one ``MboxEntry``.
+    """The decoded bodies of one ``MboxEntry``.
 
     The body keeps its entry in memory, raw bytes included, for as long as it is alive.
-    Converted bodies are computed on each read, and so are the attachment lists.
+    Converted bodies are computed on each read.
     """
 
     @property
@@ -289,24 +289,10 @@ class MessageBody:
         """The HTML bodies; a text-only message gives its text converted to HTML."""
 
     @property
-    def attachments(self) -> list[Attachment]:
-        """Every attachment.
-
-        Each one decodes its bytes when ``Attachment.data`` is read.
-        """
-
-    @property
-    def inline_parts(self) -> list[Attachment]:
-        """The parts that are neither containers, text bodies nor attachments.
-
-        An inline image is one. Each decodes its bytes when ``Attachment.data`` is read.
-        """
-
-    @property
     def is_parsed(self) -> bool:
         """Whether the message could be parsed.
 
-        ``False`` means the parser failed and all four lists are empty. A parsed message
+        ``False`` means the parser failed and both body lists are empty. A parsed message
         with no body, such as one with only a header, gives ``True``.
         """
 
@@ -341,9 +327,24 @@ class MboxEntry:
 
     @property
     def body(self) -> MessageBody:
-        """The decoded bodies and attachments.
+        """The decoded plain-text and HTML bodies.
 
         They share this entry's data, so keeping them keeps the whole entry in memory.
+        """
+
+    @property
+    def attachments(self) -> list[EntryAttachment]:
+        """Every attachment.
+
+        Each one decodes its bytes when ``EntryAttachment.data`` is read.
+        """
+
+    @property
+    def inline_parts(self) -> list[EntryAttachment]:
+        """The parts that are neither containers, text bodies nor attachments.
+
+        An inline image is one. Each decodes its bytes when ``EntryAttachment.data`` is
+        read.
         """
 
     def to_email_message(self) -> EmailMessage:
@@ -383,7 +384,7 @@ class MboxEntries:
 
         This object is unchanged and stays lazy. The eager entries keep the decoded bytes
         of every attachment in memory beside the raw mail, so they cost more memory; in
-        return, ``Attachment.data`` is the same ``bytes`` object on every read. Both
+        return, ``EntryAttachment.data`` is the same ``bytes`` object on every read. Both
         looping and ``batches`` decode ahead, in parallel for batches.
         """
 

@@ -32,12 +32,12 @@ impl Address {
 }
 
 #[pymethods]
-impl Attachment {
-    /// ``Attachment(filename=..., content_type=..., size=N)`` with ``size`` in bytes; for an
+impl PyEntryAttachment {
+    /// ``EntryAttachment(filename=..., content_type=..., size=N)`` with ``size`` in bytes; for an
     /// attachment of an entry it decodes the bytes to learn the size.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         Ok(format!(
-            "Attachment(filename={}, content_type={}, size={})",
+            "EntryAttachment(filename={}, content_type={}, size={})",
             python_repr(py, self.filename.as_deref())?,
             python_repr(py, self.content_type.as_deref())?,
             self.bytes(py)?.as_bytes().len()
@@ -81,11 +81,11 @@ impl PyMboxMessage {
 
     /// Every attachment, decoded.
     #[getter]
-    fn attachments(&self, py: Python<'_>) -> Vec<Attachment> {
+    fn attachments(&self, py: Python<'_>) -> Vec<PyEntryAttachment> {
         self.inner.with_dependent(|_, message| {
             message
                 .attachments()
-                .map(|attachment| Attachment {
+                .map(|attachment| PyEntryAttachment {
                     filename: attachment.filename.map(str::to_owned),
                     content_id: None,
                     content_type: attachment.content_type(),

@@ -87,7 +87,7 @@ def positions(entries: Sequence[MboxEntry]) -> list[int]:
 
 
 def parts_of(entry: MboxEntry) -> list[bytes]:
-    return [part.data for part in entry.body.attachments + entry.body.inline_parts]
+    return [part.data for part in entry.attachments + entry.inline_parts]
 
 
 class TestBatches:
@@ -205,7 +205,7 @@ class TestEagerLoading:
         eager = entries.eager_load_attachments()
         assert eager is not entries
         assert type(eager) is type(entries)
-        lazy_part = next(iter(entries)).body.attachments[0]
+        lazy_part = next(iter(entries)).attachments[0]
         assert lazy_part.data is not lazy_part.data
         assert lazy_part.data == b'attached 0'
 
@@ -231,8 +231,8 @@ class TestEagerLoading:
         self, entries: MboxEntries, read: Callable[[MboxEntries], list[MboxEntry]]
     ) -> None:
         for entry in read(entries.eager_load_attachments()):
-            first = entry.body.attachments + entry.body.inline_parts
-            second = entry.body.attachments + entry.body.inline_parts
+            first = entry.attachments + entry.inline_parts
+            second = entry.attachments + entry.inline_parts
             assert [part.data for part in first] == [part.data for part in second]
             assert all(
                 one.data is two.data for one, two in zip(first, second, strict=True)
@@ -242,5 +242,5 @@ class TestEagerLoading:
     def test_a_part_stays_readable_after_its_entry_is_dropped(
         self, entries: MboxEntries
     ) -> None:
-        part = next(iter(entries.eager_load_attachments())).body.attachments[0]
+        part = next(iter(entries.eager_load_attachments())).attachments[0]
         assert part.data == b'attached 0'
