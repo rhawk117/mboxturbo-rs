@@ -8,6 +8,8 @@
 //!
 //! The mailbox file must not be modified or truncated while a [`Mailbox`] is alive: the bytes are
 //! memory-mapped, not copied, and every [`MboxMessage`] borrows them from its mailbox.
+//! [`MboxMessage::to_entry`] gives an [`MboxEntry`] that owns its bytes and outlives the mailbox;
+//! an entry made before a change is not affected by it, but making one reads the mapping.
 //!
 //! # File stability
 //!
@@ -77,7 +79,10 @@ pub use mailbox::{
     Mailbox, MailboxBuilder, ParsedBatch,
 };
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
-pub use message::{Address, Attachment, MboxMessage, Timestamp};
+pub use message::{
+    Address, Attachment, EntryAttachment, MboxEntry, MboxMessage, MessageBody, MessageHeaders,
+    Timestamp,
+};
 pub use narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 pub use pipeline::{Compression, Extraction, OwnedRecordBatchReader, Pipeline};
 pub use sink::{
