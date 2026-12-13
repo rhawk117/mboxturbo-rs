@@ -162,13 +162,6 @@ impl PyMboxMessage {
 
     /// The same message parsed by the standard library, for code that needs ``EmailMessage``.
     fn to_email_message<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let policy = py
-            .import(intern!(py, "email.policy"))?
-            .getattr(intern!(py, "default"))?;
-        let options = PyDict::new(py);
-        options.set_item(intern!(py, "policy"), policy)?;
-        py.import(intern!(py, "email"))?
-            .getattr(intern!(py, "message_from_bytes"))?
-            .call((self.raw(py),), Some(&options))
+        email_message(py, self.raw(py))
     }
 }

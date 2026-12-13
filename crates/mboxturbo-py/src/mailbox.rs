@@ -24,6 +24,7 @@ use rayon::prelude::*;
 
 pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
 use crate::columns::requested_name;
+use crate::entries::MboxEntries;
 use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
 use crate::export::{MailboxColumnSelection, select_columns};
 use crate::message::PyMboxMessage;
@@ -67,7 +68,7 @@ impl Slot {
 }
 
 #[derive(Debug)]
-struct Cursor(AtomicUsize);
+pub(crate) struct Cursor(AtomicUsize);
 
 impl Cursor {
     #[expect(
@@ -75,7 +76,7 @@ impl Cursor {
         reason = "the update closure always returns Some, so try_update never returns Err and \
                   both arms of the Result carry the previous position"
     )]
-    fn advance(&self, step: usize) -> usize {
+    pub(crate) fn advance(&self, step: usize) -> usize {
         self.0
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |at| {
                 Some(at.saturating_add(step))
@@ -83,11 +84,11 @@ impl Cursor {
             .unwrap_or_else(identity)
     }
 
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(AtomicUsize::new(0))
     }
 
-    fn position(&self) -> usize {
+    pub(crate) fn position(&self) -> usize {
         self.0.load(Ordering::Relaxed)
     }
 }
@@ -191,7 +192,7 @@ fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {
 }
 
 /// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
-fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
+pub(crate) fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
     MboxTurboError::new_err(format!(
         "message {position} of {} could not be read from the mailbox",
         mailbox.len()

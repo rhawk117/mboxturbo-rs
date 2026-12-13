@@ -6,6 +6,8 @@
 )]
 
 mod columns;
+mod entries;
+mod entry;
 mod errors;
 mod export;
 mod mailbox;
@@ -22,6 +24,10 @@ mod _core {
 
     #[pymodule_export]
     use super::columns::CatalogueColumn;
+    #[pymodule_export]
+    use super::entries::MboxEntries;
+    #[pymodule_export]
+    use super::entry::PyMboxEntry;
     #[pymodule_export]
     use super::errors::{
         Cancelled, CorruptIndexError, MailboxChangedError, MailboxLockWarning, MailboxLockedError,

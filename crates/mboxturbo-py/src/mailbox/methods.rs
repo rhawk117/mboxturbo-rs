@@ -106,6 +106,14 @@ impl Mailbox {
             .count())
     }
 
+    /// Every message as an ``MboxEntry``, in mailbox order. An entry holds a full copy of its
+    /// mail, so a list of entries holds full copies. The result can be looped over more than once
+    /// and keeps working after ``close()``, and so do the entries; ``ValueError`` if the mailbox is
+    /// already closed.
+    fn entries(&self) -> PyResult<MboxEntries> {
+        Ok(MboxEntries::new(self.slot.get()?))
+    }
+
     /// The first position in ``start:stop`` (slice rules, negative counting from the end) of a
     /// message whose raw bytes are ``item``'s; ``ValueError`` when there is none or once closed.
     #[pyo3(signature = (item, start = 0, stop = None))]

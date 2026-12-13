@@ -93,11 +93,25 @@ impl From<mboxturbo::Address<'_>> for Address {
     }
 }
 
-fn python_repr(py: Python<'_>, value: Option<&str>) -> PyResult<String> {
+pub(crate) fn python_repr(py: Python<'_>, value: Option<&str>) -> PyResult<String> {
     value.map_or_else(
         || Ok("None".to_owned()),
         |text| Ok(PyString::new(py, text).repr()?.to_string()),
     )
+}
+
+pub(crate) fn email_message<'py>(
+    py: Python<'py>,
+    raw: Bound<'py, PyBytes>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let policy = py
+        .import(intern!(py, "email.policy"))?
+        .getattr(intern!(py, "default"))?;
+    let options = PyDict::new(py);
+    options.set_item(intern!(py, "policy"), policy)?;
+    py.import(intern!(py, "email"))?
+        .getattr(intern!(py, "message_from_bytes"))?
+        .call((raw,), Some(&options))
 }
 
 #[expect(
