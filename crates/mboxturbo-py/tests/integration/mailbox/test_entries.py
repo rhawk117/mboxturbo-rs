@@ -426,3 +426,47 @@ class TestSelectionEntriesShape:
             .entries()
         )
         assert positions_of(entries) == [1, 2]
+
+
+WORKER_POOL_MESSAGES = 600
+
+
+class TestWorkerPoolReads:
+    @pytest.fixture
+    def pooled(self, mailbox_writer: MailboxWriter) -> Mailbox:
+        contents = b''.join(
+            with_attachments(f'n{number}', b'i', b'a')
+            for number in range(WORKER_POOL_MESSAGES)
+        )
+        return Mailbox(mailbox_writer.write_raw(contents))
+
+    # Reading switches to the worker pool at 256 messages, so test both sides of it.
+    @pytest.mark.parametrize('size', [255, 256, 257, WORKER_POOL_MESSAGES])
+    def test_batches_and_slices_match_a_plain_loop(
+        self, pooled: Mailbox, size: int
+    ) -> None:
+        expected = list(pooled.entries())
+        assert positions(expected) == list(range(WORKER_POOL_MESSAGES))
+        lazy = list(chain.from_iterable(pooled.entries().batches(size)))
+        eager = list(
+            chain.from_iterable(pooled.entries().eager_load_attachments().batches(size))
+        )
+        sliced = list(
+            chain.from_iterable(
+                pooled[start : start + size]
+                for start in range(0, WORKER_POOL_MESSAGES, size)
+            )
+        )
+        assert lazy == expected
+        assert positions(lazy) == positions(expected)
+        assert eager == expected
+        assert positions(eager) == positions(expected)
+        assert sliced == expected
+        assert positions(sliced) == positions(expected)
+
+    def test_a_reversed_slice_of_the_whole_mailbox_keeps_every_message(
+        self, pooled: Mailbox
+    ) -> None:
+        expected = list(pooled.entries())[::-1]
+        assert pooled[::-1] == expected
+        assert positions(pooled[::-1]) == positions(expected)
