@@ -80,7 +80,25 @@ class Attachment:
 
     @property
     def data(self) -> bytes:
-        """The decoded bytes."""
+        """The decoded bytes.
+
+        An attachment of an ``MboxEntry`` decodes its bytes again on each read, so keep
+        them in a variable when you use them more than once.
+        """
+
+    @property
+    def content_id(self) -> str | None:
+        """The ``Content-ID`` header without its angle brackets, if the part has one."""
+
+    @property
+    def is_inline(self) -> bool:
+        """Whether the part declares itself to be shown inside the message.
+
+        That is ``Content-Disposition: inline``, or no disposition on a child of
+        ``multipart/related`` other than the first. ``Content-Disposition: attachment``
+        is never inline. This says nothing about which list of ``MessageBody`` holds
+        the part.
+        """
 
 @final
 class MboxMessage:
@@ -252,6 +270,44 @@ class MessageHeaders:
         """
 
 @final
+class MessageBody:
+    """The decoded bodies and attachments of one ``MboxEntry``.
+
+    The body keeps its entry in memory, raw bytes included, for as long as it is alive.
+    Converted bodies are computed on each read, and so are the attachment lists.
+    """
+
+    @property
+    def plain_text(self) -> list[str]:
+        """The plain-text bodies; an HTML-only message gives its HTML as text."""
+
+    @property
+    def html(self) -> list[str]:
+        """The HTML bodies; a text-only message gives its text converted to HTML."""
+
+    @property
+    def attachments(self) -> list[Attachment]:
+        """Every attachment.
+
+        Each one decodes its bytes when ``Attachment.data`` is read.
+        """
+
+    @property
+    def inline_parts(self) -> list[Attachment]:
+        """The parts that are neither containers, text bodies nor attachments.
+
+        An inline image is one. Each decodes its bytes when ``Attachment.data`` is read.
+        """
+
+    @property
+    def is_parsed(self) -> bool:
+        """Whether the message could be parsed.
+
+        ``False`` means the parser failed and all four lists are empty. A parsed message
+        with no body, such as one with only a header, gives ``True``.
+        """
+
+@final
 class MboxEntry:
     """One message of a mailbox, copied out of it and usable after the mailbox is closed.
 
@@ -276,6 +332,13 @@ class MboxEntry:
     @property
     def headers(self) -> MessageHeaders:
         """The decoded headers.
+
+        They share this entry's data, so keeping them keeps the whole entry in memory.
+        """
+
+    @property
+    def body(self) -> MessageBody:
+        """The decoded bodies and attachments.
 
         They share this entry's data, so keeping them keeps the whole entry in memory.
         """
