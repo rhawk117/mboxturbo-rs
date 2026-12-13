@@ -508,7 +508,7 @@ class TrustedRelays:
     Any sender can forge an ``Authentication-Results`` header, so the verdict columns and
     the ``trusted`` flags only read headers your own relays wrote, named here by host,
     IP range and authserv-id. An empty ``TrustedRelays()`` trusts nothing. Give it to a
-    selection with ``MailboxColumnSelection.trusted_relays`` or the ``trusted_relays`` key
+    selection with ``MboxSelection.trusted_relays`` or the ``trusted_relays`` key
     of ``ColumnSelectionOptions``.
     """
 
@@ -545,7 +545,7 @@ class DatetimeRange:
     """A filter keeping messages with ``since <= date < until`` on the index date.
 
     A message with no index date is dropped and counted in
-    ``MailboxColumnSelection.excluded_undated``. Several ranges in one
+    ``MboxSelection.excluded_undated``. Several ranges in one
     ``filter_messages`` call intersect.
 
     Parameters
@@ -664,7 +664,7 @@ class ParquetExporter:
     def __init__(self) -> None: ...
 
 @final
-class MailboxColumnSelection:
+class MboxSelection:
     """Chosen columns over a mailbox, narrowed by ``filter_messages``.
 
     Any Arrow consumer reads it directly (``pyarrow.table``, ``polars.DataFrame``,
@@ -697,7 +697,7 @@ class MailboxColumnSelection:
 
         Returns
         -------
-        MailboxColumnSelection
+        MboxSelection
             The same rows and columns with the new batch size.
 
         Raises
@@ -720,7 +720,7 @@ class MailboxColumnSelection:
 
         Returns
         -------
-        MailboxColumnSelection
+        MboxSelection
             The same columns and rows, read with the new relays.
 
         Raises
@@ -747,7 +747,7 @@ class MailboxColumnSelection:
             An ``arrow_array_stream`` capsule.
         """
 
-    def filter_messages(self, *filters: MessageFilter) -> MailboxColumnSelection:
+    def filter_messages(self, *filters: MessageFilter) -> MboxSelection:
         """Return a new selection keeping the rows every filter admits.
 
         This selection is left unchanged, so calls chain:
@@ -761,7 +761,7 @@ class MailboxColumnSelection:
 
         Returns
         -------
-        MailboxColumnSelection
+        MboxSelection
             The narrowed selection, in ascending position order.
 
         Raises
@@ -938,7 +938,7 @@ class Mailbox(Sequence[MboxMessage]):
         columns: Sequence[Column | str] | None = None,
         *,
         options: ColumnSelectionOptions | None = None,
-    ) -> MailboxColumnSelection:
+    ) -> MboxSelection:
         """Select columns over every message.
 
         Parameters
@@ -954,8 +954,8 @@ class Mailbox(Sequence[MboxMessage]):
 
         Returns
         -------
-        MailboxColumnSelection
-            Every message; narrow it with ``MailboxColumnSelection.filter_messages``.
+        MboxSelection
+            Every message; narrow it with ``MboxSelection.filter_messages``.
 
         Raises
         ------

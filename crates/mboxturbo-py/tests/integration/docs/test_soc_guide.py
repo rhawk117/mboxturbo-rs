@@ -78,7 +78,7 @@ class TestDocstrings:
             'CancelToken',
             'Cancelled',
             'Column',
-            'MailboxColumnSelection',
+            'MboxSelection',
             'DatetimeRange',
             'Positions',
             'MailboxExporterOptions',
@@ -96,7 +96,7 @@ class TestDocstrings:
         [
             ('CancelToken', ['cancel', 'is_cancelled']),
             (
-                'MailboxColumnSelection',
+                'MboxSelection',
                 [
                     'use_exporter',
                     'filter_messages',

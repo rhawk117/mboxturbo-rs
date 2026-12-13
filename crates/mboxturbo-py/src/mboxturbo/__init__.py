@@ -2,13 +2,13 @@
 
 Open a mailbox with ``Mailbox`` (as a context manager), read messages by position,
 pick columns with ``Mailbox.select``, narrow rows with
-``MailboxColumnSelection.filter_messages`` and write them with
-``MailboxColumnSelection.use_exporter``.
+``MboxSelection.filter_messages`` and write them with
+``MboxSelection.use_exporter``.
 
 See Also
 --------
 Mailbox : An indexed, memory-mapped mbox file, usable as a sequence of messages.
-MailboxColumnSelection : Columns and rows of a mailbox, readable as an Arrow stream.
+MboxSelection : Columns and rows of a mailbox, readable as an Arrow stream.
 index_mbox_file : Write a mailbox's index file without opening it for reading.
 """
 
@@ -23,13 +23,13 @@ from mboxturbo._core import (
     DatetimeRange,
     Mailbox,
     MailboxChangedError,
-    MailboxColumnSelection,
     MailboxExporterOptions,
     MailboxLockedError,
     MailboxLockWarning,
     MboxEntries,
     MboxEntry,
     MboxMessage,
+    MboxSelection,
     MboxTurboError,
     MessageBody,
     MessageHeaders,
@@ -63,7 +63,6 @@ __all__ = (
     'DatetimeRange',
     'Mailbox',
     'MailboxChangedError',
-    'MailboxColumnSelection',
     'MailboxExporter',
     'MailboxExporterOptions',
     'MailboxLockWarning',
@@ -71,6 +70,7 @@ __all__ = (
     'MboxEntries',
     'MboxEntry',
     'MboxMessage',
+    'MboxSelection',
     'MboxTurboBinNotFoundError',
     'MboxTurboError',
     'MessageBody',

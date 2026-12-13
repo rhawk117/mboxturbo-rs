@@ -162,7 +162,7 @@ impl Mailbox {
         &self,
         columns: Option<Vec<Bound<'_, PyAny>>>,
         options: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<MailboxColumnSelection> {
+    ) -> PyResult<MboxSelection> {
         let chosen = SelectionOptions::from_python(options)?;
         let names = columns
             .map(|requested| {

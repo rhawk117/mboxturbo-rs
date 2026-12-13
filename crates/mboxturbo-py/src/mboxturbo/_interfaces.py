@@ -84,7 +84,7 @@ class MailboxExporter[
     Out: (ByteSink, Path),
     Extra: Mapping[str, object] = dict[str, object],
 ](Protocol):
-    """The interface ``MailboxColumnSelection.use_exporter`` drives to write a selection.
+    """The interface ``MboxSelection.use_exporter`` drives to write a selection.
 
     Pass an instance, or a class that ``use_exporter`` calls with no arguments.
     ``begin`` runs once, ``write_batch`` once per batch in row order and ``finish``

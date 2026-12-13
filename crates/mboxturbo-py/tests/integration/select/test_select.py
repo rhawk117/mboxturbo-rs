@@ -1,4 +1,4 @@
-"""MailboxColumnSelection.filter_messages narrows rows by position and index date;
+"""MboxSelection.filter_messages narrows rows by position and index date;
 the trusted relays decide the verdict columns whichever order they are set in."""
 
 from collections.abc import Iterator
@@ -10,8 +10,8 @@ import pytest
 from mboxturbo import (
     DatetimeRange,
     Mailbox,
-    MailboxColumnSelection,
     MailboxExporterOptions,
+    MboxSelection,
     MboxTurboError,
     ParquetExporter,
     Positions,
@@ -64,7 +64,7 @@ def mailbox(mailbox_writer: MailboxWriter) -> Iterator[Mailbox]:
 
 def dated(
     mailbox: Mailbox, *, since: datetime | None = None, until: datetime | None = None
-) -> MailboxColumnSelection:
+) -> MboxSelection:
     return mailbox.select(['position']).filter_messages(DatetimeRange(since, until))
 
 
@@ -113,7 +113,7 @@ class TestPositions:
 
     def test_the_repr_counts_the_kept_rows(self, mailbox: Mailbox) -> None:
         selection = mailbox.select(['position']).filter_messages(Positions([1, 2]))
-        assert repr(selection) == 'MailboxColumnSelection(columns=1, messages=2)'
+        assert repr(selection) == 'MboxSelection(columns=1, messages=2)'
 
 
 class TestDateRange:

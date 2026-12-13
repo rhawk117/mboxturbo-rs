@@ -2,7 +2,7 @@
 
 import pytest
 
-from mboxturbo import Column, Mailbox, MailboxColumnSelection
+from mboxturbo import Column, Mailbox, MboxSelection
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pytestmark = pytest.mark.integration
@@ -76,7 +76,7 @@ class TestSelect:
         assert mailbox.select().columns == names(Column.defaults())
 
     def test_a_group_tuple_is_accepted(self, mailbox: Mailbox) -> None:
-        selection: MailboxColumnSelection = mailbox.select(Column.body())
+        selection: MboxSelection = mailbox.select(Column.body())
         assert selection.columns == names(Column.body())
 
     def test_a_column_of_another_type_is_a_type_error(self, mailbox: Mailbox) -> None:

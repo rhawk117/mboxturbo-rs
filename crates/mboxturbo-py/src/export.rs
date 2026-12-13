@@ -39,7 +39,7 @@ pub(crate) struct CancelToken {
 /// Each read extracts afresh, in parallel, parsing only what the columns need.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Clone, Debug)]
-pub(crate) struct MailboxColumnSelection {
+pub(crate) struct MboxSelection {
     columns: Arc<[Column]>,
     excluded_undated: usize,
     mailbox: Arc<mboxturbo::Mailbox>,
@@ -81,7 +81,7 @@ impl Wanted {
     }
 }
 
-impl MailboxColumnSelection {
+impl MboxSelection {
     fn core_rows(&self) -> mboxturbo::Selection {
         // Core Selection owns its positions, and a selection can be read more than once.
         self.rows
@@ -158,10 +158,10 @@ pub(crate) fn select_columns(
     mailbox: Arc<mboxturbo::Mailbox>,
     requested: Option<Vec<String>>,
     options: SelectionOptions,
-) -> PyResult<MailboxColumnSelection> {
+) -> PyResult<MboxSelection> {
     // Derived selections share this one slice instead of each copying the columns.
     let columns: Arc<[Column]> = Arc::from(checked_columns(requested)?);
-    Ok(MailboxColumnSelection {
+    Ok(MboxSelection {
         excluded_undated: 0,
         messages: mailbox.len(),
         mailbox,

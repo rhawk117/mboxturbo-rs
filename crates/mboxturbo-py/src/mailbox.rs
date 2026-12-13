@@ -26,7 +26,7 @@ pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
 use crate::columns::requested_name;
 use crate::entries::MboxEntries;
 use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
-use crate::export::{MailboxColumnSelection, select_columns};
+use crate::export::{MboxSelection, select_columns};
 use crate::message::PyMboxMessage;
 use crate::policy::SelectionOptions;
 

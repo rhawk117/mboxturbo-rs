@@ -130,7 +130,7 @@ assert untrusted.column('verdict_dmarc').to_pylist() == [None, None, None]
 `select(columns, *, options=)` picks the columns; `options` is a `ColumnSelectionOptions`
 dict with `batch_size` and `trusted_relays`. The selection's `.batch_size(n)` and
 `.trusted_relays(relays)` methods set the same values and return a new selection, and
-`.options` reads them back. `MailboxColumnSelection.filter_messages(*filters)` returns a new
+`.options` reads them back. `MboxSelection.filter_messages(*filters)` returns a new
 selection keeping only the rows every filter admits, so calls chain. The trusted relays
 change only the verdict and trusted columns, never the rows.
 `filter_messages` takes two kinds of filter:
@@ -139,7 +139,7 @@ change only the verdict and trusted columns, never the rows.
   end raises `MboxTurboError` when the filter is applied.
 - `DatetimeRange(since, until)`: keeps `since <= date < until` on the index date; both
   must be timezone-aware. A message with no usable date is dropped, and
-  `MailboxColumnSelection.excluded_undated` counts the undated messages the date filters
+  `MboxSelection.excluded_undated` counts the undated messages the date filters
   dropped.
 
 Filters of one kind intersect.
@@ -175,7 +175,7 @@ assert selection.excluded_undated == 1
 
 ## Parquet export, progress and cancel
 
-`MailboxColumnSelection.use_exporter(ParquetExporter, MailboxExporterOptions(path, *, overwrite=, progress=,
+`MboxSelection.use_exporter(ParquetExporter, MailboxExporterOptions(path, *, overwrite=, progress=,
 cancel=, extra={'compression': ...}))` writes atomically and returns the row count;
 `compression` is `'zstd'` (default), `'snappy'` or `'none'`. An existing file raises `FileExistsError` unless
 `overwrite=True`. The GIL is released while exporting. `progress(done, total)` runs after
@@ -220,7 +220,7 @@ assert not (work / 'cut.parquet').exists()
 
 ## A Python exporter
 
-`MailboxColumnSelection.use_exporter(exporter, options)` also runs any object with three methods (pass
+`MboxSelection.use_exporter(exporter, options)` also runs any object with three methods (pass
 an instance, or a class it calls with no arguments) and returns the row count.
 `begin(schema, out, extra)` runs once, with `options.extra`, `write_batch(batch,
 out)` once per batch and `finish(out)` once after the last; nothing reaches `path` unless

@@ -16,9 +16,9 @@ from hypothesis import strategies as st
 
 from mboxturbo import (
     Mailbox,
-    MailboxColumnSelection,
     MailboxExporterOptions,
     MboxMessage,
+    MboxSelection,
     ParquetExporter,
 )
 from mboxturbo.tests.drafts import (
@@ -225,12 +225,12 @@ class TestParquet:
 
 class TestParquetOverwrite:
     @pytest.fixture
-    def selection(self, mailbox_writer: MailboxWriter) -> MailboxColumnSelection:
+    def selection(self, mailbox_writer: MailboxWriter) -> MboxSelection:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
         return Mailbox(mailbox_writer.write(drafts)).select(['subject'])
 
     def test_an_existing_file_is_refused_and_left_unchanged(
-        self, selection: MailboxColumnSelection, tmp_path: Path
+        self, selection: MboxSelection, tmp_path: Path
     ) -> None:
         target = tmp_path / 'out.parquet'
         target.write_bytes(b'precious')
@@ -240,7 +240,7 @@ class TestParquetOverwrite:
         assert target.read_bytes() == b'precious'
 
     def test_overwrite_replaces_an_existing_file(
-        self, selection: MailboxColumnSelection, tmp_path: Path
+        self, selection: MboxSelection, tmp_path: Path
     ) -> None:
         target = tmp_path / 'out.parquet'
         target.write_bytes(b'stale')
@@ -253,7 +253,7 @@ class TestParquetOverwrite:
         assert pq.read_table(target).to_pylist() == [{'subject': 's'}]
 
     def test_overwrite_refuses_an_unrelated_directory_and_leaves_it_unchanged(
-        self, selection: MailboxColumnSelection, tmp_path: Path
+        self, selection: MboxSelection, tmp_path: Path
     ) -> None:
         target = tmp_path / 'out.parquet'
         target.mkdir()
@@ -279,7 +279,7 @@ class TestGilRelease:
     MIN_TICKS = 5
 
     @pytest.fixture
-    def selection(self, mailbox_writer: MailboxWriter) -> MailboxColumnSelection:
+    def selection(self, mailbox_writer: MailboxWriter) -> MboxSelection:
         drafts = [
             MessageDraft(sender='a@example.com', subject=f'n{n}', body=['b'] * 20)
             for n in range(self.MESSAGES)
@@ -287,7 +287,7 @@ class TestGilRelease:
         return Mailbox(mailbox_writer.write(drafts)).select(['raw', 'text'])
 
     def test_other_threads_run_while_to_parquet_exports(
-        self, selection: MailboxColumnSelection, tmp_path: Path
+        self, selection: MboxSelection, tmp_path: Path
     ) -> None:
         stop, ticks = threading.Event(), []
 

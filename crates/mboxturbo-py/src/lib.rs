@@ -34,7 +34,7 @@ mod _core {
         MboxTurboError, StaleIndexError,
     };
     #[pymodule_export]
-    use super::export::{CancelToken, MailboxColumnSelection, ParquetExporter};
+    use super::export::{CancelToken, MboxSelection, ParquetExporter};
     #[pymodule_export]
     use super::mailbox::{Mailbox, disable_memory_leak_warnings, index_mbox_file};
     #[pymodule_export]

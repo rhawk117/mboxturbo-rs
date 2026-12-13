@@ -14,7 +14,7 @@ class ParquetOptions(TypedDict):
     """The ``MailboxExporterOptions.extra`` keys a ``ParquetExporter`` accepts.
 
     Every key is optional. Any other key makes
-    ``MailboxColumnSelection.use_exporter`` raise ``ValueError`` naming it.
+    ``MboxSelection.use_exporter`` raise ``ValueError`` naming it.
 
     Attributes
     ----------

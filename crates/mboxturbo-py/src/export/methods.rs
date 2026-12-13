@@ -8,10 +8,10 @@
 use pyo3::prelude::*;
 
 use super::{
-    Arc, CancelToken, Destination, DestinationKind, FFI_ArrowArrayStream, MailboxColumnSelection,
-    MailboxExporterOptions, OwnedRecordBatchReader, ParquetExporter, ParquetSink, PyCapsule,
-    PyDict, PyTuple, PythonExporter, Wanted, instantiated, into_py_err, parquet_compression,
-    pipeline_for, relays_of, run_export,
+    Arc, CancelToken, Destination, DestinationKind, FFI_ArrowArrayStream, MailboxExporterOptions,
+    MboxSelection, OwnedRecordBatchReader, ParquetExporter, ParquetSink, PyCapsule, PyDict,
+    PyTuple, PythonExporter, Wanted, instantiated, into_py_err, parquet_compression, pipeline_for,
+    relays_of, run_export,
 };
 
 #[pymethods]
@@ -35,7 +35,7 @@ impl CancelToken {
 }
 
 #[pymethods]
-impl MailboxColumnSelection {
+impl MboxSelection {
     /// Arrow C stream capsule over the selection; ``requested_schema`` is accepted and ignored.
     #[pyo3(signature = (requested_schema = None))]
     fn __arrow_c_stream__<'py>(
@@ -54,10 +54,10 @@ impl MailboxColumnSelection {
         PyCapsule::new_with_value(py, stream, c"arrow_array_stream")
     }
 
-    /// ``MailboxColumnSelection(columns=N, messages=M)``, counting the rows the selection keeps.
+    /// ``MboxSelection(columns=N, messages=M)``, counting the rows the selection keeps.
     fn __repr__(&self) -> String {
         format!(
-            "MailboxColumnSelection(columns={}, messages={})",
+            "MboxSelection(columns={}, messages={})",
             self.columns.len(),
             self.messages
         )
