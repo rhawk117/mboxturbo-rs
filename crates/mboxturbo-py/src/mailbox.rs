@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use mboxturbo::{IndexPolicy, MailboxBuilder};
+use mboxturbo::{Column, IndexPolicy, MailboxBuilder};
 use pyo3::IntoPyObjectExt as _;
 use pyo3::exceptions::{
     PyIndexError, PyOverflowError, PyResourceWarning, PyRuntimeWarning, PyValueError,
@@ -23,7 +23,7 @@ use pyo3::types::{PySlice, PyTuple};
 use rayon::prelude::*;
 
 pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
-use crate::columns::requested_name;
+use crate::columns::selected_columns;
 use crate::entries::MboxEntries;
 use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
 use crate::export::{MboxSelection, select_columns};

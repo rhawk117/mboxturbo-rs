@@ -1062,13 +1062,27 @@ class Mailbox(Sequence[MboxMessage]):
             For a zero ``size``, or once closed.
         """
 
+    @overload
+    def select(
+        self,
+        *selectors: Selector[object],
+        options: ColumnSelectionOptions | None = None,
+    ) -> MboxSelection:
+        """Select what to read from every message, in the order given.
+
+        ``select(Header('Subject'), Body().text())`` reads those two, named like their
+        Arrow columns. Without selectors it reads the default columns. A ``TypeError``
+        names an argument that is not a selector, with the call it needs.
+        """
+
+    @overload
     def select(
         self,
         columns: Sequence[Column | str] | None = None,
         *,
         options: ColumnSelectionOptions | None = None,
     ) -> MboxSelection:
-        """Select columns over every message.
+        """Select columns over every message, as a list.
 
         Parameters
         ----------

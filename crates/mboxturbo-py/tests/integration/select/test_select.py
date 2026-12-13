@@ -6,15 +6,21 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pyarrow as pa
 import pytest
+from test_selectors import SELECTORS  # ty: ignore[import-not-found]
 
 from mboxturbo import (
+    Body,
+    Column,
     DatetimeRange,
+    Header,
     Mailbox,
     MailboxExporterOptions,
     MboxSelection,
     MboxTurboError,
+    Message,
     ParquetExporter,
     Positions,
+    Security,
     TrustedRelays,
 )
 from mboxturbo.tests.drafts import MailboxWriter
@@ -260,7 +266,7 @@ class TestArgumentTypes:
         with pytest.raises(
             ValueError, match=r'unknown ColumnSelectionOptions key .trust.'
         ):
-            mailbox.select(options=UNKNOWN_OPTION)  # ty: ignore[invalid-argument-type]
+            mailbox.select(options=UNKNOWN_OPTION)  # ty: ignore[no-matching-overload]
 
 
 class TestChaining:
@@ -317,3 +323,63 @@ class TestChaining:
         rebatched = narrowed.batch_size(1)
         assert kept(rebatched) == [1, 4]
         assert [len(batch) for batch in pa.table(rebatched).to_batches()] == [1, 1]
+
+
+class TestSelectorArguments:
+    def test_selectors_are_read_in_the_order_given_under_their_arrow_names(
+        self, mailbox: Mailbox
+    ) -> None:
+        table = pa.table(mailbox.select(Header('Subject'), Header('Date').date()))
+        assert table.column_names == ['subject', 'date']
+        assert table.column('subject').to_pylist()[:2] == ['zero', 'one']
+
+    def test_no_selector_reads_the_defaults(self, mailbox: Mailbox) -> None:
+        assert pa.table(mailbox.select()).column_names == [
+            str(column) for column in Column.defaults()
+        ]
+
+    def test_options_apply_to_selectors(self, mailbox: Mailbox) -> None:
+        selection = mailbox.select(Message().position(), options={'batch_size': 4})
+        batches = pa.table(selection).column('position').chunks
+        assert [len(batch) for batch in batches] == [4, 2]
+
+    @pytest.mark.parametrize('name', SELECTORS)
+    def test_every_form_is_read_through_arrow(self, mailbox: Mailbox, name: str) -> None:
+        table = pa.table(mailbox.select(SELECTORS[name]))
+        assert table.column_names == [name]
+        assert table.num_rows == len(mailbox)
+
+    def test_all_forms_together_read_what_each_reads_alone(
+        self, mailbox: Mailbox
+    ) -> None:
+        together = pa.table(mailbox.select(*SELECTORS.values()))
+        assert together.column_names == list(SELECTORS)
+        for name, selector in SELECTORS.items():
+            alone = pa.table(mailbox.select(selector))
+            assert together.column(name).to_pylist() == alone.column(name).to_pylist()
+
+    def test_the_list_form_still_works(self, mailbox: Mailbox) -> None:
+        assert pa.table(mailbox.select(['position', 'subject'])).column_names == [
+            'position',
+            'subject',
+        ]
+
+    def test_an_argument_that_is_not_a_selector_is_named_with_its_place(
+        self, mailbox: Mailbox
+    ) -> None:
+        with pytest.raises(TypeError, match=r'not str \(argument 2\)'):
+            mailbox.select(Header('Subject'), 'date')  # ty: ignore[invalid-argument-type]
+
+    @pytest.mark.parametrize(
+        ('argument', 'advice'),
+        [
+            (Message(), r'Message\(\)\.position\(\)'),
+            (Security(), r'call a method'),
+            (Body, r'call it: Body\(\)'),
+        ],
+    )
+    def test_a_selector_given_without_its_call_says_what_to_call(
+        self, mailbox: Mailbox, argument: object, advice: str
+    ) -> None:
+        with pytest.raises(TypeError, match=advice):
+            mailbox.select(Header('Subject'), argument)  # ty: ignore[invalid-argument-type]

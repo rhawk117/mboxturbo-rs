@@ -252,6 +252,10 @@ impl Read {
 }
 
 impl Selector {
+    pub(crate) const fn column(&self) -> &Column {
+        &self.column
+    }
+
     fn hash_value(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         self.column.hash(&mut hasher);

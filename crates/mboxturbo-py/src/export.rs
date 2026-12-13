@@ -156,12 +156,12 @@ fn parquet_compression(extra: &Bound<'_, PyAny>) -> PyResult<Compression> {
 
 pub(crate) fn select_columns(
     mailbox: Arc<mboxturbo::Mailbox>,
-    requested: Option<Vec<String>>,
+    requested: Vec<Column>,
     options: SelectionOptions,
-) -> PyResult<MboxSelection> {
+) -> MboxSelection {
     // Derived selections share this one slice instead of each copying the columns.
-    let columns: Arc<[Column]> = Arc::from(checked_columns(requested)?);
-    Ok(MboxSelection {
+    let columns: Arc<[Column]> = Arc::from(requested);
+    MboxSelection {
         excluded_undated: 0,
         messages: mailbox.len(),
         mailbox,
@@ -169,7 +169,7 @@ pub(crate) fn select_columns(
         columns,
         options,
         rows: None,
-    })
+    }
 }
 
 fn pipeline_for(columns: &[Column], options: &SelectionOptions) -> Pipeline {
@@ -177,13 +177,6 @@ fn pipeline_for(columns: &[Column], options: &SelectionOptions) -> Pipeline {
         // Core Pipeline::new takes ownership of its columns, so the shared slice is copied.
         Pipeline::new(columns.to_vec(), options.rows_per_batch()),
         Pipeline::trust,
-    )
-}
-
-fn checked_columns(requested: Option<Vec<String>>) -> PyResult<Vec<Column>> {
-    requested.map_or_else(
-        || Ok(Column::defaults()),
-        |names| Column::parse_all(&names).map_err(|error| PyValueError::new_err(error.to_string())),
     )
 }
 

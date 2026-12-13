@@ -151,28 +151,25 @@ impl Mailbox {
             .map_err(|error| into_py_err(py, *error))
     }
 
-    /// Selects columns over every message, read as ``options`` (a ``ColumnSelectionOptions``
-    /// mapping) says; ``None`` columns selects every column that needs only headers. Name columns
-    /// with ``Column`` members, catalogue names (``subject``, ``received``…) or ``header:<Name>``
-    /// for any header's raw values; ``ValueError`` for an unknown column or option key,
-    /// ``TypeError`` for a column that is neither a member nor a string. Narrow the rows with
+    /// Selects what to read from every message, in the order given, as ``options`` (a
+    /// ``ColumnSelectionOptions`` mapping) says: ``select(Header('Subject'), Body().text())``.
+    /// Without selectors it reads the default columns. A single list of ``Column`` members and
+    /// names still works for now. ``ValueError`` for an unknown column or option key,
+    /// ``TypeError`` for an argument that is not a selector. Narrow the rows with
     /// ``filter_messages``.
-    #[pyo3(signature = (columns = None, *, options = None))]
+    #[pyo3(signature = (*selectors, options = None))]
     fn select(
         &self,
-        columns: Option<Vec<Bound<'_, PyAny>>>,
+        selectors: &Bound<'_, PyTuple>,
         options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<MboxSelection> {
         let chosen = SelectionOptions::from_python(options)?;
-        let names = columns
-            .map(|requested| {
-                requested
-                    .iter()
-                    .map(requested_name)
-                    .collect::<PyResult<Vec<_>>>()
-            })
-            .transpose()?;
-        select_columns(self.slot.get()?, names, chosen)
+        let columns = if selectors.is_empty() {
+            Column::defaults()
+        } else {
+            selected_columns(selectors)?
+        };
+        Ok(select_columns(self.slot.get()?, columns, chosen))
     }
 }
 

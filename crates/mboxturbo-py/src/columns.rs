@@ -10,9 +10,11 @@ use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use mboxturbo::Column;
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyTuple, PyType};
+
+use crate::selectors::{MessageSelector, SecuritySelector, Selector};
 
 /// A fixed column of the catalogue. Its string form is the catalogue name ``select`` accepts,
 /// and the static methods return the named groups as tuples in catalogue order. Columns of
@@ -237,4 +239,69 @@ pub(crate) fn requested_name(requested: &Bound<'_, PyAny>) -> PyResult<String> {
         return Ok(member.get().core().name().into_owned());
     }
     requested.extract()
+}
+
+pub(crate) fn selected_columns(arguments: &Bound<'_, PyTuple>) -> PyResult<Vec<Column>> {
+    let [only] = arguments.as_slice() else {
+        return arguments
+            .iter()
+            .enumerate()
+            .map(|(index, argument)| selector_column(&argument, index))
+            .collect();
+    };
+    if is_list_form(only) {
+        return listed_columns(only);
+    }
+    Ok(vec![selector_column(only, 0)?])
+}
+
+fn is_list_form(argument: &Bound<'_, PyAny>) -> bool {
+    !(argument.is_instance_of::<Selector>()
+        || argument.is_instance_of::<MessageSelector>()
+        || argument.is_instance_of::<SecuritySelector>()
+        || argument.is_instance_of::<PyType>())
+}
+
+fn listed_columns(requested: &Bound<'_, PyAny>) -> PyResult<Vec<Column>> {
+    if requested.is_none() {
+        return Ok(Column::defaults());
+    }
+    let names = requested
+        .extract::<Vec<Bound<'_, PyAny>>>()?
+        .iter()
+        .map(requested_name)
+        .collect::<PyResult<Vec<_>>>()?;
+    Column::parse_all(&names).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+fn selector_column(argument: &Bound<'_, PyAny>, index: usize) -> PyResult<Column> {
+    if let Ok(selector) = argument.cast::<Selector>() {
+        return Ok(selector.get().column().clone());
+    }
+    Err(PyTypeError::new_err(not_a_selector(
+        argument,
+        index.saturating_add(1),
+    )))
+}
+
+fn not_a_selector(argument: &Bound<'_, PyAny>, place: usize) -> String {
+    let base = "select takes selectors such as Header('Subject') or Body()";
+    if let Ok(class) = argument.cast::<PyType>() {
+        let name = class
+            .name()
+            .map_or_else(|_| String::new(), |name| name.to_string());
+        return format!("{base}, not the class {name} (argument {place}); call it: {name}()");
+    }
+    let name = argument
+        .get_type()
+        .name()
+        .map_or_else(|_| String::new(), |name| name.to_string());
+    let hint = if argument.is_instance_of::<MessageSelector>() {
+        "; call a method, such as Message().position()"
+    } else if argument.is_instance_of::<SecuritySelector>() {
+        "; call a method, such as Security().dmarc()"
+    } else {
+        ""
+    };
+    format!("{base}, not {name} (argument {place}){hint}")
 }
