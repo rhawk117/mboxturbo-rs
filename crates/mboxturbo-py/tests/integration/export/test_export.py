@@ -1,4 +1,4 @@
-"""Columnar selections: Arrow consumers, Parquet output and agreement with MboxMessage."""
+"""Columnar selections: Arrow consumers, Parquet output and agreement with MboxEntry."""
 
 import hashlib
 import sysconfig
@@ -20,7 +20,7 @@ from mboxturbo import (
     Header,
     Mailbox,
     MailboxExporterOptions,
-    MboxMessage,
+    MboxEntry,
     MboxSelection,
     Message,
     ParquetExporter,
@@ -35,16 +35,18 @@ from mboxturbo.tests.drafts import (
 pytestmark = pytest.mark.integration
 
 
-def expected_header_row(
-    message: MboxMessage, position: int, offset: int
-) -> dict[str, object]:
+def only_entry(mailbox: Mailbox) -> MboxEntry:
+    return next(iter(mailbox.entries()))
+
+
+def expected_header_row(entry: MboxEntry, offset: int) -> dict[str, object]:
     return {
-        'position': position,
+        'position': entry.position,
         'offset': offset,
-        'size': len(message.raw),
-        'subject': message.subject,
-        'from': [address.email for address in message.from_],
-        'received': message.get_all('received'),
+        'size': len(entry.raw_bytes),
+        'subject': entry.headers.subject,
+        'from': [address.email for address in entry.headers.from_],
+        'received': entry.headers.get_all('received'),
     }
 
 
@@ -83,15 +85,15 @@ class TestSelection:
         return Mailbox(mailbox_writer.write_raw(self.MULTIPART))
 
     @given(drafts=mailbox_drafts)
-    def test_header_columns_agree_with_the_message_api(
+    def test_header_columns_agree_with_the_entry_api(
         self, mailbox_writer: MailboxWriter, drafts: Sequence[MessageDraft]
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write(drafts))
         offsets = [0, *(len(draft.render()) for draft in drafts)]
         starts = [sum(offsets[: index + 1]) for index in range(len(drafts))]
         expected = [
-            expected_header_row(message, position, starts[position])
-            for position, message in enumerate(mailbox)
+            expected_header_row(entry, starts[entry.position])
+            for entry in mailbox.entries()
         ]
         assert pa.table(mailbox.select(*self.HEADER_SELECTORS)).to_pylist() == expected
 
@@ -120,7 +122,7 @@ class TestSelection:
         row = pa.table(
             multipart.select(Header('Date').date(), Header('Date').utc_offset())
         ).to_pylist()[0]
-        assert row['date'] == multipart[0].date
+        assert row['date'] == only_entry(multipart).headers.date
         assert row['date'].utcoffset() == timedelta(0)
         assert row['date_offset_minutes'] == 13 * 60
 
@@ -143,12 +145,14 @@ class TestSelection:
         assert 'attachment_sha256' not in columns
 
     @given(drafts=mailbox_drafts)
-    def test_the_raw_column_equals_each_messages_bytes(
+    def test_the_raw_column_equals_each_entrys_bytes(
         self, mailbox_writer: MailboxWriter, drafts: Sequence[MessageDraft]
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write(drafts))
         table = pa.table(mailbox.select(Message().raw()))
-        assert table.column('raw').to_pylist() == [message.raw for message in mailbox]
+        assert table.column('raw').to_pylist() == [
+            entry.raw_bytes for entry in mailbox.entries()
+        ]
 
 
 class TestConsumers:

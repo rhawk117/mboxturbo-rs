@@ -2,11 +2,12 @@
 
 from datetime import UTC, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 
 import pytest
 from hypothesis import example, given
 
-from mboxturbo import Mailbox, MboxMessage
+from mboxturbo import Mailbox, MboxEntry
 from mboxturbo.tests.drafts import (
     DatedDraft,
     MailboxWriter,
@@ -19,20 +20,33 @@ from mboxturbo.tests.drafts import (
 pytestmark = pytest.mark.integration
 
 
-def read_every_field(message: MboxMessage) -> list[object]:
+def only_entry(path: Path) -> MboxEntry:
+    return next(iter(Mailbox(path).entries()))
+
+
+def read_every_field(entry: MboxEntry) -> list[object]:
+    headers, body = entry.headers, entry.body
     return [
-        message.raw,
-        message.subject,
-        message.from_,
-        message.to,
-        message.cc,
-        message.date,
-        message.message_id,
-        message.text,
-        message.html,
-        [(item.filename, item.content_type, item.data) for item in message.attachments],
-        message.get('received'),
-        message.get_all('x.trace'),
+        entry.position,
+        entry.raw_bytes,
+        headers.subject,
+        headers.from_,
+        headers.to,
+        headers.cc,
+        headers.reply_to,
+        headers.date,
+        headers.message_id,
+        headers.fields,
+        body.plain_text,
+        body.html,
+        body.is_parsed,
+        [(item.filename, item.content_type, item.data) for item in entry.attachments],
+        [
+            (item.filename, item.content_type, item.data, item.content_id)
+            for item in entry.inline_parts
+        ],
+        headers.get('received'),
+        headers.get_all('x.trace'),
     ]
 
 
@@ -53,52 +67,51 @@ class TestHeaders:
     )
 
     @pytest.fixture
-    def message(self, mailbox_writer: MailboxWriter) -> MboxMessage:
-        return Mailbox(mailbox_writer.write_raw(self.PLAIN))[0]
+    def entry(self, mailbox_writer: MailboxWriter) -> MboxEntry:
+        return only_entry(mailbox_writer.write_raw(self.PLAIN))
 
-    def test_encoded_words_in_the_subject_are_decoded(self, message: MboxMessage) -> None:
-        assert message.subject == 'café'
+    def test_encoded_words_in_the_subject_are_decoded(self, entry: MboxEntry) -> None:
+        assert entry.headers.subject == 'café'
 
-    def test_addresses_keep_display_names(self, message: MboxMessage) -> None:
-        senders = [(address.name, address.email) for address in message.from_]
-        recipients = [address.email for address in message.to]
+    def test_addresses_keep_display_names(self, entry: MboxEntry) -> None:
+        senders = [(address.name, address.email) for address in entry.headers.from_]
+        recipients = [address.email for address in entry.headers.to]
         assert senders == [('Jane Doe', 'jane@example.com')]
         assert recipients == ['a@example.org', 'b@example.org']
-        assert len(message.cc) == 1
+        assert len(entry.headers.cc) == 1
         assert (
-            repr(message.from_[0]) == "Address(name='Jane Doe', email='jane@example.com')"
+            repr(entry.headers.from_[0])
+            == "Address(name='Jane Doe', email='jane@example.com')"
         )
 
-    def test_the_repr_names_the_class_with_subject_and_size(
-        self, message: MboxMessage
+    def test_the_repr_names_the_class_with_position_subject_and_size(
+        self, entry: MboxEntry
     ) -> None:
-        text = repr(message)
-        assert text.startswith('MboxMessage(subject=')
-        assert text.endswith(f'size={len(message.raw)})')
+        assert repr(entry) == (
+            f"MboxEntry(position=0, subject='café', size={len(entry.raw_bytes)})"
+        )
 
     def test_the_mbox_separator_is_not_mistaken_for_a_from_header(
-        self, message: MboxMessage
+        self, entry: MboxEntry
     ) -> None:
-        assert message.get('from') == 'Jane Doe <jane@example.com>'
-        assert message.message_id == 'one@example.com'
+        assert entry.headers.get('from') == 'Jane Doe <jane@example.com>'
+        assert entry.headers.message_id == 'one@example.com'
 
     def test_repeated_headers_come_back_in_file_order_unfolded(
-        self, message: MboxMessage
+        self, entry: MboxEntry
     ) -> None:
-        assert message.get_all('RECEIVED') == [
+        assert entry.headers.get_all('RECEIVED') == [
             'from mx1.example.com\tby mail.example.org; Mon, 1 Jan 2024',
             'from mx2.example.com by mx1.example.com',
         ]
-        assert message.get('x-absent') is None
+        assert entry.headers.get('x-absent') is None
 
-    def test_the_date_is_aware_and_keeps_its_own_offset(
-        self, message: MboxMessage
-    ) -> None:
+    def test_the_date_is_aware_and_keeps_its_own_offset(self, entry: MboxEntry) -> None:
         minus_five = timezone(timedelta(hours=-5))
-        assert message.date == datetime(2024, 1, 1, 5, tzinfo=UTC)
-        assert message.date == datetime(2024, 1, 1, tzinfo=minus_five)
-        assert message.date is not None
-        assert message.date.utcoffset() == timedelta(hours=-5)
+        assert entry.headers.date == datetime(2024, 1, 1, 5, tzinfo=UTC)
+        assert entry.headers.date == datetime(2024, 1, 1, tzinfo=minus_five)
+        assert entry.headers.date is not None
+        assert entry.headers.date.utcoffset() == timedelta(hours=-5)
 
 
 class TestBodies:
@@ -124,13 +137,11 @@ class TestBodies:
     )
 
     @pytest.fixture
-    def message(self, mailbox_writer: MailboxWriter) -> MboxMessage:
-        return Mailbox(mailbox_writer.write_raw(self.MULTIPART))[0]
+    def entry(self, mailbox_writer: MailboxWriter) -> MboxEntry:
+        return only_entry(mailbox_writer.write_raw(self.MULTIPART))
 
-    def test_attachments_are_decoded_with_name_and_type(
-        self, message: MboxMessage
-    ) -> None:
-        (attachment,) = message.attachments
+    def test_attachments_are_decoded_with_name_and_type(self, entry: MboxEntry) -> None:
+        (attachment,) = entry.attachments
         assert attachment.filename == 'x.bin'
         assert attachment.content_type == 'application/octet-stream'
         assert attachment.data == b'\x00\x01\x02'
@@ -140,10 +151,10 @@ class TestBodies:
         )
 
     def test_html_only_messages_offer_html_and_derived_text(
-        self, message: MboxMessage
+        self, entry: MboxEntry
     ) -> None:
-        assert '<p>hello</p>' in message.html[0]
-        assert 'hello' in message.text[0]
+        assert '<p>hello</p>' in entry.body.html[0]
+        assert 'hello' in entry.body.plain_text[0]
 
 
 class TestStdlibParity:
@@ -151,10 +162,10 @@ class TestStdlibParity:
     def test_subject_and_sender_match_what_the_stdlib_parses(
         self, mailbox_writer: MailboxWriter, draft: MessageDraft
     ) -> None:
-        message = Mailbox(mailbox_writer.write([draft]))[0]
-        stdlib = message.to_email_message()
-        assert message.subject == stdlib['Subject']
-        assert [address.email for address in message.from_] == [draft.sender]
+        entry = only_entry(mailbox_writer.write([draft]))
+        stdlib = entry.to_email_message()
+        assert entry.headers.subject == stdlib['Subject']
+        assert [address.email for address in entry.headers.from_] == [draft.sender]
         assert stdlib.get_unixfrom() == f'From {draft.sender} Mon Jan  1 00:00:00 2024'
 
 
@@ -167,7 +178,7 @@ class TestDates:
         self, mailbox_writer: MailboxWriter, draft: DatedDraft
     ) -> None:
         expected = parsedate_to_datetime(draft.date)
-        parsed = Mailbox(mailbox_writer.write_raw(draft.render()))[0].date
+        parsed = only_entry(mailbox_writer.write_raw(draft.render())).headers.date
         assert parsed == expected
         assert parsed is not None
         assert parsed.utcoffset() == expected.utcoffset()
@@ -183,14 +194,20 @@ class TestHostileInput:
         self, mailbox_writer: MailboxWriter, contents: bytes
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write_raw(contents))
-        fields = [read_every_field(message) for message in mailbox]
+        entries = mailbox.entries()
+        fields = [read_every_field(entry) for entry in entries]
         batched = [
-            read_every_field(message) for batch in mailbox.batches(4) for message in batch
+            read_every_field(entry) for batch in entries.batches(4) for entry in batch
         ]
+        eager = [read_every_field(entry) for entry in entries.eager_load_attachments()]
         assert fields == batched
+        assert fields == eager
 
     def test_header_names_containing_dots_are_found(
         self, mailbox_writer: MailboxWriter
     ) -> None:
         contents = b'From a\nX.Trace: route\nSubject: s\n\nbody\n'
-        assert Mailbox(mailbox_writer.write_raw(contents))[0].get('X.Trace') == 'route'
+        assert (
+            only_entry(mailbox_writer.write_raw(contents)).headers.get('X.Trace')
+            == 'route'
+        )
