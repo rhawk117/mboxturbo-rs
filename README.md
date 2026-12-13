@@ -11,64 +11,132 @@ Rust rewrite of [MboxTurbo](https://github.com/rhawk117/mboxturbo): offset-index
 
 ## Python
 
+`select()` is the fast way to read mail. You name what you want from each message, and the Rust side reads only that. `MboxEntry` is the convenience for whole messages: every header, body and attachment, one object each.
+
+```python
+from mboxturbo import Body, Header, Mailbox
+
+with Mailbox('inbox.mbox', index='inbox.mbxidx') as mailbox:
+    print(len(mailbox))
+
+    rows = mailbox.select(Header('Subject'), Header('From').addresses(), Body().text())
+    for subject, senders, text in rows:
+        print(subject, senders, len(text or ''))
+```
+
+A row is a tuple with one value per selector, in the order given. A type checker knows the type of each value for up to eight selectors; for a list of selectors built at run time it knows the union of their types. `Header(..)`, `Body()`, `Attachment()`, `Message()` and `Security()` make the selectors; the table under "Pipeline" lists them.
+
+Looping gives one row at a time. `batches(n)` gives lists of `n` rows, `entries()` gives the same messages as whole `MboxEntry` objects, and Arrow consumers read the selection directly (see "Pipeline"). A filter narrows any of them:
+
+```python
+from datetime import UTC, datetime
+
+from mboxturbo import Attachment, DatetimeRange, Header, Mailbox
+
+with Mailbox('inbox.mbox') as mailbox:
+    selection = mailbox.select(Header('Subject'), Header('Date').date())
+
+    for rows in selection.batches(1_000):
+        print(len(rows), rows[0])
+
+    january = selection.filter_messages(
+        DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 2, 1, tzinfo=UTC))
+    )
+    print(january.messages, [entry.position for entry in january.entries()])
+
+    for (attachments,) in mailbox.select(Attachment()):
+        for attachment in attachments:
+            data = attachment.data
+```
+
+Entries are for code that wants the whole message:
+
 ```python
 from mboxturbo import Mailbox
 
-with Mailbox('inbox.mbox', index='inbox.mbxidx') as mailbox:
-    print(len(mailbox), mailbox[-1].subject)
+with Mailbox('inbox.mbox') as mailbox:
+    last = mailbox[-1]
+    print(last.position, last.headers.subject, last.headers.from_)
 
-    for message in mailbox:
-        hops = message.get_all('Received')
+    for entry in mailbox:
+        hops = entry.headers.get_all('Received')
+        texts = entry.body.plain_text
+        payloads = [attachment.data for attachment in entry.attachments]
 
-    for batch in mailbox.batches(1_000):
-        for message in batch:
-            payloads = [attachment.data for attachment in message.attachments]
+    for group in mailbox.entries().batches(100):
+        print(len(group))
+
+    message = last.to_email_message()
+
+print(last.headers.subject)
 ```
+
+What each costs, in microseconds per message:
+
+| Read | `select()` loop | loop over entries |
+| --- | --- | --- |
+| subject | 0.33 | 5.8 |
+| six headers | 0.68 | 6.4 |
+| six headers and plain text | 2.7 | 7.2 |
+| text and HTML | 6.0 | 11.0 |
+| attachments | 2.9 | 9.4 |
+
+These were measured with one Python thread looping over 8,000 messages (86 MB of ordinary mail), page cache warm, release build, 12 cores, as the median of 12 rounds. An entry costs about 6 microseconds before any field is read, because it copies and parses the whole mail. Mail with large attachments costs more in both columns.
 
 - Without `index=`, the index is saved beside the mailbox as `<mailbox path>.mbxidx` (`inbox.mbox` gets `inbox.mbox.mbxidx`) and reused while it matches. Anyone who can write the mailbox's directory controls that path, so the file is trusted only when it is a regular file owned by the mailbox's owner: a symlink, FIFO or foreign-owned file is never mapped and is replaced by a rebuilt index. A directory that cannot be written leaves nothing behind and the index stays in memory.
 - `index=` names the cache file explicitly: reused while it matches the mailbox, rebuilt and rewritten when missing, stale or written by an earlier index format, and `CorruptIndexError` (file left untouched) when its header is damaged.
 - The index is mapped rather than loaded: each block is verified on first use, and a damaged block triggers a rescan and a rewrite instead of an error.
-- Header fields (`subject`, `from_`, `to`, `cc`, `date`, `message_id`, `get`, `get_all`) parse the header block only. Bodies and attachments trigger the full MIME parse.
-- `batches()` decodes bodies and attachments in parallel. For header-only passes, plain iteration is faster.
-- Iterators are safe to share between threads; each `next` claims a distinct message or batch.
-- `get` and `get_all` return raw, unfolded values; encoded words stay as written. `subject` and the address fields are decoded.
-- `to_email_message()` hands the same bytes to `email.message_from_bytes` for code that needs `EmailMessage`.
-- A message the parser cannot handle, including input that makes the parser panic, never raises: bodies and attachments read as empty, and header fields keep whatever the header-only parse recovers; the rest of the mailbox is unaffected. `Received` headers are kept raw, and numeric `Date` zones past twelve hours (`+1300`, `+1400`) are read from the header itself rather than from the parsed zone.
+- Rows hold only what the selectors name, and they stay usable after `close()`. Selector rows read ahead in parallel with the interpreter released. Loop over rows by default. `batches(n)` is for code that wants groups, and its iterator can be shared between threads: each `next` claims a distinct run of rows.
+- `Body()` holds both the text and the HTML and converts the one that is missing, so `Body().text()` is cheaper in time (2.7 microseconds against 5.4) and takes half the memory when only text is needed.
+- `Header('From').addresses()` gives the address strings only, and `None` for a name without an address (`MAILER-DAEMON`). `entry.headers.from_` gives `Address` objects with display names.
+- A row with whole attachments holds every attachment of its message. A batch of `select(Attachment())` rows holds every file in it at once, so loop over them, or use batches of 16 or fewer.
+- Entries: loop unless you need groups. `entries().batches(n)` and slices under 256 messages are read on the calling thread, and longer ones in parallel. A batch is not a way to go faster: on large mail it costs up to 1.7 times the loop, because it holds every mail of the batch at once.
+- An entry holds a full copy of its mail, so a list or a slice of entries (`list(mailbox)` or `mailbox[:1000]`) holds full copies of every mail in it. Use `select()` or loop on large files.
+- Attachment data of an entry is decoded on each read of `attachment.data`, so keep it in a variable. `entries().eager_load_attachments()` decodes while reading and pays only when the data is read more than once. Keeping `raw_bytes` holds the raw mail twice. `entry.headers` and `entry.body` share the entry's data, so keeping them keeps the whole entry.
+- `entry.headers.get` and `get_all` return raw, unfolded values; encoded words stay as written. `headers.subject` and the address properties are decoded. `to_email_message()` hands the raw bytes to `email.message_from_bytes` for code that needs `EmailMessage`.
+- A message the parser cannot handle, including input that makes the parser panic, never raises: `entry.body.is_parsed` is `False` and both body lists are empty. `Received` headers are kept raw, and numeric `Date` zones past twelve hours (`+1300`, `+1400`) are read from the header itself rather than from the parsed zone.
+- Entries, rows and their values outlive `close()`. Iterators, `MboxEntries` objects, selections and Arrow streams keep the file mapped and locked until they are dropped, so `close()` frees nothing while one is alive.
 - Parallel work uses a thread pool that does not survive `os.fork()`; use the `forkserver` (the 3.14 default) or `spawn` start method.
 
 ## Pipeline: Arrow and Parquet
 
 ```python
-import duckdb
-import polars as pl
-import pyarrow as pa
-
-from mboxturbo import Attachment, Header
-
-selection = mailbox.select(
-    Header('From').addresses(),
-    Header('Subject'),
-    Header('Date').date(),
-    Header('Received').all(),
-    Attachment().sha256(),
-)
-table = pa.table(selection)
-frame = pl.DataFrame(selection)
-duckdb.sql('select subject, len(received) as hops from selection')
-selection.use_exporter(
-    ParquetExporter,
-    MailboxExporterOptions('inbox.parquet', extra={'compression': 'zstd'}),
-)
-
 from datetime import UTC, datetime
-from mboxturbo import DatetimeRange, MailboxExporterOptions, ParquetExporter
 
-january = mailbox.select().filter_messages(
-    DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 2, 1, tzinfo=UTC))
+import pyarrow as pa
+import polars as pl
+
+from mboxturbo import (
+    Attachment,
+    DatetimeRange,
+    Header,
+    Mailbox,
+    MailboxExporterOptions,
+    ParquetExporter,
 )
+
+with Mailbox('inbox.mbox') as mailbox:
+    selection = mailbox.select(
+        Header('From').addresses(),
+        Header('Subject'),
+        Header('Date').date(),
+        Header('Received').all(),
+        Attachment().sha256(),
+    )
+    table = pa.table(selection)
+    frame = pl.DataFrame(selection)
+    selection.use_exporter(
+        ParquetExporter,
+        MailboxExporterOptions('inbox.parquet', extra={'compression': 'zstd'}),
+    )
+
+    january = selection.filter_messages(
+        DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 2, 1, tzinfo=UTC))
+    )
+    print(january.messages)
 ```
 
-- `select` returns a reusable selection that any Arrow consumer reads through `__arrow_c_stream__` (verified with pyarrow 26, polars 2.1, DuckDB 2.0, and pandas 3.1 through `DataFrame.from_arrow`). Every read extracts in parallel in Rust; no Python object is created per message.
+- `select` returns a reusable selection that any Arrow consumer reads through `__arrow_c_stream__` (verified with pyarrow 26, polars 2.1, DuckDB 2.0, and pandas 3.1 through `DataFrame.from_arrow`). Every read extracts in parallel in Rust, and an Arrow read creates no Python object per message (looping over rows does). DuckDB reads a selection by its variable name: `duckdb.sql('select subject, len(received) as hops from selection')`.
 - Parsing follows the selectors: `Message().position()`, `.offset()` and `.size()` read only the index, header selectors run a header-only parser that skips every header no selector needs, and only `Body()` and `Attachment()` selectors pay for the full MIME parse.
 - `select(*selectors)` reads what the selectors name, in the order given, and `select()` with none reads the default columns. Every selector gives one Arrow column, named in the last column below. A header outside the table keeps the name as written: `Header('X-Mailer').all()` is the column `header:X-Mailer`, holding every value of that header. An argument that is not a selector, such as a list or a string, raises `TypeError` that shows the call to write.
 
@@ -118,7 +186,7 @@ january = mailbox.select().filter_messages(
   The rows marked default are what `select()` reads with no argument: every column that needs only the index or the headers. `select(*Security.triage())` reads the defaults plus every `Security` selector in the table; [docs/soc-guide.md](docs/soc-guide.md) describes those.
 - `select(*selectors, options=ColumnSelectionOptions(batch_size=, trusted_relays=))` picks the columns; `.batch_size(n)` and `.trusted_relays(TrustedRelays(...))` on the selection set the same values. `MboxSelection.filter_messages(DatetimeRange(since, until), Positions([...]))` returns a new, narrower selection: `DatetimeRange` takes timezone-aware datetimes (`since <= date < until` on the index date, so an undated message is dropped once either is given), and filters of one kind intersect.
 - `use_exporter(ParquetExporter, MailboxExporterOptions(path, ...))` writes atomically while the next batches are extracted on other threads; `extra={'compression': ...}` is `zstd` (default, level 1), `snappy` or `none`. An existing file raises `FileExistsError` unless `overwrite=True`. Any object with `begin(schema, out, extra)`, `write_batch(batch, out)` and `finish(out)` works as an exporter too, passed as an instance or a class.
-- `Mailbox` is a `collections.abc.Sequence` of `MboxMessage` (messages compare by raw bytes). Use it with `with` or call `close()`: one garbage-collected while still open raises `ResourceWarning`, which `disable_memory_leak_warnings()` turns off. `index_mbox_file(path, out=None)` writes the index file without keeping a mailbox open.
+- `Mailbox` is a `collections.abc.Sequence` of `MboxEntry` (entries compare by raw bytes). Use it with `with` or call `close()`: one garbage-collected while still open raises `ResourceWarning`, which `disable_memory_leak_warnings()` turns off. `index_mbox_file(path, out=None)` writes the index file without keeping a mailbox open.
 
 ## Command line
 
