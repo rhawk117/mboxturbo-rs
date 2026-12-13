@@ -33,14 +33,22 @@ impl Address {
 
 #[pymethods]
 impl Attachment {
-    /// ``Attachment(filename=..., content_type=..., size=N)`` with ``size`` in bytes.
+    /// ``Attachment(filename=..., content_type=..., size=N)`` with ``size`` in bytes; for an
+    /// attachment of an entry it decodes the bytes to learn the size.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         Ok(format!(
             "Attachment(filename={}, content_type={}, size={})",
             python_repr(py, self.filename.as_deref())?,
             python_repr(py, self.content_type.as_deref())?,
-            self.data.bind(py).as_bytes().len()
+            self.bytes(py)?.as_bytes().len()
         ))
+    }
+
+    /// The decoded bytes. An attachment of an entry decodes them on each read; one of a message
+    /// is decoded already and is the same object each time.
+    #[getter]
+    fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        self.bytes(py)
     }
 }
 
@@ -79,8 +87,10 @@ impl PyMboxMessage {
                 .attachments()
                 .map(|attachment| Attachment {
                     filename: attachment.filename.map(str::to_owned),
+                    content_id: None,
                     content_type: attachment.content_type(),
-                    data: PyBytes::new(py, &attachment.data).unbind(),
+                    data: PartData::Decoded(PyBytes::new(py, &attachment.data).unbind()),
+                    is_inline: false,
                 })
                 .collect()
         })

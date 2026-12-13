@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use pyo3::prelude::*;
 
+use crate::message::{Attachment, PartList, PartSlot};
+
 /// The decoded bodies of one entry.
 ///
 /// It shares the entry's data, so keeping a body object keeps the whole entry, its raw bytes
@@ -20,6 +22,19 @@ impl PyMessageBody {
 
     pub(super) const fn new(entry: Arc<mboxturbo::MboxEntry>) -> Self {
         Self { entry }
+    }
+
+    fn parts<'part>(
+        &self,
+        list: PartList,
+        parts: impl Iterator<Item = mboxturbo::EntryAttachment<'part>>,
+    ) -> Vec<Attachment> {
+        parts
+            .enumerate()
+            .map(|(index, part)| {
+                Attachment::in_entry(&self.entry, PartSlot::new(index, list), &part)
+            })
+            .collect()
     }
 }
 
@@ -40,11 +55,24 @@ impl PyMessageBody {
         )
     }
 
+    /// Every attachment. Each one decodes its bytes when ``data`` is read.
+    #[getter]
+    fn attachments(&self) -> Vec<Attachment> {
+        self.parts(PartList::Attachments, self.entry.attachments())
+    }
+
     /// HTML bodies; a text-only message yields its text converted to HTML. Converted versions
     /// are computed on each read.
     #[getter]
     fn html(&self) -> Vec<Cow<'_, str>> {
         self.body().html_bodies().collect()
+    }
+
+    /// The parts that are neither containers, text bodies nor attachments, such as an inline
+    /// image. Each one decodes its bytes when ``data`` is read.
+    #[getter]
+    fn inline_parts(&self) -> Vec<Attachment> {
+        self.parts(PartList::Inline, self.entry.inline_parts())
     }
 
     /// ``False`` when the message could not be parsed, in which case both body lists are empty;

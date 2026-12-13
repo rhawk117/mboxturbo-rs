@@ -31,12 +31,14 @@ mod methods;
 
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::Arc;
 
 use cell::Held;
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDateTime, PyDelta, PyDict, PyString, PyTzInfo};
 
+use crate::errors::MboxTurboError;
 use crate::mailbox::Shared;
 
 const FIRST_DATETIME_SECOND: i64 = -62_135_596_800;
@@ -51,12 +53,85 @@ pub(crate) struct PyMboxMessage {
 }
 
 /// A decoded attachment.
-#[pyclass(frozen, get_all, module = "mboxturbo")]
+#[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Attachment {
+    #[pyo3(get)]
+    content_id: Option<String>,
+    #[pyo3(get)]
     content_type: Option<String>,
-    data: Py<PyBytes>,
+    data: PartData,
+    #[pyo3(get)]
     filename: Option<String>,
+    #[pyo3(get)]
+    is_inline: bool,
+}
+
+/// Which of an entry's two part lists a part is in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PartList {
+    Attachments,
+    Inline,
+}
+
+/// A part's place in an entry: which list, and its index there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PartSlot {
+    index: usize,
+    list: PartList,
+}
+
+impl PartSlot {
+    pub(crate) const fn new(index: usize, list: PartList) -> Self {
+        Self { index, list }
+    }
+}
+
+/// Where an attachment's bytes come from.
+#[derive(Debug)]
+enum PartData {
+    Decoded(Py<PyBytes>),
+    InEntry {
+        entry: Arc<mboxturbo::MboxEntry>,
+        slot: PartSlot,
+    },
+}
+
+impl Attachment {
+    fn bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        match &self.data {
+            PartData::Decoded(bytes) => Ok(bytes.bind(py).clone()),
+            PartData::InEntry { entry, slot } => {
+                let decoded = py.detach(|| part_data(entry, *slot));
+                decoded.map_or_else(
+                    || {
+                        Err(MboxTurboError::new_err(format!(
+                            "the entry has no part {} in its {:?} list",
+                            slot.index, slot.list
+                        )))
+                    },
+                    |data| Ok(PyBytes::new(py, &data)),
+                )
+            },
+        }
+    }
+
+    pub(crate) fn in_entry(
+        entry: &Arc<mboxturbo::MboxEntry>,
+        slot: PartSlot,
+        part: &mboxturbo::EntryAttachment<'_>,
+    ) -> Self {
+        Self {
+            content_id: part.content_id().map(str::to_owned),
+            content_type: part.content_type().map(str::to_owned),
+            data: PartData::InEntry {
+                entry: Arc::clone(entry),
+                slot,
+            },
+            filename: part.filename().map(str::to_owned),
+            is_inline: part.is_inline(),
+        }
+    }
 }
 
 impl PyMboxMessage {
@@ -94,6 +169,14 @@ impl From<mboxturbo::Address<'_>> for Address {
             email: address.email.map(str::to_owned),
         }
     }
+}
+
+fn part_data(entry: &mboxturbo::MboxEntry, slot: PartSlot) -> Option<Cow<'_, [u8]>> {
+    let part = match slot.list {
+        PartList::Attachments => entry.attachments().nth(slot.index),
+        PartList::Inline => entry.inline_parts().nth(slot.index),
+    };
+    part.map(|found| found.data())
 }
 
 pub(crate) fn python_repr(py: Python<'_>, value: Option<&str>) -> PyResult<String> {
