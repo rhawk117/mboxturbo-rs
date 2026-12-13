@@ -31,8 +31,8 @@ impl Mailbox {
     /// entries for a slice of any step. Each entry is a full copy of its mail and a slice holds
     /// full copies of every mail in it, so loop or use ``select()`` on large files. The entries
     /// stay readable after ``close()``. ``IndexError`` when the position is out of range,
-    /// ``MboxTurboError`` naming a position whose message cannot be read, ``ValueError`` once
-    /// closed. The interpreter is released while the mail is copied.
+    /// ``MboxTurboError`` naming a position whose message cannot be read, ``ValueError``
+    /// once closed. The interpreter is released while the mail is copied.
     fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let mailbox = self.slot.get()?;
         if let Ok(slice) = key.cast::<PySlice>() {
@@ -74,8 +74,8 @@ impl Mailbox {
         )
     }
 
-    /// A fresh iterator over every message as an ``MboxEntry``, last first; ``ValueError`` once
-    /// closed.
+    /// A fresh iterator over every message as an ``MboxEntry``, last first; ``ValueError``
+    /// once closed.
     fn __reversed__(&self) -> PyResult<ReversedIterator> {
         let mailbox = self.slot.get()?;
         Ok(ReversedIterator {

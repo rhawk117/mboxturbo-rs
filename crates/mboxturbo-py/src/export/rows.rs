@@ -146,8 +146,8 @@ impl RowIterator {
 }
 
 /// Iterates lists of rows in selection order; safe to share between threads, each ``next``
-/// claiming a distinct run of consecutive rows. It ends for good after the last row or the first
-/// error.
+/// claiming a distinct run of consecutive rows. It ends for good after the last row or the
+/// first error.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct RowBatchIterator {

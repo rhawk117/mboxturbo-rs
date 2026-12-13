@@ -2040,7 +2040,7 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n";
             .zip(flags.iter())
             .map(|((plain_text, html), flag)| BodyCell {
                 html,
-                is_parsed: flag.expect("checked non-null"),
+                is_parsed: flag.expect("flag was checked non-null"),
                 plain_text,
             })
             .collect()

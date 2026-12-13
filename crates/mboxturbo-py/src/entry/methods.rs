@@ -9,8 +9,8 @@ use super::*;
 
 #[pymethods]
 impl PyMboxEntry {
-    /// Whether ``other`` is an entry with the same raw bytes; ``NotImplemented`` for any other
-    /// type.
+    /// Whether ``other`` is an entry with the same raw bytes; ``NotImplemented`` for any
+    /// other type.
     fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
         self.inner.mail == other.get().inner.mail
     }

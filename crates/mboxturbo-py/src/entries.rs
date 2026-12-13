@@ -112,8 +112,8 @@ pub(crate) struct EntryIterator {
     load: AttachmentLoad,
 }
 
-/// Iterates lists of entries; safe to share between threads, each ``next`` claiming a distinct
-/// batch.
+/// Iterates lists of entries; safe to share between threads, each ``next`` claiming a
+/// distinct batch.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct EntryBatchIterator {

@@ -23,8 +23,8 @@ impl Selector {
         PyGenericAlias::new(cls.py(), cls.as_any(), item)
     }
 
-    /// Whether ``other`` selects the same column; ``NotImplemented`` for anything but a
-    /// selector.
+    /// Whether ``other`` selects the same column; ``NotImplemented`` for anything
+    /// but a selector.
     fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
         self.column == other.get().column
     }

@@ -343,13 +343,13 @@ pub enum HeaderReading {
     /// The header as a date, `Timestamp(Microsecond, "UTC")`, null when absent or unreadable;
     /// like [`Column::Date`] it reads the message bytes without a parse.
     Date,
-    /// The message id without angle brackets, nullable `Utf8`; the last id when the header holds
-    /// several.
+    /// The message id without angle brackets, nullable `Utf8`; the last id when the
+    /// header holds several.
     MessageId,
     /// The decoded text with RFC 2047 encoded words resolved, nullable `Utf8`.
     Text,
-    /// The UTC offset of the date in minutes, nullable `Int32`, null when the date is absent or
-    /// unreadable.
+    /// The UTC offset of the date in minutes, nullable `Int32`, null when the date is
+    /// absent or unreadable.
     UtcOffset,
 }
 

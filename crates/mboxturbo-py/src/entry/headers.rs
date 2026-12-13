@@ -51,8 +51,8 @@ impl PyMessageHeaders {
     }
 
     /// ``Date:`` as an aware datetime in the header's own UTC offset, or ``None`` when the
-    /// header is absent, unreadable, or a moment outside the years 1 to 9999 in UTC or in that
-    /// offset.
+    /// header is absent, unreadable, or a moment outside the years 1 to 9999 in UTC or in
+    /// that offset.
     #[getter]
     fn date<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDateTime>>> {
         self.headers()
@@ -73,8 +73,8 @@ impl PyMessageHeaders {
         self.headers().from().map(Address::from).collect()
     }
 
-    /// First value of the header called ``name`` (any case), unfolded; encoded words are left as
-    /// written.
+    /// First value of the header called ``name`` (any case), unfolded; encoded words are left
+    /// as written.
     fn get(&self, name: &str) -> Option<&str> {
         self.headers().get(name)
     }

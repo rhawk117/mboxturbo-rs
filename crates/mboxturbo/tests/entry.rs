@@ -467,7 +467,7 @@ Content-Transfer-Encoding: base64\n\nAAEC\n\
             data,
             [
                 Cow::Borrowed(&[0_u8, 1, 2][..]),
-                Cow::Borrowed(&b"caf\xc3\xa9 ok"[..]),
+                Cow::Borrowed("caf\u{e9} ok".as_bytes()),
                 Cow::Borrowed(&b"raw"[..]),
             ],
             "each attachment is decoded by its own transfer encoding"
@@ -688,8 +688,11 @@ Content-Transfer-Encoding: base64\n\nAAEC\n\
         let mut twice = MESSAGE.to_vec();
         twice.extend_from_slice(MESSAGE);
         let (_directory, mailbox) = open(&twice);
-        let first = mailbox.message(0).expect("first message").to_entry();
-        let second = mailbox.message(1).expect("second message").to_entry();
+        let first = mailbox.message(0).expect("first message exists").to_entry();
+        let second = mailbox
+            .message(1)
+            .expect("second message exists")
+            .to_entry();
         assert_ne!(
             first.position(),
             second.position(),

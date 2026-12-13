@@ -145,7 +145,7 @@ class TestSelection:
         assert 'attachment_sha256' not in columns
 
     @given(drafts=mailbox_drafts)
-    def test_the_raw_column_equals_each_entrys_bytes(
+    def test_the_raw_column_equals_the_bytes_of_each_entry(
         self, mailbox_writer: MailboxWriter, drafts: Sequence[MessageDraft]
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write(drafts))
