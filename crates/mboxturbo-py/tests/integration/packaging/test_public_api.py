@@ -114,3 +114,9 @@ class TestOptionKeys:
             ColumnSelectionOptions.__optional_keys__,
             ColumnSelectionOptions.__readonly_keys__,
         ) == (frozenset(), keys, keys)
+
+
+class TestSelectors:
+    def test_the_selector_classes_are_exported(self) -> None:
+        names = {'Attachment', 'Body', 'Header', 'Message', 'Security', 'Selector'}
+        assert names <= set(mboxturbo.__all__)

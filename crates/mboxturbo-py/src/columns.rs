@@ -222,6 +222,18 @@ impl CatalogueColumn {
     }
 }
 
+/// The catalogue columns for security triage, in catalogue order: the defaults plus every opt-in
+/// column but `raw`.
+pub(crate) fn security_columns() -> Vec<Column> {
+    let defaults = Column::defaults();
+    Column::catalogue()
+        .into_iter()
+        .filter(|column| {
+            *column != Column::Raw && (defaults.contains(column) || column.is_opt_in())
+        })
+        .collect()
+}
+
 pub(crate) fn requested_name(requested: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(member) = requested.cast::<CatalogueColumn>() {
         return Ok(member.get().core().name().into_owned());

@@ -62,10 +62,8 @@ impl CatalogueColumn {
     /// The columns for security triage: the defaults plus every opt-in column but ``raw``.
     #[staticmethod]
     fn security(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
-        let defaults = Column::defaults();
-        Self::group(py, |column| {
-            *column != Column::Raw && (defaults.contains(column) || column.is_opt_in())
-        })
+        let security = security_columns();
+        Self::group(py, |column| security.contains(column))
     }
 
     /// The catalogue name, such as ``'subject'`` or ``'verdict_dmarc'``.

@@ -388,6 +388,120 @@ class MboxEntries:
         looping and ``batches`` decode ahead, in parallel for batches.
         """
 
+class Selector[T]:
+    """What ``select`` is asked to read from each message, typed by what it gives.
+
+    A selector is made by ``Header``, ``Body``, ``Attachment``, ``Message`` or
+    ``Security`` and cannot be made directly. Two selectors are equal when they select
+    the same column. ``repr(selector)`` is the code that makes it and ``str(selector)``
+    the Arrow column name.
+
+    Examples
+    --------
+    ``Header('Date').date()`` is a ``Selector[datetime | None]``: the ``Date`` header
+    as an aware datetime, ``None`` when it is absent or unreadable.
+    """
+
+    # Does not exist at runtime; it only ties T to the class for the type checker.
+    def _value(self) -> T: ...
+    def __eq__(self, other: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+    def __class_getitem__(cls, item: object, /) -> object: ...
+
+@final
+class Header(Selector[str | None]):
+    """A header by name, matched ignoring case, for ``select``.
+
+    Bare, it gives the decoded text of the last header of that name, ``None`` when
+    absent. ``Header('Return-Path')`` gives the first raw value instead, because the
+    final delivery writes that header on top. The methods read the header another way.
+    A name that is empty or holds a colon raises ``ValueError``.
+    """
+
+    def __new__(cls, name: str, /) -> Header: ...
+    def all(self) -> Selector[list[str]]:
+        """Every raw value of the header, in message order."""
+    def addresses(self) -> Selector[list[str]]:
+        """The addresses of the last value, empty when there are none."""
+    def date(self) -> Selector[datetime | None]:
+        """The last value as an aware datetime, ``None`` when absent or unreadable."""
+    def utc_offset(self) -> Selector[int | None]:
+        """The UTC offset of the last value read as a date, in minutes."""
+    def message_id(self) -> Selector[str | None]:
+        """The last value as a message id without angle brackets."""
+
+@final
+class Body(Selector[MessageBody]):
+    """The body for ``select``: bare, the whole ``MessageBody`` of each message."""
+
+    def __new__(cls) -> Body: ...
+    def text(self) -> Selector[str | None]:
+        """The plain-text bodies joined by newlines, ``None`` when there are none."""
+    def html(self) -> Selector[str | None]:
+        """The HTML bodies joined by newlines, ``None`` when there are none."""
+
+@final
+class Attachment(Selector[list[EntryAttachment]]):
+    """The attachments for ``select``: bare, every ``EntryAttachment`` of each message."""
+
+    def __new__(cls) -> Attachment: ...
+    def names(self) -> Selector[list[str | None]]:
+        """The file name of each part, ``None`` for an unnamed one."""
+    def types(self) -> Selector[list[str | None]]:
+        """The media type of each part."""
+    def sizes(self) -> Selector[list[int]]:
+        """The decoded size of each part in bytes."""
+    def sha256(self) -> Selector[list[str]]:
+        """The lowercase hex SHA-256 of each decoded part."""
+    def inline(self) -> Attachment:
+        """The same selectors over the inline parts; on those, the same selection."""
+
+@final
+class Message:
+    """Where a message sits in the mailbox. It is not a ``Selector``; its methods are."""
+
+    def __new__(cls) -> Message: ...
+    def position(self) -> Selector[int]:
+        """The position of the message in the mailbox."""
+    def offset(self) -> Selector[int]:
+        """The byte offset of the message in the mbox file."""
+    def size(self) -> Selector[int]:
+        """The size of the message in bytes."""
+    def raw(self) -> Selector[bytes]:
+        """The raw bytes of the message."""
+
+@final
+class Security:
+    """The verdicts and parsed headers for triage. Its methods are selectors.
+
+    The verdicts need ``TrustedRelays`` and are ``None`` without them.
+    """
+
+    def __new__(cls) -> Security: ...
+    def dmarc(self) -> Selector[str | None]:
+        """The DMARC verdict of the newest trusted ``Authentication-Results``."""
+    def spf(self) -> Selector[str | None]:
+        """The SPF verdict of the newest trusted ``Authentication-Results``."""
+    def dkim(self) -> Selector[str | None]:
+        """The DKIM verdict of the newest trusted ``Authentication-Results``."""
+    def compauth(self) -> Selector[str | None]:
+        """The ``compauth`` verdict of the newest trusted ``Authentication-Results``."""
+    def auth_results(self) -> Selector[list[dict[str, object]]]:
+        """Every ``Authentication-Results`` header, parsed."""
+    def arc_sets(self) -> Selector[dict[str, object]]:
+        """The ARC sets of the message, parsed."""
+    def dkim_signatures(self) -> Selector[list[dict[str, object]]]:
+        """Every ``DKIM-Signature`` header, parsed."""
+    def received_hops(self) -> Selector[list[dict[str, object]]]:
+        """The hops of the ``Received`` headers, parsed."""
+    def received_spf(self) -> Selector[list[dict[str, object]]]:
+        """Every ``Received-SPF`` header, parsed."""
+    def microsoft_antispam(self) -> Selector[list[dict[str, object]]]:
+        """Every ``X-Microsoft-Antispam`` or ``X-Forefront-Antispam-Report``, parsed."""
+    @staticmethod
+    def triage() -> tuple[Selector[object], ...]:
+        """The selectors of ``Column.security()``, in the same order."""
+
 @final
 class Column:
     """A fixed column of the catalogue, for ``Mailbox.select``.
