@@ -98,6 +98,7 @@ impl Attachment<'_> {
 )]
 pub struct MboxMessage<'mailbox> {
     head: OnceLock<Option<Mail<'mailbox>>>,
+    position: usize,
     raw: &'mailbox [u8],
     whole: OnceLock<Option<Mail<'mailbox>>>,
 }
@@ -164,9 +165,10 @@ impl<'mailbox> MboxMessage<'mailbox> {
         self.head()?.message_id()
     }
 
-    pub(crate) const fn new(raw: &'mailbox [u8]) -> Self {
+    pub(crate) const fn new(position: usize, raw: &'mailbox [u8]) -> Self {
         Self {
             head: OnceLock::new(),
+            position,
             raw,
             whole: OnceLock::new(),
         }
@@ -177,6 +179,12 @@ impl<'mailbox> MboxMessage<'mailbox> {
     /// was contained.
     pub fn parse(&self) -> bool {
         self.whole().is_some()
+    }
+
+    /// The zero-based position of this message in its mailbox, the one it was looked up at.
+    #[must_use]
+    pub const fn position(&self) -> usize {
+        self.position
     }
 
     /// Raw bytes exactly as stored, including the mbox `From ` separator line.

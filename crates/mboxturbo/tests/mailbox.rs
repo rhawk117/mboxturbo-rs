@@ -165,6 +165,18 @@ X-Bad: bad\xe9\n\nbody\n";
     }
 
     #[test]
+    fn a_message_reports_the_position_it_was_looked_up_at() {
+        let mailbox = Fixture::new().mailbox();
+        for position in [0, 1, mailbox.len() - 1] {
+            assert_eq!(
+                message_at(&mailbox, position).position(),
+                position,
+                "the first, middle and last messages report their lookup position"
+            );
+        }
+    }
+
+    #[test]
     fn the_first_message_is_returned_byte_exact() {
         let mailbox = Fixture::new().mailbox();
         assert_eq!(

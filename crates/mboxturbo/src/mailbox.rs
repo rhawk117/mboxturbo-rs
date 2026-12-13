@@ -414,7 +414,8 @@ impl Mailbox {
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
     pub fn message(&self, position: usize) -> Option<MboxMessage<'_>> {
-        self.raw(position).map(MboxMessage::new)
+        self.raw(position)
+            .map(|raw| MboxMessage::new(position, raw))
     }
 
     /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
@@ -527,7 +528,7 @@ impl Mailbox {
             .into_par_iter()
             .map(|position| {
                 let (_span, raw) = self.row(position);
-                let message = MboxMessage::new(raw);
+                let message = MboxMessage::new(position, raw);
                 (position, message.parse(), message)
             })
             .collect();
