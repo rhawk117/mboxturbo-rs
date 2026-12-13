@@ -43,7 +43,15 @@ import duckdb
 import polars as pl
 import pyarrow as pa
 
-selection = mailbox.select(['from', 'subject', 'date', 'received', 'attachment_sha256'])
+from mboxturbo import Attachment, Header
+
+selection = mailbox.select(
+    Header('From').addresses(),
+    Header('Subject'),
+    Header('Date').date(),
+    Header('Received').all(),
+    Attachment().sha256(),
+)
 table = pa.table(selection)
 frame = pl.DataFrame(selection)
 duckdb.sql('select subject, len(received) as hops from selection')
@@ -53,21 +61,62 @@ selection.use_exporter(
 )
 
 from datetime import UTC, datetime
-from mboxturbo import Column, DatetimeRange, MailboxExporterOptions, ParquetExporter
+from mboxturbo import DatetimeRange, MailboxExporterOptions, ParquetExporter
 
-january = mailbox.select(Column.defaults()).filter_messages(
+january = mailbox.select().filter_messages(
     DatetimeRange(datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 2, 1, tzinfo=UTC))
 )
 ```
 
 - `select` returns a reusable selection that any Arrow consumer reads through `__arrow_c_stream__` (verified with pyarrow 26, polars 2.1, DuckDB 2.0, and pandas 3.1 through `DataFrame.from_arrow`). Every read extracts in parallel in Rust; no Python object is created per message.
-- Parsing follows the projection: `position`, `offset` and `size` read only the index, header columns run a header-only parser that skips every header no column needs, and only body or attachment columns pay for the full MIME parse.
-- Columns, as `mboxturbo.Column` members (`Column.SUBJECT`, ...; `str(member)` is the name) or name strings, in groups that `Column`'s static methods return in catalogue order (`Column.security()` is the defaults plus every opt-in column but `raw`):
-  - `Column.defaults()` (what `select()` takes with no argument: every column that needs only headers): `position`, `offset`, `size`, `from`, `to`, `cc`, `reply_to`, `subject`, `date` (UTC, microseconds), `date_offset_minutes`, `message_id`, `received`, `authentication_results`, `received_spf`, `dkim_signature`, `return_path`.
-  - `Column.opt_in()` (never selected unless named): `raw` (each message's stored bytes, as LargeBinary) and the structured columns `auth_results`, `arc_sets`, `dkim_signatures`, `received_hops`, `received_spf_parsed`, `microsoft_antispam`, `verdict_dmarc`, `verdict_spf`, `verdict_dkim`, `verdict_compauth`; [docs/soc-guide.md](docs/soc-guide.md) describes them.
-  - `Column.all()` is both groups plus the `Column.body()` columns that are in neither, which need the full MIME parse and are also never defaulted: `text`, `html`, `attachment_names`, `attachment_types`, `attachment_sizes`, `attachment_sha256`.
-  - `header:<Name>` selects the raw values of any header and is not in any list.
-- `select(columns, *, options=ColumnSelectionOptions(batch_size=, trusted_relays=))` picks the columns; `.batch_size(n)` and `.trusted_relays(TrustedRelays(...))` on the selection set the same values. `MboxSelection.filter_messages(DatetimeRange(since, until), Positions([...]))` returns a new, narrower selection: `DatetimeRange` takes timezone-aware datetimes (`since <= date < until` on the index date, so an undated message is dropped once either is given), and filters of one kind intersect.
+- Parsing follows the selectors: `Message().position()`, `.offset()` and `.size()` read only the index, header selectors run a header-only parser that skips every header no selector needs, and only `Body()` and `Attachment()` selectors pay for the full MIME parse.
+- `select(*selectors)` reads what the selectors name, in the order given, and `select()` with none reads the default columns. Every selector gives one Arrow column, named in the last column below. A header outside the table keeps the name as written: `Header('X-Mailer').all()` is the column `header:X-Mailer`, holding every value of that header. An argument that is not a selector, such as a list or a string, raises `TypeError` that shows the call to write.
+
+  | Selector | What it reads | Arrow name |
+  | --- | --- | --- |
+  | `Message().position()` | the index | `position` (default) |
+  | `Message().offset()` | the index | `offset` (default) |
+  | `Message().size()` | the index | `size` (default) |
+  | `Message().raw()` | the stored bytes, as LargeBinary | `raw` |
+  | `Header('From').addresses()` | headers only | `from` (default) |
+  | `Header('To').addresses()` | headers only | `to` (default) |
+  | `Header('Cc').addresses()` | headers only | `cc` (default) |
+  | `Header('Reply-To').addresses()` | headers only | `reply_to` (default) |
+  | `Header('Subject')` | headers only | `subject` (default) |
+  | `Header('Date').date()` | headers only, UTC with microseconds | `date` (default) |
+  | `Header('Date').utc_offset()` | headers only | `date_offset_minutes` (default) |
+  | `Header('Message-ID').message_id()` | headers only | `message_id` (default) |
+  | `Header('Received').all()` | headers only | `received` (default) |
+  | `Header('Authentication-Results').all()` | headers only | `authentication_results` (default) |
+  | `Header('Received-SPF').all()` | headers only | `received_spf` (default) |
+  | `Header('DKIM-Signature').all()` | headers only | `dkim_signature` (default) |
+  | `Header('Return-Path')` | headers only | `return_path` (default) |
+  | `Security().auth_results()` | headers only | `auth_results` |
+  | `Security().arc_sets()` | headers only | `arc_sets` |
+  | `Security().dkim_signatures()` | headers only | `dkim_signatures` |
+  | `Security().received_hops()` | headers only | `received_hops` |
+  | `Security().received_spf()` | headers only | `received_spf_parsed` |
+  | `Security().microsoft_antispam()` | headers only | `microsoft_antispam` |
+  | `Security().dmarc()` | headers only, needs `TrustedRelays` | `verdict_dmarc` |
+  | `Security().spf()` | headers only, needs `TrustedRelays` | `verdict_spf` |
+  | `Security().dkim()` | headers only, needs `TrustedRelays` | `verdict_dkim` |
+  | `Security().compauth()` | headers only, needs `TrustedRelays` | `verdict_compauth` |
+  | `Body()` | the full MIME parse | `body` |
+  | `Body().text()` | the full MIME parse | `text` |
+  | `Body().html()` | the full MIME parse | `html` |
+  | `Attachment()` | the full MIME parse | `attachments` |
+  | `Attachment().names()` | the full MIME parse | `attachment_names` |
+  | `Attachment().types()` | the full MIME parse | `attachment_types` |
+  | `Attachment().sizes()` | the full MIME parse | `attachment_sizes` |
+  | `Attachment().sha256()` | the full MIME parse | `attachment_sha256` |
+  | `Attachment().inline()` | the full MIME parse | `inline_parts` |
+  | `Attachment().inline().names()` | the full MIME parse | `inline_part_names` |
+  | `Attachment().inline().types()` | the full MIME parse | `inline_part_types` |
+  | `Attachment().inline().sizes()` | the full MIME parse | `inline_part_sizes` |
+  | `Attachment().inline().sha256()` | the full MIME parse | `inline_part_sha256` |
+
+  The rows marked default are what `select()` reads with no argument: every column that needs only the index or the headers. `select(*Security.triage())` reads the defaults plus every `Security` selector in the table; [docs/soc-guide.md](docs/soc-guide.md) describes those.
+- `select(*selectors, options=ColumnSelectionOptions(batch_size=, trusted_relays=))` picks the columns; `.batch_size(n)` and `.trusted_relays(TrustedRelays(...))` on the selection set the same values. `MboxSelection.filter_messages(DatetimeRange(since, until), Positions([...]))` returns a new, narrower selection: `DatetimeRange` takes timezone-aware datetimes (`since <= date < until` on the index date, so an undated message is dropped once either is given), and filters of one kind intersect.
 - `use_exporter(ParquetExporter, MailboxExporterOptions(path, ...))` writes atomically while the next batches are extracted on other threads; `extra={'compression': ...}` is `zstd` (default, level 1), `snappy` or `none`. An existing file raises `FileExistsError` unless `overwrite=True`. Any object with `begin(schema, out, extra)`, `write_batch(batch, out)` and `finish(out)` works as an exporter too, passed as an instance or a class.
 - `Mailbox` is a `collections.abc.Sequence` of `MboxMessage` (messages compare by raw bytes). Use it with `with` or call `close()`: one garbage-collected while still open raises `ResourceWarning`, which `disable_memory_leak_warnings()` turns off. `index_mbox_file(path, out=None)` writes the index file without keeping a mailbox open.
 

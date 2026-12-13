@@ -27,7 +27,7 @@ class ParquetOptions(TypedDict):
 
 
 class ColumnSelectionOptions(TypedDict):
-    """The options ``Mailbox.select(columns, options=...)`` reads.
+    """The options ``Mailbox.select(*selectors, options=...)`` reads.
 
     Every key is optional; any other key makes ``select`` raise ``ValueError``. The
     ``batch_size`` and ``trusted_relays`` methods of the selection set the same values.

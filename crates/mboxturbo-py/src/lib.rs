@@ -5,7 +5,6 @@
     reason = "contradicts rustc's unreachable_pub, which is the lint this workspace keeps"
 )]
 
-mod columns;
 mod entries;
 mod entry;
 mod errors;
@@ -23,8 +22,6 @@ mod _core {
     use pyo3::prelude::*;
     use pyo3::types::PySequence;
 
-    #[pymodule_export]
-    use super::columns::CatalogueColumn;
     #[pymodule_export]
     use super::entries::MboxEntries;
     #[pymodule_export]

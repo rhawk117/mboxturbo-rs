@@ -18,9 +18,11 @@ from mboxturbo import (
     ByteSink,
     Cancelled,
     CancelToken,
+    Header,
     Mailbox,
     MailboxExporterOptions,
     MboxSelection,
+    Message,
     ParquetExporter,
     ParquetOptions,
 )
@@ -106,7 +108,7 @@ def selection(mailbox_writer: MailboxWriter) -> MboxSelection:
         for index in range(MESSAGES)
     ]
     return Mailbox(mailbox_writer.write(drafts)).select(
-        ['position', 'subject'], options={'batch_size': BATCH_SIZE}
+        Message().position(), Header('Subject'), options={'batch_size': BATCH_SIZE}
     )
 
 

@@ -17,6 +17,7 @@ from mboxturbo import (
     MailboxExporter,
     MailboxExporterOptions,
     MboxSelection,
+    Message,
     ParquetOptions,
 )
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
@@ -62,7 +63,7 @@ class ConformanceProbe(NullExporter):
 @pytest.fixture
 def selection(mailbox_writer: MailboxWriter) -> MboxSelection:
     drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
-    return Mailbox(mailbox_writer.write(drafts)).select(['position'])
+    return Mailbox(mailbox_writer.write(drafts)).select(Message().position())
 
 
 class TestNamespace:

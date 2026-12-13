@@ -9,7 +9,6 @@ import pytest
 
 from mboxturbo import (
     Body,
-    Column,
     DatetimeRange,
     Header,
     Mailbox,
@@ -36,6 +35,11 @@ JAN_2 = datetime(2024, 1, 2, tzinfo=UTC)
 JAN_3 = datetime(2024, 1, 3, tzinfo=UTC)
 UNDATED = [3, 5]
 BATCH_SIZE = 2
+DEFAULT_NAMES = [
+    'position', 'offset', 'size', 'from', 'to', 'cc', 'reply_to', 'subject', 'date',
+    'date_offset_minutes', 'message_id', 'received', 'authentication_results',
+    'received_spf', 'dkim_signature', 'return_path',
+]  # fmt: skip
 UNKNOWN_OPTION: dict[str, object] = {'trust': None}
 
 
@@ -70,7 +74,9 @@ def mailbox(mailbox_writer: MailboxWriter) -> Iterator[Mailbox]:
 def dated(
     mailbox: Mailbox, *, since: datetime | None = None, until: datetime | None = None
 ) -> MboxSelection:
-    return mailbox.select(['position']).filter_messages(DatetimeRange(since, until))
+    return mailbox.select(Message().position()).filter_messages(
+        DatetimeRange(since, until)
+    )
 
 
 def kept(selection: object) -> list[int]:
@@ -79,13 +85,13 @@ def kept(selection: object) -> list[int]:
 
 class TestPositions:
     def test_no_filter_keeps_every_row(self, mailbox: Mailbox) -> None:
-        selection = mailbox.select(['position'])
+        selection = mailbox.select(Message().position())
         assert kept(selection) == [0, 1, 2, 3, 4, 5]
         assert selection.excluded_undated == 0
 
     def test_positions_are_sorted_and_deduplicated(self, mailbox: Mailbox) -> None:
         assert kept(
-            mailbox.select(['position']).filter_messages(Positions([4, 1, 4, 0]))
+            mailbox.select(Message().position()).filter_messages(Positions([4, 1, 4, 0]))
         ) == [0, 1, 4]
 
     def test_positions_past_the_end_raise_when_filtering(self, mailbox: Mailbox) -> None:
@@ -102,14 +108,18 @@ class TestPositions:
         self, mailbox: Mailbox, tmp_path_factory: pytest.TempPathFactory
     ) -> None:
         target = tmp_path_factory.mktemp('select').joinpath('rows.parquet')
-        selection = mailbox.select(['position']).filter_messages(Positions([5, 3]))
+        selection = mailbox.select(Message().position()).filter_messages(
+            Positions([5, 3])
+        )
         written = selection.use_exporter(ParquetExporter, MailboxExporterOptions(target))
         assert written == len(UNDATED)
         assert pl.read_parquet(target)['position'].to_list() == UNDATED
 
     def test_polars_reads_the_selected_rows(self, mailbox: Mailbox) -> None:
         frame = pl.DataFrame(
-            mailbox.select(['position', 'subject']).filter_messages(Positions([2, 0]))
+            mailbox.select(Message().position(), Header('Subject')).filter_messages(
+                Positions([2, 0])
+            )
         )
         assert frame.to_dicts() == [
             {'position': 0, 'subject': 'zero'},
@@ -117,7 +127,9 @@ class TestPositions:
         ]
 
     def test_the_repr_counts_the_kept_rows(self, mailbox: Mailbox) -> None:
-        selection = mailbox.select(['position']).filter_messages(Positions([1, 2]))
+        selection = mailbox.select(Message().position()).filter_messages(
+            Positions([1, 2])
+        )
         assert repr(selection) == 'MboxSelection(columns=1, messages=2)'
 
 
@@ -125,7 +137,9 @@ class TestDateRange:
     def test_since_is_inclusive_to_the_second_and_until_exclusive(
         self, mailbox: Mailbox
     ) -> None:
-        both = mailbox.select(['position']).filter_messages(DatetimeRange(JAN_2, JAN_3))
+        both = mailbox.select(Message().position()).filter_messages(
+            DatetimeRange(JAN_2, JAN_3)
+        )
         assert kept(both) == [1]
         just_after = JAN_2 + timedelta(seconds=1)
         assert kept(dated(mailbox, since=just_after)) == [2, 4]
@@ -159,7 +173,7 @@ class TestFilters:
     def test_a_date_range_and_positions_intersect_in_one_call(
         self, mailbox: Mailbox
     ) -> None:
-        selection = mailbox.select(['position']).filter_messages(
+        selection = mailbox.select(Message().position()).filter_messages(
             Positions([0, 1, 2, 4, 5]), DatetimeRange(since=JAN_3)
         )
         assert kept(selection) == [2, 4]
@@ -169,14 +183,14 @@ class TestTrust:
     RELAYS = TrustedRelays(authserv_ids=[AUTHSERV_ID])
 
     def test_verdict_columns_are_null_without_trust(self, mailbox: Mailbox) -> None:
-        column = pa.table(mailbox.select(['verdict_dmarc'])).column('verdict_dmarc')
+        column = pa.table(mailbox.select(Security().dmarc())).column('verdict_dmarc')
         assert column.to_pylist() == [None] * len(mailbox)
 
     def test_trust_decides_the_verdict_column_and_ignores_a_forged_header(
         self, mailbox: Mailbox
     ) -> None:
         selection = mailbox.select(
-            ['verdict_dmarc'], options={'trusted_relays': self.RELAYS}
+            Security().dmarc(), options={'trusted_relays': self.RELAYS}
         )
         column = pa.table(selection).column('verdict_dmarc')
         assert column.to_pylist() == ['fail', 'pass', None, None, None, None]
@@ -184,9 +198,9 @@ class TestTrust:
     def test_relays_set_after_filtering_keep_the_rows_and_fill_the_verdicts(
         self, mailbox: Mailbox
     ) -> None:
-        filtered = mailbox.select(['position', 'verdict_dmarc']).filter_messages(
-            Positions([0, 1, 2, 3]), DatetimeRange(since=JAN_1)
-        )
+        filtered = mailbox.select(
+            Message().position(), Security().dmarc()
+        ).filter_messages(Positions([0, 1, 2, 3]), DatetimeRange(since=JAN_1))
         before = pa.table(filtered)
         assert before.column('verdict_dmarc').to_pylist() == [None] * 3
         trusted = filtered.trusted_relays(self.RELAYS)
@@ -199,7 +213,7 @@ class TestTrust:
         self, mailbox: Mailbox
     ) -> None:
         selection = mailbox.select(
-            ['verdict_dmarc'], options={'trusted_relays': self.RELAYS}
+            Security().dmarc(), options={'trusted_relays': self.RELAYS}
         )
         assert pa.table(selection).column('verdict_dmarc').to_pylist()[:2] == [
             'fail',
@@ -209,7 +223,7 @@ class TestTrust:
     def test_clearing_the_relays_nulls_the_verdicts_again(self, mailbox: Mailbox) -> None:
         cleared = (
             mailbox
-            .select(['verdict_dmarc'])
+            .select(Security().dmarc())
             .trusted_relays(self.RELAYS)
             .trusted_relays(None)
         )
@@ -222,7 +236,7 @@ class TestTrust:
     ) -> None:
         narrowed = (
             mailbox
-            .select(['position', 'verdict_dmarc'])
+            .select(Message().position(), Security().dmarc())
             .filter_messages(Positions([0, 1, 2, 3]), DatetimeRange(since=JAN_1))
             .trusted_relays(self.RELAYS)
         )
@@ -265,14 +279,14 @@ class TestArgumentTypes:
         with pytest.raises(
             ValueError, match=r'unknown ColumnSelectionOptions key .trust.'
         ):
-            mailbox.select(options=UNKNOWN_OPTION)  # ty: ignore[no-matching-overload]
+            mailbox.select(options=UNKNOWN_OPTION)  # ty: ignore[invalid-argument-type]
 
 
 class TestChaining:
     def test_filtering_returns_a_new_selection_and_leaves_the_old_one(
         self, mailbox: Mailbox
     ) -> None:
-        everything = mailbox.select(['position'])
+        everything = mailbox.select(Message().position())
         narrowed = everything.filter_messages(Positions([1]))
         assert kept(narrowed) == [1]
         assert kept(everything) == [0, 1, 2, 3, 4, 5]
@@ -280,20 +294,20 @@ class TestChaining:
     def test_chained_calls_narrow_the_previous_rows(self, mailbox: Mailbox) -> None:
         chained = (
             mailbox
-            .select(['position'])
+            .select(Message().position())
             .filter_messages(DatetimeRange(since=JAN_2))
             .filter_messages(Positions([0, 1, 2, 3]))
         )
         assert kept(chained) == [1, 2]
 
     def test_two_ranges_intersect(self, mailbox: Mailbox) -> None:
-        selection = mailbox.select(['position']).filter_messages(
+        selection = mailbox.select(Message().position()).filter_messages(
             DatetimeRange(since=JAN_2), DatetimeRange(until=JAN_3)
         )
         assert kept(selection) == [1]
 
     def test_two_position_lists_intersect(self, mailbox: Mailbox) -> None:
-        selection = mailbox.select(['position']).filter_messages(
+        selection = mailbox.select(Message().position()).filter_messages(
             Positions([0, 1, 2]), Positions([2, 1, 5])
         )
         assert kept(selection) == [1, 2]
@@ -318,7 +332,7 @@ class TestChaining:
         assert selection.messages == len([0, 1, 2])
 
     def test_a_new_batch_size_keeps_the_rows(self, mailbox: Mailbox) -> None:
-        narrowed = mailbox.select(['position']).filter_messages(Positions([1, 4]))
+        narrowed = mailbox.select(Message().position()).filter_messages(Positions([1, 4]))
         rebatched = narrowed.batch_size(1)
         assert kept(rebatched) == [1, 4]
         assert [len(batch) for batch in pa.table(rebatched).to_batches()] == [1, 1]
@@ -333,20 +347,35 @@ class TestSelectorArguments:
         assert table.column('subject').to_pylist()[:2] == ['zero', 'one']
 
     def test_no_selector_reads_the_defaults(self, mailbox: Mailbox) -> None:
-        assert pa.table(mailbox.select()).column_names == [
-            str(column) for column in Column.defaults()
-        ]
+        assert pa.table(mailbox.select()).column_names == DEFAULT_NAMES
 
     def test_options_apply_to_selectors(self, mailbox: Mailbox) -> None:
         selection = mailbox.select(Message().position(), options={'batch_size': 4})
         batches = pa.table(selection).column('position').chunks
         assert [len(batch) for batch in batches] == [4, 2]
 
-    def test_the_list_form_still_works(self, mailbox: Mailbox) -> None:
-        assert pa.table(mailbox.select(['position', 'subject'])).column_names == [
-            'position',
-            'subject',
-        ]
+    def test_several_selectors_give_several_columns(self, mailbox: Mailbox) -> None:
+        table = pa.table(mailbox.select(Message().position(), Header('Subject')))
+        assert table.column_names == ['position', 'subject']
+
+    @pytest.mark.parametrize(
+        ('argument', 'advice'),
+        [
+            (
+                ['subject'],
+                r"not list .*pass them as arguments: select\(Header\('Subject'\)",
+            ),
+            (('subject',), r'not tuple .*pass them as arguments'),
+            ('subject', r"not str .*name a header with Header\('Subject'\)"),
+            (None, r'not NoneType \(argument 1\)'),
+            (1, r'not int \(argument 1\)'),
+        ],
+    )
+    def test_a_list_a_string_or_another_type_says_which_call_to_write(
+        self, mailbox: Mailbox, argument: object, advice: str
+    ) -> None:
+        with pytest.raises(TypeError, match=advice):
+            mailbox.select(argument)  # ty: ignore[invalid-argument-type]
 
     def test_an_argument_that_is_not_a_selector_is_named_with_its_place(
         self, mailbox: Mailbox

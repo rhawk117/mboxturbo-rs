@@ -11,7 +11,6 @@ import pytest
 from mboxturbo import (
     Attachment,
     Body,
-    Column,
     EntryAttachment,
     Header,
     Mailbox,
@@ -68,21 +67,110 @@ SELECTORS: dict[str, Selector[object]] = {
 }
 
 
-MAILBOX = ''.join(
-    f'From a@example.com Mon Jan  1 00:00:00 2024\nSubject: {subject}\n\nbody\n\n'
-    for subject in ('zero', 'one', 'two')
+RICH = (
+    'From a@example.com Mon Jan  1 00:00:00 2024\n'
+    'Return-Path: <a@example.com>\n'
+    'Received: from relay.example.org (relay.example.org [192.0.2.7]) by mx.example.org; '
+    'Mon, 01 Jan 2024 12:00:10 +1300\n'
+    'Authentication-Results: mx.example.org; dmarc=pass header.from=example.com; '
+    'spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com\n'
+    'Received-SPF: pass (mx.example.org: domain of a@example.com designates 192.0.2.7 as '
+    'permitted sender) receiver=mx.example.org; client-ip=192.0.2.7\n'
+    'ARC-Seal: i=1; a=rsa-sha256; d=example.org; s=arc; cv=none; b=c2VhbA==\n'
+    'ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=example.org; s=arc; '
+    'h=from:subject; bh=aGFzaA==; b=c2ln\n'
+    'ARC-Authentication-Results: i=1; mx.example.org; spf=pass '
+    'smtp.mailfrom=example.com\n'
+    'DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.com; s=sel; '
+    'h=from:to:subject; bh=aGFzaA==; b=c2ln\n'
+    'X-Microsoft-Antispam: BCL:0;\n'
+    'X-Forefront-Antispam-Report: CIP:192.0.2.7;CTRY:US;SFV:NSPM;SFS:(1);\n'
+    'Message-ID: <rich-1@example.com>\n'
+    'Date: Mon, 01 Jan 2024 12:00:00 +1300\n'
+    'From: Alice <a@example.com>\n'
+    'To: Bob <b@example.com>\n'
+    'Cc: Carol <c@example.com>\n'
+    'Reply-To: Dan <d@example.com>\n'
+    'Subject: rich\n'
+    'MIME-Version: 1.0\n'
+    'Content-Type: multipart/mixed; boundary="M"\n'
+    '\n'
+    '--M\n'
+    'Content-Type: multipart/alternative; boundary="A"\n'
+    '\n'
+    '--A\n'
+    'Content-Type: text/plain\n'
+    '\n'
+    'plain text\n'
+    '--A\n'
+    'Content-Type: text/html\n'
+    '\n'
+    '<p>html text</p>\n'
+    '--A--\n'
+    '--M\n'
+    'Content-Type: application/octet-stream; name="x.bin"\n'
+    'Content-Disposition: attachment; filename="x.bin"\n'
+    'Content-Transfer-Encoding: base64\n'
+    '\n'
+    'AAEC\n'
+    '--M\n'
+    'Content-Type: image/png; name="logo.png"\n'
+    'Content-Disposition: inline; filename="logo.png"\n'
+    'Content-ID: <logo>\n'
+    'Content-Transfer-Encoding: base64\n'
+    '\n'
+    'AAEC\n'
+    '--M--\n'
+    '\n'
 )
+PLAIN = (
+    'From a@example.com Mon Jan  1 00:00:00 2024\n'
+    'From: a@example.com\n'
+    'Subject: plain\n'
+    '\n'
+    'body\n'
+    '\n'
+)
+DAMAGED = (
+    'From a@example.com Mon Jan  1 00:00:00 2024\n'
+    'Subject\n'
+    'Date: not a date\n'
+    'Content-Type: multipart/mixed; boundary="Z"\n'
+    '\n'
+    '--Z\n'
+    'Content-Type: text/plain; charset=utf-8\n'
+    '\n'
+    'cut off'
+)
+MAILBOX = (RICH + PLAIN + DAMAGED).encode()
+RICH_ROW = 0
+DEFAULT_NAMES = [
+    'position', 'offset', 'size', 'from', 'to', 'cc', 'reply_to', 'subject', 'date',
+    'date_offset_minutes', 'message_id', 'received', 'authentication_results',
+    'received_spf', 'dkim_signature', 'return_path',
+]  # fmt: skip
+STRUCTURED_NAMES = [
+    'auth_results', 'arc_sets', 'dkim_signatures', 'received_hops', 'received_spf_parsed',
+    'microsoft_antispam', 'verdict_dmarc', 'verdict_spf', 'verdict_dkim',
+    'verdict_compauth',
+]  # fmt: skip
+NEEDS_RELAYS = {'verdict_dmarc', 'verdict_spf', 'verdict_dkim', 'verdict_compauth'}
 
 
 @pytest.fixture
 def mailbox(mailbox_writer: MailboxWriter) -> Iterator[Mailbox]:
-    with Mailbox(mailbox_writer.write_raw(MAILBOX.encode())) as opened:
+    with Mailbox(mailbox_writer.write_raw(MAILBOX)) as opened:
         yield opened
 
 
 class TestCatalogue:
-    def test_every_catalogue_column_has_a_selector_and_no_other_does(self) -> None:
-        assert set(SELECTORS) == {str(column) for column in Column.all()}
+    def test_the_table_holds_the_forty_arrow_column_names(self) -> None:
+        assert set(SELECTORS) == {
+            *DEFAULT_NAMES, *STRUCTURED_NAMES, 'raw', 'text', 'html', 'body',
+            'attachment_names', 'attachment_types', 'attachment_sizes',
+            'attachment_sha256', 'attachments', 'inline_parts', 'inline_part_names',
+            'inline_part_types', 'inline_part_sizes', 'inline_part_sha256',
+        }  # fmt: skip
 
     @pytest.mark.parametrize('name', SELECTORS)
     def test_a_selector_is_named_like_its_column(self, name: str) -> None:
@@ -91,12 +179,22 @@ class TestCatalogue:
     def test_no_two_selectors_are_equal(self) -> None:
         assert len(set(SELECTORS.values())) == len(SELECTORS)
 
-    def test_triage_selects_the_security_columns_in_order(self) -> None:
+    def test_triage_is_the_defaults_and_every_structured_and_verdict_column(
+        self, mailbox: Mailbox
+    ) -> None:
         triage = Security.triage()
-        assert [str(selector) for selector in triage] == [
-            str(column) for column in Column.security()
-        ]
+        assert {str(selector) for selector in triage} == {
+            *DEFAULT_NAMES,
+            *STRUCTURED_NAMES,
+        }
+        assert 'raw' not in {str(selector) for selector in triage}
         assert all(selector == SELECTORS[str(selector)] for selector in triage)
+        assert mailbox.select(*triage).columns == [str(selector) for selector in triage]
+
+    def test_raw_and_the_structured_columns_are_not_in_the_defaults(
+        self, mailbox: Mailbox
+    ) -> None:
+        assert mailbox.select().columns == DEFAULT_NAMES
 
 
 class TestEquality:
@@ -198,3 +296,34 @@ class TestRead:
         for name, selector in SELECTORS.items():
             alone = pa.table(mailbox.select(selector))
             assert together.column(name).to_pylist() == alone.column(name).to_pylist()
+
+    def test_a_header_with_any_name_mixes_with_the_fixed_selectors(
+        self, mailbox: Mailbox
+    ) -> None:
+        selection = mailbox.select(
+            Header('Subject'), Header('From').addresses(), Header('X-Mailer').all()
+        )
+        assert selection.columns == ['subject', 'from', 'header:X-Mailer']
+
+    @pytest.mark.parametrize(
+        'name', [name for name in SELECTORS if name not in NEEDS_RELAYS]
+    )
+    def test_the_rich_message_fills_every_column_that_needs_no_trust(
+        self, mailbox: Mailbox, name: str
+    ) -> None:
+        value = pa.table(mailbox.select(SELECTORS[name])).column(name)[RICH_ROW].as_py()
+        assert value not in (None, [], ''), f'{name} is empty for the rich message'
+
+    @pytest.mark.parametrize('name', sorted(NEEDS_RELAYS))
+    def test_the_verdict_columns_are_null_without_trusted_relays(
+        self, mailbox: Mailbox, name: str
+    ) -> None:
+        column = pa.table(mailbox.select(SELECTORS[name])).column(name)
+        assert column.to_pylist() == [None] * len(mailbox)
+
+    def test_the_damaged_message_reads_as_a_row_and_not_an_error(
+        self, mailbox: Mailbox
+    ) -> None:
+        table = pa.table(mailbox.select(*SELECTORS.values()))
+        assert table.num_rows == len(mailbox)
+        assert table.column('subject')[2].as_py() is None

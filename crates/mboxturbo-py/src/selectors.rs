@@ -14,11 +14,10 @@ mod methods;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use mboxturbo::{Column, HeaderReading};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyList, PyString, PyTuple, PyType};
 
-use crate::columns::security_columns;
 use crate::message::python_repr;
 
 static FORMS: [Form; 27] = [
@@ -347,4 +346,58 @@ fn header_column(name: &str, read: Read) -> Column {
             reading,
         },
     )
+}
+
+fn security_columns() -> Vec<Column> {
+    let defaults = Column::defaults();
+    Column::catalogue()
+        .into_iter()
+        .filter(|column| {
+            *column != Column::Raw && (defaults.contains(column) || column.is_opt_in())
+        })
+        .collect()
+}
+
+pub(crate) fn selected_columns(arguments: &Bound<'_, PyTuple>) -> PyResult<Vec<Column>> {
+    if arguments.is_empty() {
+        return Ok(Column::defaults());
+    }
+    arguments
+        .iter()
+        .enumerate()
+        .map(|(index, argument)| selector_column(&argument, index))
+        .collect()
+}
+
+fn selector_column(argument: &Bound<'_, PyAny>, index: usize) -> PyResult<Column> {
+    if let Ok(selector) = argument.cast::<Selector>() {
+        return Ok(selector.get().column().clone());
+    }
+    Err(PyTypeError::new_err(not_a_selector(
+        argument,
+        index.saturating_add(1),
+    )?))
+}
+
+fn not_a_selector(argument: &Bound<'_, PyAny>, place: usize) -> PyResult<String> {
+    let base = "select takes selectors such as Header('Subject') or Body()";
+    if let Ok(class) = argument.cast::<PyType>() {
+        let name = class.name()?;
+        return Ok(format!(
+            "{base}, not the class {name} (argument {place}); call it: {name}()"
+        ));
+    }
+    let name = argument.get_type().name()?;
+    let hint = if argument.is_instance_of::<MessageSelector>() {
+        "; call a method, such as Message().position()"
+    } else if argument.is_instance_of::<SecuritySelector>() {
+        "; call a method, such as Security().dmarc()"
+    } else if argument.is_instance_of::<PyList>() || argument.is_instance_of::<PyTuple>() {
+        "; pass them as arguments: select(Header('Subject'), Body())"
+    } else if argument.is_instance_of::<PyString>() {
+        "; name a header with Header('Subject')"
+    } else {
+        ""
+    };
+    Ok(format!("{base}, not {name} (argument {place}){hint}"))
 }

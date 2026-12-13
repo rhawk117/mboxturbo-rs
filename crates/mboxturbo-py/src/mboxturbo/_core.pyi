@@ -507,91 +507,10 @@ class Security:
         """Every ``X-Microsoft-Antispam`` or ``X-Forefront-Antispam-Report``, parsed."""
     @staticmethod
     def triage() -> tuple[Selector[object], ...]:
-        """The selectors of ``Column.security()``, in the same order."""
+        """The selectors for security triage.
 
-@final
-class Column:
-    """A fixed column of the catalogue, for ``Mailbox.select``.
-
-    ``str(member)`` and ``member.value`` give the catalogue name (``'subject'``,
-    ``'verdict_dmarc'``, ...). The static methods return the named groups as tuples in
-    catalogue order. Columns of arbitrary headers have no member; select them as
-    ``'header:<Name>'`` strings. The class cannot be instantiated.
-
-    Examples
-    --------
-    ``mailbox.select(Column.security())`` for triage,
-    ``mailbox.select([Column.SUBJECT, Column.FROM, 'header:X-Mailer'])`` for a few.
-    """
-
-    POSITION: ClassVar[Column]
-    OFFSET: ClassVar[Column]
-    SIZE: ClassVar[Column]
-    RAW: ClassVar[Column]
-    FROM: ClassVar[Column]
-    TO: ClassVar[Column]
-    CC: ClassVar[Column]
-    REPLY_TO: ClassVar[Column]
-    SUBJECT: ClassVar[Column]
-    DATE: ClassVar[Column]
-    DATE_OFFSET_MINUTES: ClassVar[Column]
-    MESSAGE_ID: ClassVar[Column]
-    RECEIVED: ClassVar[Column]
-    AUTHENTICATION_RESULTS: ClassVar[Column]
-    RECEIVED_SPF: ClassVar[Column]
-    DKIM_SIGNATURE: ClassVar[Column]
-    RETURN_PATH: ClassVar[Column]
-    TEXT: ClassVar[Column]
-    HTML: ClassVar[Column]
-    BODY: ClassVar[Column]
-    ATTACHMENT_NAMES: ClassVar[Column]
-    ATTACHMENT_TYPES: ClassVar[Column]
-    ATTACHMENT_SIZES: ClassVar[Column]
-    ATTACHMENT_SHA256: ClassVar[Column]
-    ATTACHMENTS: ClassVar[Column]
-    INLINE_PARTS: ClassVar[Column]
-    INLINE_PART_NAMES: ClassVar[Column]
-    INLINE_PART_TYPES: ClassVar[Column]
-    INLINE_PART_SIZES: ClassVar[Column]
-    INLINE_PART_SHA256: ClassVar[Column]
-    AUTH_RESULTS: ClassVar[Column]
-    ARC_SETS: ClassVar[Column]
-    DKIM_SIGNATURES: ClassVar[Column]
-    RECEIVED_HOPS: ClassVar[Column]
-    RECEIVED_SPF_PARSED: ClassVar[Column]
-    MICROSOFT_ANTISPAM: ClassVar[Column]
-    VERDICT_DMARC: ClassVar[Column]
-    VERDICT_SPF: ClassVar[Column]
-    VERDICT_DKIM: ClassVar[Column]
-    VERDICT_COMPAUTH: ClassVar[Column]
-    @property
-    def value(self) -> str:
-        """The catalogue name, as ``Mailbox.select`` accepts it."""
-    @staticmethod
-    def all() -> tuple[Column, ...]:
-        """Every catalogue column."""
-    @staticmethod
-    def defaults() -> tuple[Column, ...]:
-        """The columns ``select()`` takes with no argument: those needing only headers."""
-    @staticmethod
-    def body() -> tuple[Column, ...]:
-        """The body and attachment columns, which need the full MIME parse.
-
-        They are in neither the defaults nor the opt-in group.
+        The defaults plus every structured and verdict column.
         """
-    @staticmethod
-    def opt_in() -> tuple[Column, ...]:
-        """The columns never selected unless named: ``raw`` and the structured ones."""
-    @staticmethod
-    def security() -> tuple[Column, ...]:
-        """The columns for security triage.
-
-        The defaults plus every opt-in column but ``raw``.
-
-        The verdict columns need ``TrustedRelays`` and are null without them.
-        """
-    def __eq__(self, other: object) -> bool: ...
-    def __hash__(self) -> int: ...
 
 def index_mbox_file(path: StrPath, dest: StrPath | None = None, /) -> Path:
     """Index an mbox file and write the index.
@@ -1062,7 +981,6 @@ class Mailbox(Sequence[MboxMessage]):
             For a zero ``size``, or once closed.
         """
 
-    @overload
     def select(
         self,
         *selectors: Selector[object],
@@ -1071,26 +989,13 @@ class Mailbox(Sequence[MboxMessage]):
         """Select what to read from every message, in the order given.
 
         ``select(Header('Subject'), Body().text())`` reads those two, named like their
-        Arrow columns. Without selectors it reads the default columns. A ``TypeError``
-        names an argument that is not a selector, with the call it needs.
-        """
-
-    @overload
-    def select(
-        self,
-        columns: Sequence[Column | str] | None = None,
-        *,
-        options: ColumnSelectionOptions | None = None,
-    ) -> MboxSelection:
-        """Select columns over every message, as a list.
+        Arrow columns. Without selectors it reads the default columns, those that need
+        only headers.
 
         Parameters
         ----------
-        columns : sequence of Column or str, optional
-            ``Column`` members (``Column.security()`` for triage), catalogue names
-            (``'subject'``, ``'received'``, ...) or ``'header:<Name>'`` for any header's
-            raw values. Defaults to ``Column.defaults()``; ``raw`` is opt-in and never a
-            default.
+        *selectors : Selector
+            What to read, in order.
         options : ColumnSelectionOptions, optional
             ``batch_size`` (default 8192) and ``trusted_relays`` (default none). The
             ``batch_size`` and ``trusted_relays`` methods of the result set them too.
@@ -1103,11 +1008,11 @@ class Mailbox(Sequence[MboxMessage]):
         Raises
         ------
         ValueError
-            For an unknown column, an unknown option key or a zero ``batch_size``, or once
-            closed.
+            For an unknown option key or a zero ``batch_size``, or once closed.
         TypeError
-            When a column is neither a ``Column`` nor a string, ``options`` is not a
-            mapping or ``trusted_relays`` is not a ``TrustedRelays``.
+            When an argument is not a selector, such as a list or a string (the message
+            shows the call to write), ``options`` is not a mapping or ``trusted_relays``
+            is not a ``TrustedRelays``.
         """
 
     def save_index(self, path: StrPath) -> None:

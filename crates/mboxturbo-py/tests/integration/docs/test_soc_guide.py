@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import mboxturbo
-from mboxturbo import Column, Mailbox
+from mboxturbo import Mailbox, Security
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pytestmark = pytest.mark.integration
@@ -28,8 +28,14 @@ GUIDE_COLUMNS = (
 )
 
 
-def opt_in_names() -> set[str]:
-    return {column.value for column in Column.opt_in()}
+@pytest.fixture
+def mailbox(mailbox_writer: MailboxWriter) -> Mailbox:
+    drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
+    return Mailbox(mailbox_writer.write(drafts))
+
+
+def triage_names(mailbox: Mailbox) -> list[str]:
+    return mailbox.select(*Security.triage()).columns
 
 
 class TestGuide:
@@ -45,20 +51,20 @@ class TestGuide:
     def test_the_guide_names_each_structured_column(self, column: str) -> None:
         assert f'`{column}`' in GUIDE.read_text()
 
-    def test_the_guide_lists_every_opt_in_column_but_raw(self) -> None:
-        assert opt_in_names() - {'raw'} == set(GUIDE_COLUMNS)
+    def test_the_guide_lists_every_column_triage_adds_to_the_defaults(
+        self, mailbox: Mailbox
+    ) -> None:
+        added = set(triage_names(mailbox)) - set(mailbox.select().columns)
+        assert added == set(GUIDE_COLUMNS)
 
 
 class TestSecurityColumns:
-    def test_select_accepts_the_preset(self, mailbox_writer: MailboxWriter) -> None:
-        drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
-        mailbox = Mailbox(mailbox_writer.write(drafts))
-        assert mailbox.select(Column.security()).columns == [
-            column.value for column in Column.security()
-        ]
-
-    def test_the_preset_covers_every_opt_in_column_the_catalogue_knows(self) -> None:
-        assert opt_in_names() - {'raw'} <= {column.value for column in Column.security()}
+    def test_triage_keeps_the_defaults_and_adds_the_guide_columns(
+        self, mailbox: Mailbox
+    ) -> None:
+        assert len(triage_names(mailbox)) == len(mailbox.select().columns) + len(
+            GUIDE_COLUMNS
+        )
 
 
 def documented(owner: object, names: list[str]) -> list[str]:
@@ -77,7 +83,6 @@ class TestDocstrings:
             'ColumnSelectionOptions',
             'CancelToken',
             'Cancelled',
-            'Column',
             'MboxSelection',
             'DatetimeRange',
             'Positions',

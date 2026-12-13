@@ -15,10 +15,14 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from mboxturbo import (
+    Attachment,
+    Body,
+    Header,
     Mailbox,
     MailboxExporterOptions,
     MboxMessage,
     MboxSelection,
+    Message,
     ParquetExporter,
 )
 from mboxturbo.tests.drafts import (
@@ -45,7 +49,14 @@ def expected_header_row(
 
 
 class TestSelection:
-    HEADER_COLUMNS = ('position', 'offset', 'size', 'subject', 'from', 'received')
+    HEADER_SELECTORS = (
+        Message().position(),
+        Message().offset(),
+        Message().size(),
+        Header('Subject'),
+        Header('From').addresses(),
+        Header('Received').all(),
+    )
     MULTIPART = (
         b'From bob@example.com Tue Jan  2 00:00:00 2024\n'
         b'From: bob@example.com\n'
@@ -82,13 +93,19 @@ class TestSelection:
             expected_header_row(message, position, starts[position])
             for position, message in enumerate(mailbox)
         ]
-        assert pa.table(mailbox.select(self.HEADER_COLUMNS)).to_pylist() == expected
+        assert pa.table(mailbox.select(*self.HEADER_SELECTORS)).to_pylist() == expected
 
     def test_body_and_attachment_columns_decode_and_hash(
         self, multipart: Mailbox
     ) -> None:
-        columns = ['text', 'attachment_names', 'attachment_types', 'attachment_sizes']
-        row = pa.table(multipart.select([*columns, 'attachment_sha256'])).to_pylist()[0]
+        selection = multipart.select(
+            Body().text(),
+            Attachment().names(),
+            Attachment().types(),
+            Attachment().sizes(),
+            Attachment().sha256(),
+        )
+        row = pa.table(selection).to_pylist()[0]
         assert row == {
             'text': 'hello',
             'attachment_names': ['x.bin'],
@@ -100,13 +117,17 @@ class TestSelection:
     def test_dates_are_utc_timestamps_with_the_original_offset(
         self, multipart: Mailbox
     ) -> None:
-        row = pa.table(multipart.select(['date', 'date_offset_minutes'])).to_pylist()[0]
+        row = pa.table(
+            multipart.select(Header('Date').date(), Header('Date').utc_offset())
+        ).to_pylist()[0]
         assert row['date'] == multipart[0].date
         assert row['date'].utcoffset() == timedelta(0)
         assert row['date_offset_minutes'] == 13 * 60
 
     def test_any_header_can_be_selected_by_name(self, multipart: Mailbox) -> None:
-        table = pa.table(multipart.select(['header:x-mailer', 'header:X-Absent']))
+        table = pa.table(
+            multipart.select(Header('x-mailer').all(), Header('X-Absent').all())
+        )
         assert table.column_names == ['header:x-mailer', 'header:X-Absent']
         assert table.to_pylist() == [
             {'header:x-mailer': ['forged'], 'header:X-Absent': []}
@@ -126,7 +147,7 @@ class TestSelection:
         self, mailbox_writer: MailboxWriter, drafts: Sequence[MessageDraft]
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write(drafts))
-        table = pa.table(mailbox.select(['raw']))
+        table = pa.table(mailbox.select(Message().raw()))
         assert table.column('raw').to_pylist() == [message.raw for message in mailbox]
 
 
@@ -138,14 +159,14 @@ class TestConsumers:
         return Mailbox(mailbox_writer.write(self.SAMPLE))
 
     def test_a_selection_can_be_read_more_than_once(self, mailbox: Mailbox) -> None:
-        selection = mailbox.select(['position', 'subject'])
+        selection = mailbox.select(Message().position(), Header('Subject'))
         assert pa.table(selection) == pa.table(selection)
 
-    def test_unknown_columns_name_the_catalogue(self, mailbox: Mailbox) -> None:
-        with pytest.raises(
-            ValueError, match="unknown column 'subjekt'; expected one of position"
-        ):
-            mailbox.select(['subjekt'])
+    def test_a_misspelt_name_is_a_type_error_that_names_the_call(
+        self, mailbox: Mailbox
+    ) -> None:
+        with pytest.raises(TypeError, match=r"name a header with Header\('Subject'\)"):
+            mailbox.select('subjekt')  # ty: ignore[invalid-argument-type]
 
     def test_a_batch_size_of_zero_is_rejected(self, mailbox: Mailbox) -> None:
         with pytest.raises(ValueError, match='batch size must be positive'):
@@ -153,11 +174,15 @@ class TestConsumers:
 
 
 class TestParquet:
-    ALL_COLUMNS = (
-        'position', 'offset', 'size', 'from', 'to', 'cc', 'reply_to', 'subject', 'date',
-        'date_offset_minutes', 'message_id', 'received', 'authentication_results',
-        'received_spf', 'dkim_signature', 'return_path', 'text', 'html',
-        'attachment_names', 'attachment_types', 'attachment_sizes', 'attachment_sha256',
+    ALL_SELECTORS = (
+        Message().position(), Message().offset(), Message().size(),
+        Header('From').addresses(), Header('To').addresses(), Header('Cc').addresses(),
+        Header('Reply-To').addresses(), Header('Subject'), Header('Date').date(),
+        Header('Date').utc_offset(), Header('Message-ID').message_id(),
+        Header('Received').all(), Header('Authentication-Results').all(),
+        Header('Received-SPF').all(), Header('DKIM-Signature').all(),
+        Header('Return-Path'), Body().text(), Body().html(), Attachment().names(),
+        Attachment().types(), Attachment().sizes(), Attachment().sha256(),
     )  # fmt: skip
 
     @given(drafts=mailbox_drafts, batch_size=st.integers(1, 5))
@@ -168,7 +193,7 @@ class TestParquet:
         batch_size: int,
     ) -> None:
         selection = Mailbox(mailbox_writer.write(drafts)).select(
-            self.ALL_COLUMNS, options={'batch_size': batch_size}
+            *self.ALL_SELECTORS, options={'batch_size': batch_size}
         )
         target = mailbox_writer.index_path().with_suffix('.parquet')
         assert selection.use_exporter(
@@ -220,14 +245,14 @@ class TestParquet:
         self, mailbox_writer: MailboxWriter, contents: bytes
     ) -> None:
         mailbox = Mailbox(mailbox_writer.write_raw(contents))
-        assert pa.table(mailbox.select(self.ALL_COLUMNS)).num_rows == len(mailbox)
+        assert pa.table(mailbox.select(*self.ALL_SELECTORS)).num_rows == len(mailbox)
 
 
 class TestParquetOverwrite:
     @pytest.fixture
     def selection(self, mailbox_writer: MailboxWriter) -> MboxSelection:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
-        return Mailbox(mailbox_writer.write(drafts)).select(['subject'])
+        return Mailbox(mailbox_writer.write(drafts)).select(Header('Subject'))
 
     def test_an_existing_file_is_refused_and_left_unchanged(
         self, selection: MboxSelection, tmp_path: Path
@@ -284,7 +309,9 @@ class TestGilRelease:
             MessageDraft(sender='a@example.com', subject=f'n{n}', body=['b'] * 20)
             for n in range(self.MESSAGES)
         ]
-        return Mailbox(mailbox_writer.write(drafts)).select(['raw', 'text'])
+        return Mailbox(mailbox_writer.write(drafts)).select(
+            Message().raw(), Body().text()
+        )
 
     def test_other_threads_run_while_to_parquet_exports(
         self, selection: MboxSelection, tmp_path: Path

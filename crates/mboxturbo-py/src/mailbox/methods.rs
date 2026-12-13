@@ -153,10 +153,9 @@ impl Mailbox {
 
     /// Selects what to read from every message, in the order given, as ``options`` (a
     /// ``ColumnSelectionOptions`` mapping) says: ``select(Header('Subject'), Body().text())``.
-    /// Without selectors it reads the default columns. A single list of ``Column`` members and
-    /// names still works for now. ``ValueError`` for an unknown column or option key,
-    /// ``TypeError`` for an argument that is not a selector. Narrow the rows with
-    /// ``filter_messages``.
+    /// Without selectors it reads the default columns. ``ValueError`` for an unknown option
+    /// key, ``TypeError`` for an argument that is not a selector, such as a list or a string.
+    /// Narrow the rows with ``filter_messages``.
     #[pyo3(signature = (*selectors, options = None))]
     fn select(
         &self,
@@ -164,11 +163,7 @@ impl Mailbox {
         options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<MboxSelection> {
         let chosen = SelectionOptions::from_python(options)?;
-        let columns = if selectors.is_empty() {
-            Column::defaults()
-        } else {
-            selected_columns(selectors)?
-        };
+        let columns = selected_columns(selectors)?;
         Ok(select_columns(self.slot.get()?, columns, chosen))
     }
 }

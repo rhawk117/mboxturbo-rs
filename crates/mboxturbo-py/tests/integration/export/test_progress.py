@@ -14,10 +14,12 @@ from mboxturbo import (
     Cancelled,
     CancelToken,
     DatetimeRange,
+    Header,
     Mailbox,
     MailboxExporterOptions,
     MboxSelection,
     MboxTurboError,
+    Message,
     ParquetExporter,
 )
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
@@ -53,7 +55,7 @@ class TestProgress:
             for index in range(MESSAGES)
         ]
         return Mailbox(mailbox_writer.write(drafts)).select(
-            ['position', 'subject'], options={'batch_size': 2}
+            Message().position(), Header('Subject'), options={'batch_size': 2}
         )
 
     @pytest.fixture
@@ -181,7 +183,7 @@ class TestZeroBatchExport:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
         empty = (
             Mailbox(mailbox_writer.write(drafts))
-            .select(['position'])
+            .select(Message().position())
             .filter_messages(DatetimeRange(until=datetime(1971, 1, 1, tzinfo=UTC)))
         )
         recorder = Recorder()

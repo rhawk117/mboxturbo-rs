@@ -244,8 +244,8 @@ impl SecuritySelector {
         Selector::of_form(Owner::Security, "spf")
     }
 
-    /// The selectors for security triage, the columns of ``Column.security()`` in the same
-    /// order.
+    /// The selectors for security triage: the default columns plus every structured and verdict
+    /// column, for ``select(*Security.triage())``.
     #[staticmethod]
     fn triage(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
         Selector::triage(py)

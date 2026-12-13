@@ -7,21 +7,21 @@ from collections.abc import Callable
 import pyarrow as pa
 import pytest
 
-from mboxturbo import Mailbox
+from mboxturbo import Attachment, Body, Header, Mailbox, Message
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pl = pytest.importorskip('polars')
 pytestmark = pytest.mark.integration
 
 MESSAGES = 30000
-COLUMNS = (
-    'position',
-    'from',
-    'subject',
-    'date',
-    'message_id',
-    'text',
-    'attachment_sha256',
+SELECTORS = (
+    Message().position(),
+    Header('From').addresses(),
+    Header('Subject'),
+    Header('Date').date(),
+    Header('Message-ID').message_id(),
+    Body().text(),
+    Attachment().sha256(),
 )
 MIN_SHARE = 0.3
 READS = 12
@@ -86,7 +86,7 @@ class TestGilRelease:
     ) -> None:
         def read() -> None:
             for _ in range(READS):
-                consume(mailbox.select(COLUMNS, options={'batch_size': 64}))
+                consume(mailbox.select(*SELECTORS, options={'batch_size': 64}))
 
         read()
         measured, elapsed = share(read)
