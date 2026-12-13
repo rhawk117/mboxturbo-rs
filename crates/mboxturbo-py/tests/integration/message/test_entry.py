@@ -1,0 +1,193 @@
+"""Owned entries: use after close, equality, headers and parity with the lazy message."""
+
+from datetime import timedelta
+
+import pytest
+from hypothesis import example, given
+
+from mboxturbo import Mailbox, MboxEntry, MessageHeaders
+from mboxturbo.tests.drafts import MailboxWriter, hostile_mailboxes
+
+pytestmark = pytest.mark.integration
+
+SEPARATOR = b'From jane@example.com Mon Jan  1 00:00:00 2024\n'
+FIRST = SEPARATOR + b'From: Jane <jane@example.com>\nSubject: one\n\nfirst body\n\n'
+SECOND = SEPARATOR + b'From: Joe <joe@example.com>\nSubject: two\n\nsecond body\n\n'
+
+
+def read_every_member(entry: MboxEntry) -> list[object]:
+    headers = entry.headers
+    return [
+        entry.position,
+        entry.raw_bytes,
+        headers.subject,
+        headers.from_,
+        headers.to,
+        headers.cc,
+        headers.reply_to,
+        headers.date,
+        headers.message_id,
+        headers.fields,
+        headers.get('subject'),
+        headers.get_all('received'),
+        entry.to_email_message().as_bytes(),
+    ]
+
+
+class TestAfterClose:
+    def test_an_entry_stays_usable_after_the_mailbox_is_closed(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(FIRST + SECOND))
+        entry = list(mailbox.entries())[1]
+        before = read_every_member(entry)
+        mailbox.close()
+        assert read_every_member(entry) == before
+        assert entry.position == 1
+        assert entry.raw_bytes == SECOND
+
+    def test_entries_taken_before_close_still_loop(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(FIRST + SECOND))
+        entries = mailbox.entries()
+        mailbox.close()
+        assert [entry.position for entry in entries] == [0, 1]
+
+    def test_entries_after_close_raises(self, mailbox_writer: MailboxWriter) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(FIRST))
+        mailbox.close()
+        with pytest.raises(ValueError, match='closed'):
+            mailbox.entries()
+
+
+class TestLooping:
+    def test_looping_twice_gives_equal_lists(self, mailbox_writer: MailboxWriter) -> None:
+        entries = Mailbox(mailbox_writer.write_raw(FIRST + SECOND)).entries()
+        assert list(entries) == list(entries)
+
+    def test_raw_bytes_joined_in_order_equal_the_file(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        contents = FIRST + SECOND + FIRST
+        entries = Mailbox(mailbox_writer.write_raw(contents)).entries()
+        assert b''.join(entry.raw_bytes for entry in entries) == contents
+
+
+class TestEquality:
+    def test_identical_bytes_at_different_positions_are_equal(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        first, second, third = Mailbox(
+            mailbox_writer.write_raw(FIRST + SECOND + FIRST)
+        ).entries()
+        assert (first.position, third.position) == (0, 2)
+        assert first == third
+        assert hash(first) == hash(third)
+        assert first != second
+
+    def test_an_entry_differs_from_a_str(self, mailbox_writer: MailboxWriter) -> None:
+        entry = next(iter(Mailbox(mailbox_writer.write_raw(FIRST)).entries()))
+        assert entry != 'one'
+        assert entry != FIRST
+
+
+class TestEmailMessage:
+    def test_the_stdlib_message_keeps_the_from_line_headers_and_body(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        entry = next(iter(Mailbox(mailbox_writer.write_raw(FIRST)).entries()))
+        message = entry.to_email_message()
+        assert message.get_unixfrom() == 'From jane@example.com Mon Jan  1 00:00:00 2024'
+        assert message['Subject'] == 'one'
+        assert message['From'] == 'Jane <jane@example.com>'
+        body = message.get_body()
+        assert body is not None
+        assert body.get_content().strip() == 'first body'
+
+
+class TestHeaders:
+    RAW = (
+        SEPARATOR
+        + b'Received: from a\n by b\n'
+        + b'sUbJeCt: folded\n subject\n'
+        + b'Received: from c\n\tby d\n'
+        + b'X-Mixed-CASE: v1\n'
+        + b'Reply-To: R <r@example.org>, s@example.org\n'
+        + b'Date: Tue, 2 Jan 2024 03:04:05 +1300\n'
+        + b'\n'
+        + b'body\n'
+        + b'\n'
+    )
+
+    @pytest.fixture
+    def headers(self, mailbox_writer: MailboxWriter) -> MessageHeaders:
+        return next(iter(Mailbox(mailbox_writer.write_raw(self.RAW)).entries())).headers
+
+    def test_fields_keep_file_order_repeats_and_names_as_written(
+        self, headers: MessageHeaders
+    ) -> None:
+        assert [name for name, _ in headers.fields] == [
+            'Received',
+            'sUbJeCt',
+            'Received',
+            'X-Mixed-CASE',
+            'Reply-To',
+            'Date',
+        ]
+
+    def test_folded_values_are_unfolded(self, headers: MessageHeaders) -> None:
+        assert headers.get('SUBJECT') == 'folded subject'
+        assert headers.get_all('received') == ['from a by b', 'from c\tby d']
+        assert headers.get_all('nothing') == []
+
+    def test_reply_to_lists_every_address(self, headers: MessageHeaders) -> None:
+        assert [(item.name, item.email) for item in headers.reply_to] == [
+            ('R', 'r@example.org'),
+            (None, 's@example.org'),
+        ]
+
+    def test_the_date_keeps_its_own_offset(self, headers: MessageHeaders) -> None:
+        assert headers.date is not None
+        assert headers.date.utcoffset() == timedelta(hours=13)
+
+
+class TestParityWithTheLazyMessage:
+    @pytest.mark.regression
+    @given(contents=hostile_mailboxes)
+    @example(contents=b'From a\nSubject: s\nReceived:\n\t')
+    @example(contents=b'From a\nContent-Type: message/rfc822\n\nno headers here\n')
+    def test_shared_header_members_equal_the_lazy_messages(
+        self, mailbox_writer: MailboxWriter, contents: bytes
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(contents))
+        for entry, message in zip(mailbox.entries(), mailbox, strict=True):
+            headers = entry.headers
+            assert headers.subject == message.subject
+            assert headers.from_ == message.from_
+            assert headers.to == message.to
+            assert headers.cc == message.cc
+            assert headers.date == message.date
+            assert headers.message_id == message.message_id
+            for name in (
+                'subject',
+                'received',
+                'x-mixed-case',
+                'date',
+                'from',
+                'nothing',
+            ):
+                assert headers.get(name) == message.get(name)
+                assert headers.get_all(name) == message.get_all(name)
+
+
+class TestRepr:
+    def test_reprs_name_the_class_and_its_summary(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        mailbox = Mailbox(mailbox_writer.write_raw(FIRST + SECOND))
+        entries = mailbox.entries()
+        entry = next(iter(entries))
+        assert repr(entries) == 'MboxEntries(messages=2)'
+        assert repr(entry) == f"MboxEntry(position=0, subject='one', size={len(FIRST)})"
+        assert repr(entry.headers) == "MessageHeaders(subject='one', fields=2)"

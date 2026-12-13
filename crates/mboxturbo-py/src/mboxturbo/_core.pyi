@@ -170,6 +170,136 @@ class MboxMessage:
     def __hash__(self) -> int: ...
 
 @final
+class MessageHeaders:
+    """The decoded headers of one ``MboxEntry``.
+
+    The headers keep their entry in memory, raw bytes included, for as long as they are
+    alive.
+    """
+
+    @property
+    def subject(self) -> str | None:
+        """The ``Subject`` header with encoded words decoded."""
+
+    @property
+    def from_(self) -> list[Address]:
+        """The addresses of the ``From`` header."""
+
+    @property
+    def to(self) -> list[Address]:
+        """The addresses of the ``To`` header."""
+
+    @property
+    def cc(self) -> list[Address]:
+        """The addresses of the ``Cc`` header."""
+
+    @property
+    def reply_to(self) -> list[Address]:
+        """The addresses of the ``Reply-To`` header."""
+
+    @property
+    def date(self) -> datetime | None:
+        """The ``Date`` header as an aware datetime in the header's own UTC offset.
+
+        ``None`` if the header is absent or cannot be read as a date.
+        """
+
+    @property
+    def message_id(self) -> str | None:
+        """The ``Message-ID`` header without its angle brackets."""
+
+    @property
+    def fields(self) -> list[tuple[str, str]]:
+        """Every header line as ``(name, value)``, in file order.
+
+        Repeated headers appear once per line. Names are as written in the file and values
+        are unfolded, with encoded words left as written.
+        """
+
+    def get(self, name: str) -> str | None:
+        """Return the first value of header ``name``.
+
+        Parameters
+        ----------
+        name : str
+            The header name, matched case-insensitively.
+
+        Returns
+        -------
+        str or None
+            The unfolded value with encoded words left as written, or ``None`` when the
+            header is absent.
+        """
+
+    def get_all(self, name: str) -> list[str]:
+        """Return every value of header ``name``, in file order.
+
+        Parameters
+        ----------
+        name : str
+            The header name, matched case-insensitively.
+
+        Returns
+        -------
+        list of str
+            The unfolded values with encoded words left as written; empty when the header
+            is absent.
+        """
+
+@final
+class MboxEntry:
+    """One message of a mailbox, copied out of it and usable after the mailbox is closed.
+
+    An entry holds a full copy of its mail, so a list or a slice of entries holds full
+    copies of every mail in it.
+
+    Two entries are equal, and hash alike, when their raw bytes are equal, wherever they
+    sat in their mailboxes. An entry is never equal to any other type.
+    """
+
+    @property
+    def position(self) -> int:
+        """The zero-based position the message had in its mailbox.
+
+        It plays no part in equality.
+        """
+
+    @property
+    def raw_bytes(self) -> bytes:
+        """The message exactly as stored, including the ``From `` separator line."""
+
+    @property
+    def headers(self) -> MessageHeaders:
+        """The decoded headers.
+
+        They share this entry's data, so keeping them keeps the whole entry in memory.
+        """
+
+    def to_email_message(self) -> EmailMessage:
+        """Parse the raw bytes with the standard library.
+
+        Returns
+        -------
+        email.message.EmailMessage
+            The message with its ``From `` line, headers and body.
+        """
+
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@final
+class MboxEntries:
+    """Every message of a mailbox as an ``MboxEntry``, in mailbox order.
+
+    Each entry holds a full copy of its mail, so a list or a slice of entries holds full
+    copies. Looping starts afresh each time, and the object keeps working after the
+    mailbox is closed.
+    """
+
+    def __iter__(self) -> Iterator[MboxEntry]:
+        """Iterate every entry in file order."""
+
+@final
 class Column:
     """A fixed column of the catalogue, for ``Mailbox.select``.
 
@@ -684,6 +814,19 @@ class Mailbox(Sequence[MboxMessage]):
 
     def count(self, value: object) -> int:
         """Return how many messages have ``value``'s raw bytes."""
+
+    def entries(self) -> MboxEntries:
+        """Return every message as an ``MboxEntry``.
+
+        A list or a slice of entries holds full copies of the mail. The result can be
+        looped over more than once and keeps working after ``close``, and so do its
+        entries.
+
+        Raises
+        ------
+        ValueError
+            Once closed.
+        """
 
     def batches(self, size: int) -> Iterator[list[MboxMessage]]:
         """Iterate lists of up to ``size`` messages with bodies already decoded.
