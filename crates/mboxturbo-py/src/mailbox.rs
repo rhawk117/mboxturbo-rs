@@ -24,6 +24,7 @@ use rayon::prelude::*;
 
 pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
 use crate::entries::MboxEntries;
+use crate::entry::PyMboxEntry;
 use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
 use crate::export::{MboxSelection, select_columns};
 use crate::message::PyMboxMessage;
@@ -132,10 +133,9 @@ impl Drop for Mailbox {
 impl Mailbox {
     fn find(&self, item: &Bound<'_, PyAny>, range: Range<usize>) -> PyResult<Option<usize>> {
         let mailbox = self.slot.get()?;
-        let Ok(message) = item.cast::<PyMboxMessage>() else {
+        let Some(raw) = raw_of(item) else {
             return Ok(None);
         };
-        let raw = message.get().raw_bytes();
         Ok(range
             .into_iter()
             .find(|&position| mailbox.raw(position) == Some(raw)))
@@ -189,6 +189,16 @@ fn select(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<PyMboxMe
 fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {
     PyMboxMessage::parsed_at(Arc::clone(mailbox), position)
         .ok_or_else(|| lookup_failed(mailbox, position))
+}
+
+fn raw_of<'item>(item: &'item Bound<'_, PyAny>) -> Option<&'item [u8]> {
+    if let Ok(entry) = item.cast::<PyMboxEntry>() {
+        return Some(entry.get().raw());
+    }
+    let Ok(message) = item.cast::<PyMboxMessage>() else {
+        return None;
+    };
+    Some(message.get().raw_bytes())
 }
 
 /// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.

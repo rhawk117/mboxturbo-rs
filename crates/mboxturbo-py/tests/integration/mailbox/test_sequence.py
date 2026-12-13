@@ -100,6 +100,63 @@ class TestSequence:
         assert mailbox.count(stranger) == 0
 
 
+class TestEntrySearch:
+    def test_in_finds_an_entry_by_its_bytes(self, mailbox: Mailbox) -> None:
+        entries = list(mailbox.entries())
+        assert all(entry in mailbox for entry in entries)
+
+    def test_an_entry_of_another_mailbox_is_found_by_its_bytes(
+        self, mailbox: Mailbox, mailbox_writer: MailboxWriter
+    ) -> None:
+        with Mailbox(mailbox_writer.write([SECOND, FIRST])) as other:
+            entries = list(other.entries())
+        assert entries[0] in mailbox
+        assert mailbox.index(entries[0]) == 1
+        assert mailbox.index(entries[1]) == 0
+        assert mailbox.count(entries[1]) == DRAFTS.count(FIRST)
+
+    def test_index_honours_the_bounds_for_an_entry(self, mailbox: Mailbox) -> None:
+        entry = next(iter(mailbox.entries()))
+        assert mailbox.index(entry) == 0
+        assert mailbox.index(entry, 1) == len(DRAFTS) - 1
+        assert mailbox.index(entry, -1) == len(DRAFTS) - 1
+        with pytest.raises(ValueError, match='not in the mailbox'):
+            mailbox.index(entry, 1, 2)
+
+    def test_count_counts_byte_identical_entries(self, mailbox: Mailbox) -> None:
+        entries = list(mailbox.entries())
+        assert mailbox.count(entries[0]) == DRAFTS.count(FIRST)
+        assert mailbox.count(entries[1]) == DRAFTS.count(SECOND)
+
+    def test_an_entry_with_other_bytes_is_absent(
+        self, mailbox: Mailbox, mailbox_writer: MailboxWriter
+    ) -> None:
+        other = MessageDraft(sender='c@example.com', subject='absent', body=['x'])
+        with Mailbox(mailbox_writer.write([other])) as stranger:
+            entry = next(iter(stranger.entries()))
+        assert entry not in mailbox
+        assert mailbox.count(entry) == 0
+        with pytest.raises(ValueError, match='not in the mailbox'):
+            mailbox.index(entry)
+
+    def test_anything_else_is_absent_and_a_closed_mailbox_raises(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        closed = Mailbox(mailbox_writer.write(DRAFTS))
+        entry = next(iter(closed.entries()))
+        assert 'first' not in closed
+        assert closed.count(3) == 0
+        closed.close()
+        with pytest.raises(ValueError, match='closed'):
+            entry in closed  # noqa: B015
+        with pytest.raises(ValueError, match='closed'):
+            closed.index(entry)
+        with pytest.raises(ValueError, match='closed'):
+            closed.count(entry)
+        with pytest.raises(ValueError, match='closed'):
+            closed.count('first')
+
+
 class TestLeakWarning:
     def test_an_unclosed_mailbox_warns_when_collected(
         self, mailbox_writer: MailboxWriter

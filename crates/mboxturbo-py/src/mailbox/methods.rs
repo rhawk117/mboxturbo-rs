@@ -10,7 +10,7 @@ use super::*;
 #[pymethods]
 impl Mailbox {
     /// Whether a message with ``item``'s raw bytes is in the mailbox; ``False`` for anything
-    /// that is not a ``MboxMessage``, ``ValueError`` once closed.
+    /// that is not an ``MboxEntry`` or ``MboxMessage``, ``ValueError`` once closed.
     fn __contains__(&self, item: &Bound<'_, PyAny>) -> PyResult<bool> {
         let len = self.__len__()?;
         Ok(self.find(item, 0..len)?.is_some())
@@ -97,10 +97,9 @@ impl Mailbox {
     /// The number of messages whose raw bytes are ``item``'s; ``ValueError`` once closed.
     fn count(&self, item: &Bound<'_, PyAny>) -> PyResult<usize> {
         let mailbox = self.slot.get()?;
-        let Ok(message) = item.cast::<PyMboxMessage>() else {
+        let Some(raw) = raw_of(item) else {
             return Ok(0);
         };
-        let raw = message.get().raw_bytes();
         Ok((0..mailbox.len())
             .filter(|&position| mailbox.raw(position) == Some(raw))
             .count())

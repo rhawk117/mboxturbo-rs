@@ -129,4 +129,8 @@ impl PyMboxEntry {
             })
             .collect()
     }
+
+    pub(crate) fn raw(&self) -> &[u8] {
+        self.inner.mail().raw_bytes()
+    }
 }
