@@ -431,7 +431,8 @@ impl Column {
         })
     }
 
-    /// The column called `name`: one of [`Column::names`], or `header:<Name>` for any header.
+    /// The column called `name`: one of [`Column::names`], `header:<Name>` for any header, or
+    /// `header:<Name>:<reading>` for the last header called `<Name>` read as `<reading>`.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         if let Some(header) = name.strip_prefix(HEADER_PREFIX) {

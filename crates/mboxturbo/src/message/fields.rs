@@ -28,9 +28,9 @@ pub(crate) fn builtin_table_with_raw_received(parser: MessageParser) -> MessageP
               that input making the parser panic reads as empty fields, so a contained panic \
               maps to None"
 )]
-pub(crate) fn contain_parser_panic<'text>(
-    parse: impl FnOnce() -> Option<Mail<'text>>,
-) -> Option<Mail<'text>> {
+pub(crate) fn contain_parser_panic<Parsed>(
+    parse: impl FnOnce() -> Option<Parsed>,
+) -> Option<Parsed> {
     catch_unwind(AssertUnwindSafe(parse)).ok().flatten()
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn reparsed<'mail>(
     name: &str,
     form: HeaderForm,
 ) -> Option<ParsedValue<'mail>> {
-    mail.headers().get(name).map(|header| header.parse_as(form))
+    contain_parser_panic(|| mail.headers().get(name).map(|header| header.parse_as(form)))
 }
 
 fn line_end(bytes: &[u8]) -> usize {

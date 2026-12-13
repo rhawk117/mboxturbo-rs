@@ -248,6 +248,10 @@ body\n";
         }
 
         fn with(contents: &str) -> Self {
+            Self::with_bytes(contents.as_bytes())
+        }
+
+        fn with_bytes(contents: &[u8]) -> Self {
             let directory = tempfile::tempdir().expect("temporary directory is created");
             let path = directory.path().join("inbox.mbox");
             fs::write(&path, contents).expect("fixture mbox is written");
@@ -1570,7 +1574,7 @@ body\n",
             .expect("a header reading name parses")
     }
 
-    fn header_line() -> impl Strategy<Value = String> {
+    fn header_line() -> impl Strategy<Value = Vec<u8>> {
         let names = prop::sample::select(vec![
             "From",
             "to",
@@ -1582,24 +1586,37 @@ body\n",
             "X-Other",
         ]);
         let values = prop_oneof![
-            "[ -~]{0,30}",
-            Just(" =?UTF-8?Q?caf=C3=A9?= <a@b.example>".to_owned()),
-            Just(" Mon, 01 Jan 2024 12:00:00 -0500".to_owned()),
-            Just(" <id1@x> <id2@y>".to_owned()),
-            Just(" A <a@x.org>, \"B, C\" <b@y.org>,\n c@z.org".to_owned()),
-            Just(" =?UTF-8?B?w6k=?=\n =?UTF-8?Q?x?=".to_owned()),
+            prop::collection::vec(any::<u8>(), 0..30),
+            "[ -~]{0,30}".prop_map(String::into_bytes),
+            Just(b" =?UTF-8?Q?caf=C3=A9?= <a@b.example>".to_vec()),
+            Just(b" Mon, 01 Jan 2024 12:00:00 -0500".to_vec()),
+            Just(b" <id1@x> <id2@y>".to_vec()),
+            Just(b" A <a@x.org>, \"B, C\" <b@y.org>,\n c@z.org".to_vec()),
+            Just(b" =?UTF-8?B?w6k=?=\n =?UTF-8?Q?x?=".to_vec()),
         ];
-        (names, values).prop_map(|(name, value)| format!("{name}:{value}\n"))
+        (names, values).prop_map(|(name, value)| {
+            let mut line = format!("{name}:").into_bytes();
+            line.extend(value);
+            line.push(b'\n');
+            line
+        })
     }
 
-    fn arbitrary_mbox() -> impl Strategy<Value = String> {
-        let message = prop::collection::vec(header_line(), 0..9).prop_map(|lines| {
-            format!(
-                "From x Mon Jan  1 00:00:00 2024\n{}\nbody\n\n",
-                lines.concat()
-            )
+    fn arbitrary_mbox() -> impl Strategy<Value = Vec<u8>> {
+        let structured = prop::collection::vec(header_line(), 0..9).prop_map(|lines| {
+            let mut message = b"From x Mon Jan  1 00:00:00 2024\n".to_vec();
+            message.extend(lines.concat());
+            message.extend_from_slice(b"\nbody\n\n");
+            message
         });
-        prop::collection::vec(message, 1..4).prop_map(|messages| messages.concat())
+        let raw = prop::collection::vec(any::<u8>(), 0..200).prop_map(|bytes| {
+            let mut message = b"From x Mon Jan  1 00:00:00 2024\n".to_vec();
+            message.extend(bytes);
+            message.extend_from_slice(b"\n\n");
+            message
+        });
+        prop::collection::vec(prop_oneof![structured, raw], 1..4)
+            .prop_map(|messages| messages.concat())
     }
 
     fn first_batch(fixture: &Fixture, columns: &[Column]) -> RecordBatch {
@@ -1697,7 +1714,7 @@ body\n",
 
         #[test]
         fn header_readings_equal_the_standard_columns(mbox in arbitrary_mbox()) {
-            let fixture = Fixture::with(&mbox);
+            let fixture = Fixture::with_bytes(&mbox);
             for (name, reading, existing) in READING_PAIRS {
                 let column = Column::from_name(existing).expect("a standard column name parses");
                 let batch = first_batch(&fixture, &[column, header_as(name, reading)]);
@@ -1711,7 +1728,7 @@ body\n",
 
         #[test]
         fn header_readings_beside_other_columns_equal_each_alone(mbox in arbitrary_mbox()) {
-            let fixture = Fixture::with(&mbox);
+            let fixture = Fixture::with_bytes(&mbox);
             let selection = [
                 header_as("from", "addresses"),
                 header_as("from", "text"),
