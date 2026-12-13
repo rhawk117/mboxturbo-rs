@@ -47,7 +47,10 @@ impl Selector {
 
 #[pymethods]
 impl HeaderSelector {
-    /// The addresses of the last value.
+    /// The addresses of the last value, empty when there are none.
+    ///
+    /// An entry with a name but no address, such as ``MAILER-DAEMON``, reads as
+    /// ``None``, so the list keeps every entry of the header.
     fn addresses(&self, py: Python<'_>) -> PyResult<Selector> {
         Selector::of_header(py, &self.name, Read::Addresses)
     }

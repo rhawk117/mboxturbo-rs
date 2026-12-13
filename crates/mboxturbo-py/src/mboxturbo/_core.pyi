@@ -431,8 +431,12 @@ class Header(Selector[str | None]):
     def __new__(cls, name: str, /) -> Header: ...
     def all(self) -> Selector[list[str]]:
         """Every raw value of the header, in message order."""
-    def addresses(self) -> Selector[list[str]]:
-        """The addresses of the last value, empty when there are none."""
+    def addresses(self) -> Selector[list[str | None]]:
+        """The addresses of the last value, empty when there are none.
+
+        An entry with a name but no address, such as ``MAILER-DAEMON``, reads as
+        ``None``, so the list keeps every entry of the header.
+        """
     def date(self) -> Selector[datetime | None]:
         """The last value as an aware UTC datetime, ``None`` when absent or unreadable."""
     def utc_offset(self) -> Selector[int | None]:

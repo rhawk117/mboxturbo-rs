@@ -266,7 +266,7 @@ class TestTypes:
     def test_the_stub_types_each_form(self) -> None:
         assert_type(Header('Subject'), Header)
         assert_type(Header('Date').date(), Selector[datetime | None])
-        assert_type(Header('To').addresses(), Selector[list[str]])
+        assert_type(Header('To').addresses(), Selector[list[str | None]])
         assert_type(Body(), Body)
         assert_type(Body().text(), Selector[str | None])
         assert_type(Attachment().sizes(), Selector[list[int]])

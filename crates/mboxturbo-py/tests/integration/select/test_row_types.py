@@ -96,8 +96,6 @@ HOSTLESS = (
     'body\n'
     '\n'
 )
-MESSAGES = (RICH, PLAIN, DAMAGED, HOSTLESS)
-RELAYS = TrustedRelays(authserv_ids=['mx.example.org'])
 ATTACHED = (
     f'{SEPARATOR}'
     'Date: Mon, 01 Jan 2024 12:00:00 +0100\n'
@@ -126,12 +124,28 @@ ATTACHED = (
     '--M--\n'
     '\n'
 )
-MESSAGES = (RICH, PLAIN, DAMAGED, HOSTLESS, ATTACHED)
+NAMELESS = (
+    f'{SEPARATOR}'
+    'From: MAILER-DAEMON\n'
+    'To: Bob, Carol <c@example.com>\n'
+    'Subject: nameless\n'
+    '\n'
+    'body\n'
+    '\n'
+)
+MESSAGES = (RICH, PLAIN, DAMAGED, HOSTLESS, ATTACHED, NAMELESS)
 RELAYS = TrustedRelays(authserv_ids=['mx.example.org'])
 STUB = Path(mboxturbo.__file__).with_name('_core.pyi')
 NAMESPACE = {**vars(mboxturbo), 'datetime': datetime}
+HEADERS = ('From', 'To', 'Date', 'Message-ID')
+
+
+def header_named(name: str) -> Callable[[], Header]:
+    return lambda: Header(name)
+
+
 OWNERS: dict[str, tuple[Callable[[], Any], ...]] = {
-    'Header': (lambda: Header('From'),),
+    'Header': tuple(header_named(name) for name in HEADERS),
     'Body': (Body,),
     'Attachment': (Attachment, lambda: Attachment().inline()),
     'Message': (Message,),
@@ -310,3 +324,46 @@ def test_every_or_none_field_comes_both_ways(mailbox: Mailbox) -> None:
 
 def test_a_declared_or_none_field_the_walker_never_reached_is_a_gap() -> None:
     assert ('ReceivedHop', 'from_host') in gaps(Walker())
+
+
+def meaningful(value: object) -> bool:
+    """Whether a row value is neither ``None`` nor empty."""
+    if isinstance(value, dict):
+        return any(meaningful(inner) for inner in value.values())
+    return value is not None and value not in ([], '')
+
+
+def read_groups() -> dict[tuple[str, str | None], list[Selector[Any]]]:
+    """The selectors of each stub class and method, over all its headers or owners."""
+    groups: dict[tuple[str, str | None], list[Selector[Any]]] = {}
+    nodes = [
+        node
+        for node in ast.parse(STUB.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name in OWNERS
+    ]
+    for node in nodes:
+        for name, _ in class_reads(node):
+            groups[node.name, name] = [
+                owner() if name is None else getattr(owner(), name)()
+                for owner in OWNERS[node.name]
+            ]
+    return groups
+
+
+def test_every_declared_read_is_seen_with_a_real_value(mailbox: Mailbox) -> None:
+    unseen = [
+        f'{owner}.{name}'
+        for (owner, name), selectors in read_groups().items()
+        if not any(
+            meaningful(value)
+            for selector in selectors
+            for relays in (None, RELAYS)
+            for value in read(mailbox, selector, relays)
+        )
+    ]
+    assert not unseen, 'reads that only gave None or empty values'
+
+
+def test_a_read_that_is_only_ever_none_is_not_meaningful() -> None:
+    assert not any(meaningful(value) for value in (None, [], '', {'a': None, 'b': []}))
+    assert meaningful([None]) is True

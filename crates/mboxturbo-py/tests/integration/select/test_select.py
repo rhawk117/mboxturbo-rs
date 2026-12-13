@@ -440,6 +440,12 @@ class TestRowTypes:
         for rows in mailbox.select(subject, Body()).batches(2):
             assert_type(rows, list[tuple[str | None, MessageBody]])
 
+    def test_the_checker_and_run_time_both_refuse_a_literal_list(
+        self, mailbox: Mailbox
+    ) -> None:
+        with pytest.raises(TypeError):
+            mailbox.select([Header('Subject')])  # ty: ignore[no-matching-overload]
+
     def test_a_selection_built_at_run_time_keeps_its_value_types(
         self, mailbox: Mailbox
     ) -> None:
