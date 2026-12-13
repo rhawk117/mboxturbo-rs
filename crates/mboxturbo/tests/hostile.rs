@@ -8,8 +8,9 @@ mod hostile {
     use std::hint::black_box;
     use std::path::Path;
 
-    use mboxturbo::{Mailbox, MboxMessage, MboxTurboError};
+    use mboxturbo::{Mailbox, MboxEntry, MboxMessage, MboxTurboError};
     use proptest::prelude::*;
+    use rayon::prelude::*;
     use tempfile::TempDir;
 
     use crate::fragments::hostile_fragments;
@@ -134,29 +135,65 @@ mod hostile {
         }
 
         #[test]
-        fn a_whole_mailbox_batch_reports_exactly_the_unparsed_positions(
+        fn entries_made_in_parallel_flag_exactly_the_unparsed_positions(
             contents in hostile_fragments()
         ) {
             let (_directory, mailbox) = open(&contents);
-            let batch = mailbox.parse_batch(0..mailbox.len());
+            let entries: Vec<MboxEntry> = (0..mailbox.len())
+                .into_par_iter()
+                .map(|position| {
+                    mailbox
+                        .message(position)
+                        .expect("a position below len() is indexed")
+                        .to_entry()
+                })
+                .collect();
+            prop_assert_eq!(entries.len(), mailbox.len(), "one entry per message");
+            let positions: Vec<usize> = entries.iter().map(MboxEntry::position).collect();
             prop_assert_eq!(
-                batch.messages.len(),
-                mailbox.len(),
-                "a batch over the whole mailbox keeps every message"
+                positions,
+                (0..mailbox.len()).collect::<Vec<_>>(),
+                "entries come back in position order"
             );
+            let unparsed: Vec<usize> = entries
+                .iter()
+                .filter(|entry| !entry.body().is_parsed())
+                .map(MboxEntry::position)
+                .collect();
             let failed: Vec<usize> = (0..mailbox.len())
                 .filter(|&position| {
-                    !mailbox.message(position)
-                        .expect("position below len() is indexed")
+                    !mailbox
+                        .message(position)
+                        .expect("a position below len() is indexed")
                         .parse()
                 })
                 .collect();
             prop_assert_eq!(
-                batch.unparsed,
+                unparsed,
                 failed,
-                "unparsed lists exactly the positions whose parse is false"
+                "the unparsed entries are exactly the messages whose parse is false"
             );
         }
+    }
+
+    #[test]
+    fn a_bare_separator_line_makes_an_unparsed_entry() {
+        let (_directory, mailbox) = open(b"From a\nSubject: s\n\nbody\nFrom b\n");
+        let parsed: Vec<bool> = (0..mailbox.len())
+            .map(|position| {
+                mailbox
+                    .message(position)
+                    .expect("a position below len() is indexed")
+                    .to_entry()
+                    .body()
+                    .is_parsed()
+            })
+            .collect();
+        assert_eq!(
+            parsed,
+            [true, false],
+            "a headed message parses and a bare separator line does not, so the flag is not vacuous"
+        );
     }
 
     #[expect(

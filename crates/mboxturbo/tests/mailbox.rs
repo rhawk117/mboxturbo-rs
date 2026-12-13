@@ -534,18 +534,18 @@ body\n\n";
     }
 
     #[test]
-    fn a_parsed_batch_is_clamped_to_the_mailbox_and_kept_in_order() {
+    fn entries_made_in_parallel_keep_mailbox_order() {
         let mailbox = Fixture::new().mailbox();
-        let batch = mailbox.parse_batch(1..99);
-        let subjects: Vec<_> = batch
-            .messages
-            .par_iter()
-            .map(|message| message.subject())
+        let subjects: Vec<_> = (0..mailbox.len())
+            .into_par_iter()
+            .map(|position| message_at(&mailbox, position).to_entry())
+            .map(|entry| entry.headers().subject().map(str::to_owned))
             .collect();
+        assert_eq!(subjects.len(), 3, "one entry per message");
         assert_eq!(
-            subjects,
-            vec![Some("report"), Some("third")],
-            "clamped and ordered"
+            subjects[1..],
+            [Some("report".to_owned()), Some("third".to_owned())],
+            "entries follow mailbox order"
         );
     }
 
