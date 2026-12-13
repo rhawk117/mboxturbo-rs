@@ -20,6 +20,7 @@ mod pipeline {
     use arrow_array::{Array as _, RecordBatch, StructArray};
     use arrow_schema::DataType;
     use mail_parser::MessageParser;
+    use mboxturbo::message::EntryAttachment;
     use mboxturbo::{
         Column, Compression, Destination, Export, Mailbox, MboxTurboError, OwnedRecordBatchReader,
         ParquetExporter, Pipeline, Selection, TrustSet,
@@ -52,6 +53,27 @@ Content-Type: application/octet-stream; name=\"x.bin\"\n\
 Content-Transfer-Encoding: base64\n\
 \n\
 AAEC\n\
+--B--\n";
+
+    const INLINE_IMAGE: &str = "From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\
+\n\
+--B\n\
+Content-Type: text/plain\n\
+\n\
+hi\n\
+--B\n\
+Content-Type: image/png\n\
+Content-ID: <p@x>\n\
+Content-Transfer-Encoding: base64\n\
+Content-Disposition: inline; filename=\"p.png\"\n\
+\n\
+AAEC\n\
+--B\n\
+Content-Type: application/pdf\n\
+Content-Disposition: attachment; filename=\"a.pdf\"\n\
+\n\
+raw\n\
 --B--\n";
 
     const READING_PAIRS: [(&str, &str, &str); 8] = [
@@ -213,6 +235,15 @@ From b@example.com Tue Jan  2 00:00:00 2024\n\
 Subject: none of these headers\n\
 \n\
 body\n";
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct PartCell {
+        content_id: Option<String>,
+        content_type: Option<String>,
+        data: Vec<u8>,
+        filename: Option<String>,
+        is_inline: bool,
+    }
 
     struct Fixture {
         directory: TempDir,
@@ -1707,6 +1738,274 @@ body\n",
             "id@x.example",
             "the last X-Tag header supplies the message id"
         );
+    }
+
+    fn whole_part_cells(batch: &RecordBatch, column: usize) -> Vec<Vec<PartCell>> {
+        let lists = batch.column(column).as_list::<i32>();
+        assert_eq!(
+            lists.null_count(),
+            0,
+            "a message without parts has an empty list"
+        );
+        (0..lists.len())
+            .map(|row| part_cells_of(lists.value(row).as_struct()))
+            .collect()
+    }
+
+    fn part_cells_of(parts: &StructArray) -> Vec<PartCell> {
+        let texts = |index: usize| -> Vec<Option<String>> {
+            parts
+                .column(index)
+                .as_string::<i32>()
+                .iter()
+                .map(|value| value.map(str::to_owned))
+                .collect()
+        };
+        let (filenames, types, ids) = (texts(0), texts(1), texts(2));
+        let flags = parts.column(3).as_boolean();
+        let data = parts.column(4).as_binary::<i64>();
+        (0..parts.len())
+            .map(|part| PartCell {
+                content_id: ids[part].clone(),
+                content_type: types[part].clone(),
+                data: data.value(part).to_vec(),
+                filename: filenames[part].clone(),
+                is_inline: flags.value(part),
+            })
+            .collect()
+    }
+
+    fn entry_part_cells<'entry>(
+        parts: impl Iterator<Item = EntryAttachment<'entry>>,
+    ) -> Vec<PartCell> {
+        parts
+            .map(|part| PartCell {
+                content_id: part.content_id().map(str::to_owned),
+                content_type: part.content_type().map(str::to_owned),
+                data: part.data().into_owned(),
+                filename: part.filename().map(str::to_owned),
+                is_inline: part.is_inline(),
+            })
+            .collect()
+    }
+
+    fn sha256_text(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
+    fn attached_part() -> impl Strategy<Value = Vec<u8>> {
+        (0_u8..5, prop::collection::vec(any::<u8>(), 0..40)).prop_map(|(kind, payload)| {
+            let head: &[u8] = match kind {
+                0 => {
+                    b"Content-Type: application/octet-stream; name=\"a.bin\"\n\
+Content-Transfer-Encoding: base64\nContent-Disposition: attachment\n\n"
+                },
+                1 => {
+                    b"Content-Type: application/pdf\n\
+Content-Disposition: attachment; filename=\"b.pdf\"\n\n"
+                },
+                2 => {
+                    b"Content-Type: image/png\nContent-ID: <i@x>\nContent-Disposition: inline\n\
+Content-Transfer-Encoding: quoted-printable\n\n"
+                },
+                3 => b"Content-Type: message/rfc822\n\nSubject: nested\n\n",
+                _ => b"Content-Type: text/plain\n\n",
+            };
+            [b"--B\n", head, payload.as_slice(), b"\n"].concat()
+        })
+    }
+
+    fn attached_mbox() -> impl Strategy<Value = Vec<u8>> {
+        const HEAD: &[u8] = b"From x Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\n";
+        let message = prop::collection::vec(attached_part(), 0..5)
+            .prop_map(|parts| [HEAD, parts.concat().as_slice(), b"--B--\n\n"].concat());
+        prop::collection::vec(message, 1..3).prop_map(|messages| messages.concat())
+    }
+
+    #[test]
+    fn the_whole_part_columns_are_in_no_default_and_are_not_opt_in() {
+        let wholes = [
+            "attachments",
+            "inline_parts",
+            "inline_part_names",
+            "inline_part_types",
+            "inline_part_sizes",
+            "inline_part_sha256",
+        ];
+        for name in wholes {
+            let column = Column::from_name(name).expect("the new column name parses");
+            assert!(column.needs_body(), "{name} needs the full parse");
+            assert!(!column.is_opt_in(), "{name} is not opt-in");
+            assert!(
+                !Column::defaults().contains(&column),
+                "{name} is in no default"
+            );
+        }
+    }
+
+    #[test]
+    fn the_attachments_column_is_a_list_of_part_structs_with_the_named_fields() {
+        let (_fixture, batch) = header_batch(&[Column::Attachments]);
+        let DataType::List(item) = batch.schema().field(0).data_type().clone() else {
+            panic!("attachments is a list column");
+        };
+        let DataType::Struct(fields) = item.data_type() else {
+            panic!("the list holds structs");
+        };
+        let described: Vec<_> = fields
+            .iter()
+            .map(|field| (field.name().as_str(), field.data_type().clone()))
+            .collect();
+        assert_eq!(
+            described,
+            vec![
+                ("filename", DataType::Utf8),
+                ("content_type", DataType::Utf8),
+                ("content_id", DataType::Utf8),
+                ("is_inline", DataType::Boolean),
+                ("data", DataType::LargeBinary),
+            ],
+            "the struct fields of a whole part"
+        );
+    }
+
+    #[test]
+    fn the_attachments_column_holds_each_whole_attachment_and_an_empty_list_when_none() {
+        let (_fixture, batch) = header_batch(&[Column::Attachments]);
+        assert_eq!(
+            whole_part_cells(&batch, 0),
+            vec![
+                Vec::new(),
+                vec![PartCell {
+                    content_id: None,
+                    content_type: Some("application/octet-stream".to_owned()),
+                    data: vec![0, 1, 2],
+                    filename: Some("x.bin".to_owned()),
+                    is_inline: false,
+                }]
+            ],
+            "the base64 attachment is decoded and the message without one gets an empty list"
+        );
+    }
+
+    #[test]
+    fn the_inline_parts_column_holds_the_whole_inline_image() {
+        let fixture = Fixture::with(INLINE_IMAGE);
+        let batch = first_batch(&fixture, &[Column::InlineParts]);
+        assert_eq!(
+            whole_part_cells(&batch, 0),
+            vec![vec![PartCell {
+                content_id: Some("p@x".to_owned()),
+                content_type: Some("image/png".to_owned()),
+                data: vec![0, 1, 2],
+                filename: Some("p.png".to_owned()),
+                is_inline: true,
+            }]],
+            "the inline image is one whole part with its content id and flag"
+        );
+    }
+
+    #[test]
+    fn the_inline_part_name_and_type_columns_list_each_part() {
+        let fixture = Fixture::with(INLINE_IMAGE);
+        let batch = first_batch(
+            &fixture,
+            &[Column::InlinePartNames, Column::InlinePartTypes],
+        );
+        assert_eq!(
+            text_lists(&batch, 0),
+            vec![vec!["p.png".to_owned()]],
+            "inline part names"
+        );
+        assert_eq!(
+            text_lists(&batch, 1),
+            vec![vec!["image/png".to_owned()]],
+            "inline part types"
+        );
+    }
+
+    #[test]
+    fn the_inline_part_size_and_hash_columns_describe_the_decoded_bytes() {
+        let fixture = Fixture::with(INLINE_IMAGE);
+        let batch = first_batch(
+            &fixture,
+            &[Column::InlinePartSizes, Column::InlinePartSha256],
+        );
+        assert_eq!(
+            batch
+                .column(0)
+                .as_list::<i32>()
+                .value(0)
+                .as_primitive::<UInt64Type>()
+                .values()
+                .to_vec(),
+            vec![3],
+            "inline part sizes are decoded sizes"
+        );
+        assert_eq!(
+            text_lists(&batch, 1),
+            vec![vec![sha256_text(&[0, 1, 2])]],
+            "inline part hashes are of the decoded bytes"
+        );
+    }
+
+    #[test]
+    fn an_inline_image_is_not_an_attachment() {
+        let fixture = Fixture::with(INLINE_IMAGE);
+        let batch = first_batch(&fixture, &[Column::Attachments]);
+        assert_eq!(
+            whole_part_cells(&batch, 0),
+            vec![vec![PartCell {
+                content_id: None,
+                content_type: Some("application/pdf".to_owned()),
+                data: b"raw".to_vec(),
+                filename: Some("a.pdf".to_owned()),
+                is_inline: false,
+            }]],
+            "the inline image is not an attachment, only the pdf is"
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_whole_part_columns_equal_the_entry_parts_on_arbitrary_bytes(
+            mbox in prop_oneof![arbitrary_mbox(), attached_mbox()],
+        ) {
+            let fixture = Fixture::with_bytes(&mbox);
+            let batch = first_batch(&fixture, &[Column::Attachments, Column::InlineParts]);
+            let entries: Vec<_> = (0..fixture.mailbox.len())
+                .map(|position| {
+                    fixture
+                        .mailbox
+                        .message(position)
+                        .expect("every position below len holds a message")
+                        .to_entry()
+                })
+                .collect();
+            prop_assert_eq!(
+                whole_part_cells(&batch, 0),
+                entries
+                    .iter()
+                    .map(|entry| entry_part_cells(entry.attachments()))
+                    .collect::<Vec<_>>(),
+                "attachments equal MboxEntry::attachments in order and value"
+            );
+            prop_assert_eq!(
+                whole_part_cells(&batch, 1),
+                entries
+                    .iter()
+                    .map(|entry| entry_part_cells(entry.inline_parts()))
+                    .collect::<Vec<_>>(),
+                "inline_parts equal MboxEntry::inline_parts in order and value"
+            );
+        }
     }
 
     proptest! {

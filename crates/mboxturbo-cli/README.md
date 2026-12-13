@@ -233,9 +233,9 @@ mboxturbo: --columns cannot be used with Eml, which writes whole messages
 
 ### Column names
 
-`position`, `offset`, `size`, `raw`, `from`, `to`, `cc`, `reply_to`, `subject`, `date`, `date_offset_minutes`, `message_id`, `received`, `authentication_results`, `received_spf`, `dkim_signature`, `return_path`, `text`, `html`, `attachment_names`, `attachment_types`, `attachment_sizes`, `attachment_sha256`, the structured columns below, and `header:<Name>` for any header.
+`position`, `offset`, `size`, `raw`, `from`, `to`, `cc`, `reply_to`, `subject`, `date`, `date_offset_minutes`, `message_id`, `received`, `authentication_results`, `received_spf`, `dkim_signature`, `return_path`, `text`, `html`, `attachment_names`, `attachment_types`, `attachment_sizes`, `attachment_sha256`, `attachments`, `inline_parts`, `inline_part_names`, `inline_part_types`, `inline_part_sizes`, `inline_part_sha256`, the structured columns below, and `header:<Name>` for any header.
 
-The defaults are every column that needs no body parsing, except `raw`, which is opt-in. `raw` can be written as `arrow`, `jsonl` and `parquet`, but the `csv` sink refuses it. An unknown column name exits 64 and names the column.
+The defaults are every column that needs no body parsing, except `raw`, which is opt-in. The body, attachment and inline-part columns (`text`, `html`, `attachment_*`, `attachments`, `inline_part*`) need the full parse, are in no default and are not opt-in. `attachments` and `inline_parts` hold one struct per part (`filename`, `content_type`, `content_id`, `is_inline`, `data`), and `data` is binary, so the `csv` sink refuses them like `raw`. `raw` can be written as `arrow`, `jsonl` and `parquet`, but the `csv` sink refuses it. An unknown column name exits 64 and names the column.
 
 <!-- Source: crates/mboxturbo/src/columns.rs (NAMED, defaults) and crates/mboxturbo/src/sink/csv_sink.rs (is_encodable); crates/mboxturbo-cli/tests/export.rs (an_unknown_column_exits_64_naming_it). -->
 
@@ -370,7 +370,7 @@ The output of `mboxturbo info`. `earliest` and `latest` are RFC 3339 UTC strings
 The run failed. It is the last line of a failed run. `code` is the process exit code and `message` is the line written to standard error.
 
 ```json
-{"code":64,"event":"error","message":"mboxturbo: unknown column 'bogus'; expected one of position, offset, size, raw, from, to, cc, reply_to, subject, date, date_offset_minutes, message_id, received, authentication_results, received_spf, dkim_signature, return_path, text, html, attachment_names, attachment_types, attachment_sizes, attachment_sha256, auth_results, arc_sets, dkim_signatures, received_hops, received_spf_parsed, microsoft_antispam, verdict_dmarc, verdict_spf, verdict_dkim, verdict_compauth, header:<Name> or header:<Name>:<reading>","v":1}
+{"code":64,"event":"error","message":"mboxturbo: unknown column 'bogus'; expected one of position, offset, size, raw, from, to, cc, reply_to, subject, date, date_offset_minutes, message_id, received, authentication_results, received_spf, dkim_signature, return_path, text, html, attachment_names, attachment_types, attachment_sizes, attachment_sha256, attachments, inline_parts, inline_part_names, inline_part_types, inline_part_sizes, inline_part_sha256, auth_results, arc_sets, dkim_signatures, received_hops, received_spf_parsed, microsoft_antispam, verdict_dmarc, verdict_spf, verdict_dkim, verdict_compauth, header:<Name> or header:<Name>:<reading>","v":1}
 ```
 
 <!-- Source: ran the built binary with --json export --columns bogus; crates/mboxturbo-cli/tests/json.rs (a_usage_error_before_the_mailbox_opens_is_only_an_error_event). -->

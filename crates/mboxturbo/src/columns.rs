@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use arrow_schema::{DataType, Field, TimeUnit};
+use arrow_schema::{DataType, Field, Fields, TimeUnit};
 use mail_parser::{HeaderForm, HeaderName};
 
 use crate::structured;
@@ -29,7 +29,7 @@ static TEXT_SPEC: ColumnSpec = ColumnSpec::new("", reading_column(HeaderReading:
 static UTC_OFFSET_SPEC: ColumnSpec =
     ColumnSpec::new("", reading_column(HeaderReading::UtcOffset), int32).with_flags(UNPARSED);
 
-static NAMED: [ColumnSpec; 33] = [
+static NAMED: [ColumnSpec; 39] = [
     ColumnSpec::new("position", Column::Position, uint64).with_flags(UNPARSED),
     ColumnSpec::new("offset", Column::Offset, uint64).with_flags(UNPARSED),
     ColumnSpec::new("size", Column::Size, uint64).with_flags(UNPARSED),
@@ -93,6 +93,12 @@ static NAMED: [ColumnSpec; 33] = [
     ColumnSpec::new("attachment_types", Column::AttachmentTypes, text_list).with_flags(BODY),
     ColumnSpec::new("attachment_sizes", Column::AttachmentSizes, size_list).with_flags(BODY),
     ColumnSpec::new("attachment_sha256", Column::AttachmentSha256, text_list).with_flags(BODY),
+    ColumnSpec::new("attachments", Column::Attachments, parts_type).with_flags(BODY),
+    ColumnSpec::new("inline_parts", Column::InlineParts, parts_type).with_flags(BODY),
+    ColumnSpec::new("inline_part_names", Column::InlinePartNames, text_list).with_flags(BODY),
+    ColumnSpec::new("inline_part_types", Column::InlinePartTypes, text_list).with_flags(BODY),
+    ColumnSpec::new("inline_part_sizes", Column::InlinePartSizes, size_list).with_flags(BODY),
+    ColumnSpec::new("inline_part_sha256", Column::InlinePartSha256, text_list).with_flags(BODY),
     ColumnSpec::new(
         "auth_results",
         Column::AuthResults,
@@ -164,6 +170,13 @@ pub enum Column {
     AttachmentSizes,
     /// Attachment media types such as `application/pdf`.
     AttachmentTypes,
+    /// Every attachment whole, in message order: a list of structs, empty when there are none.
+    ///
+    /// `filename`, `content_type` and `content_id` are `Utf8` and null when the part has none,
+    /// `is_inline` is `Boolean` and `data` is `LargeBinary`, the decoded bytes as
+    /// [`MboxEntry::attachments`](crate::MboxEntry::attachments) reads them. It needs the full
+    /// parse and is never a default.
+    Attachments,
     /// Every `Authentication-Results:` header parsed from its raw bytes, in header order;
     /// opt-in, never a default.
     ///
@@ -211,6 +224,19 @@ pub enum Column {
     },
     /// HTML bodies joined by newlines.
     Html,
+    /// File names of the inline parts, null for an unnamed part. See [`Column::InlineParts`].
+    InlinePartNames,
+    /// Lowercase hex SHA-256 of each decoded inline part.
+    InlinePartSha256,
+    /// Decoded sizes of the inline parts in bytes.
+    InlinePartSizes,
+    /// Media types of the inline parts such as `image/png`.
+    InlinePartTypes,
+    /// Every inline part whole, in message order, with the same struct as
+    /// [`Column::Attachments`]: the parts that are neither containers, text bodies nor
+    /// attachments, as [`MboxEntry::inline_parts`](crate::MboxEntry::inline_parts) lists them.
+    /// It needs the full parse and is never a default.
+    InlineParts,
     /// `Message-ID:` without angle brackets.
     MessageId,
     /// Every `X-Forefront-Antispam-Report:` and `X-Microsoft-Antispam:` header parsed from its
@@ -542,6 +568,20 @@ const fn int32() -> DataType {
     DataType::Int32
 }
 
+pub(crate) fn part_fields() -> Fields {
+    Fields::from(vec![
+        Field::new("filename", DataType::Utf8, true),
+        Field::new("content_type", DataType::Utf8, true),
+        Field::new("content_id", DataType::Utf8, true),
+        Field::new("is_inline", DataType::Boolean, true),
+        Field::new("data", DataType::LargeBinary, true),
+    ])
+}
+
+fn parts_type() -> DataType {
+    DataType::new_list(DataType::Struct(part_fields()), true)
+}
+
 fn size_list() -> DataType {
     DataType::new_list(DataType::UInt64, true)
 }
@@ -566,12 +606,13 @@ const fn utf8() -> DataType {
 mod tests {
     use super::{Column, NAMED};
 
-    static NON_HEADER: [Column; 33] = [
+    static NON_HEADER: [Column; 39] = [
         Column::ArcSets,
         Column::AttachmentNames,
         Column::AttachmentSha256,
         Column::AttachmentSizes,
         Column::AttachmentTypes,
+        Column::Attachments,
         Column::AuthResults,
         Column::AuthenticationResults,
         Column::Cc,
@@ -581,6 +622,11 @@ mod tests {
         Column::DkimSignatures,
         Column::From,
         Column::Html,
+        Column::InlinePartNames,
+        Column::InlinePartSha256,
+        Column::InlinePartSizes,
+        Column::InlinePartTypes,
+        Column::InlineParts,
         Column::MessageId,
         Column::MicrosoftAntispam,
         Column::Offset,

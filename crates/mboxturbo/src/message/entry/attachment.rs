@@ -3,10 +3,10 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use mail_parser::{ContentType, Encoding, MessagePart, MessageRef, PartId, Source};
+use mail_parser::{Encoding, MessagePart, MessageRef, Source};
 
-use crate::message::fields::strip_separator;
-use crate::message::{MboxMessage, full_media_type};
+use crate::message::MboxMessage;
+use crate::message::fields::{self, strip_separator};
 
 /// One attachment of a [`MboxEntry`](super::MboxEntry), borrowed from the entry.
 ///
@@ -81,14 +81,9 @@ impl StoredAttachment {
     }
 
     fn new(part: &MessagePart<'_>, layout: &Layout) -> Self {
-        let content_type = part.content_type();
         Self {
             content_id: part.content_id().map(Box::from),
-            content_type: full_media_type(
-                content_type.as_ref().map(ContentType::ctype),
-                content_type.as_ref().and_then(ContentType::subtype),
-            )
-            .map(String::into_boxed_str),
+            content_type: fields::part_content_type(part).map(String::into_boxed_str),
             data: Data::locate(part, layout),
             filename: part.attachment_name().map(Box::from),
             inline: part.is_inline(),
@@ -202,15 +197,10 @@ pub(super) fn read(message: &MboxMessage<'_>) -> (Stored, Stored) {
         return (Stored::default(), Stored::default());
     };
     let layout = Layout::new(message.raw());
-    let listed: Vec<PartId> = mail.attachments().map(|part| part.id()).collect();
-    let attachments = mail
-        .attachments()
+    let attachments = fields::attachment_parts(mail)
         .map(|part| StoredAttachment::new(&part, &layout))
         .collect();
-    let inline = mail
-        .root()
-        .parts()
-        .filter(|part| !part.is_multipart() && !part.is_text() && !listed.contains(&part.id()))
+    let inline = fields::inline_parts(mail)
         .map(|part| StoredAttachment::new(&part, &layout))
         .collect();
     (attachments, inline)

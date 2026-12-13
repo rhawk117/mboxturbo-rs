@@ -46,6 +46,12 @@ class TestGroups:
             'attachment_types',
             'attachment_sizes',
             'attachment_sha256',
+            'attachments',
+            'inline_parts',
+            'inline_part_names',
+            'inline_part_types',
+            'inline_part_sizes',
+            'inline_part_sha256',
         ]
 
 

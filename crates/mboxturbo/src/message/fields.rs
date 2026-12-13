@@ -2,10 +2,12 @@ use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
 
-use mail_parser::{AddressList, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue};
+use mail_parser::{
+    AddressList, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue, PartId,
+};
 use mboxturbo_headers::parse_date;
 
-use crate::message::{Address, Attachment, Timestamp};
+use crate::message::{Address, Attachment, Timestamp, full_media_type};
 
 pub(crate) static FULL_PARSER: LazyLock<MessageParser> =
     LazyLock::new(|| builtin_table_with_raw_received(MessageParser::new()));
@@ -162,7 +164,7 @@ pub(crate) fn html_bodies<'mail>(
 pub(crate) fn attachments<'mail>(
     mail: &'mail Mail<'mail>,
 ) -> impl Iterator<Item = Attachment<'mail>> {
-    mail.attachments().map(|part| {
+    attachment_parts(mail).map(|part| {
         let content_type = part.content_type();
         Attachment {
             filename: part.attachment_name(),
@@ -170,12 +172,37 @@ pub(crate) fn attachments<'mail>(
             media_subtype: content_type
                 .as_ref()
                 .and_then(mail_parser::ContentType::subtype),
-            data: attachment_bytes(part),
+            data: attachment_bytes(&part),
         }
     })
 }
 
-fn attachment_bytes(part: MessagePart<'_>) -> Cow<'_, [u8]> {
+pub(crate) fn attachment_parts<'mail>(
+    mail: &'mail Mail<'mail>,
+) -> impl Iterator<Item = MessagePart<'mail>> {
+    mail.attachments()
+}
+
+pub(crate) fn inline_parts<'mail>(
+    mail: &'mail Mail<'mail>,
+) -> impl Iterator<Item = MessagePart<'mail>> {
+    let listed: Vec<PartId> = attachment_parts(mail).map(|part| part.id()).collect();
+    mail.root()
+        .parts()
+        .filter(move |part| !part.is_multipart() && !part.is_text() && !listed.contains(&part.id()))
+}
+
+pub(crate) fn part_content_type(part: &MessagePart<'_>) -> Option<String> {
+    let content_type = part.content_type();
+    full_media_type(
+        content_type.as_ref().map(mail_parser::ContentType::ctype),
+        content_type
+            .as_ref()
+            .and_then(mail_parser::ContentType::subtype),
+    )
+}
+
+pub(crate) fn attachment_bytes<'mail>(part: &MessagePart<'mail>) -> Cow<'mail, [u8]> {
     part.nested()
         .map_or_else(|| part.decoded(), |nested| Cow::Borrowed(nested.raw()))
 }

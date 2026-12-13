@@ -35,6 +35,8 @@ pub(crate) enum CatalogueColumn {
     AttachmentSizes,
     /// The ``attachment_types`` column.
     AttachmentTypes,
+    /// The ``attachments`` column.
+    Attachments,
     /// The ``auth_results`` column.
     AuthResults,
     /// The ``authentication_results`` column.
@@ -53,6 +55,16 @@ pub(crate) enum CatalogueColumn {
     From,
     /// The ``html`` column.
     Html,
+    /// The ``inline_part_names`` column.
+    InlinePartNames,
+    /// The ``inline_part_sha256`` column.
+    InlinePartSha256,
+    /// The ``inline_part_sizes`` column.
+    InlinePartSizes,
+    /// The ``inline_part_types`` column.
+    InlinePartTypes,
+    /// The ``inline_parts`` column.
+    InlineParts,
     /// The ``message_id`` column.
     MessageId,
     /// The ``microsoft_antispam`` column.
@@ -102,6 +114,7 @@ impl CatalogueColumn {
             Self::AttachmentSha256 => Column::AttachmentSha256,
             Self::AttachmentSizes => Column::AttachmentSizes,
             Self::AttachmentTypes => Column::AttachmentTypes,
+            Self::Attachments => Column::Attachments,
             Self::AuthResults => Column::AuthResults,
             Self::AuthenticationResults => Column::AuthenticationResults,
             Self::Cc => Column::Cc,
@@ -111,6 +124,11 @@ impl CatalogueColumn {
             Self::DkimSignatures => Column::DkimSignatures,
             Self::From => Column::From,
             Self::Html => Column::Html,
+            Self::InlinePartNames => Column::InlinePartNames,
+            Self::InlinePartSha256 => Column::InlinePartSha256,
+            Self::InlinePartSizes => Column::InlinePartSizes,
+            Self::InlinePartTypes => Column::InlinePartTypes,
+            Self::InlineParts => Column::InlineParts,
             Self::MessageId => Column::MessageId,
             Self::MicrosoftAntispam => Column::MicrosoftAntispam,
             Self::Offset => Column::Offset,
@@ -155,6 +173,7 @@ impl CatalogueColumn {
             Column::AttachmentSha256 => Self::AttachmentSha256,
             Column::AttachmentSizes => Self::AttachmentSizes,
             Column::AttachmentTypes => Self::AttachmentTypes,
+            Column::Attachments => Self::Attachments,
             Column::AuthResults => Self::AuthResults,
             Column::AuthenticationResults => Self::AuthenticationResults,
             Column::Cc => Self::Cc,
@@ -164,6 +183,11 @@ impl CatalogueColumn {
             Column::DkimSignatures => Self::DkimSignatures,
             Column::From => Self::From,
             Column::Html => Self::Html,
+            Column::InlinePartNames => Self::InlinePartNames,
+            Column::InlinePartSha256 => Self::InlinePartSha256,
+            Column::InlinePartSizes => Self::InlinePartSizes,
+            Column::InlinePartTypes => Self::InlinePartTypes,
+            Column::InlineParts => Self::InlineParts,
             Column::MessageId => Self::MessageId,
             Column::MicrosoftAntispam => Self::MicrosoftAntispam,
             Column::Offset => Self::Offset,
