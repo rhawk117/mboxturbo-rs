@@ -560,12 +560,12 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
         let mut problems = Vec::new();
         for field in block.fields() {
             let name = field.name();
-            let found: Vec<_> = block.get_all(&name).map(|each| each.value()).collect();
-            let wanted: Vec<_> = message.header_values(&name).collect();
+            let found: Vec<_> = block.get_all(name).map(|each| each.value()).collect();
+            let wanted: Vec<_> = message.header_values(name).collect();
             if found != wanted {
                 problems.push(format!("get_all({name:?}) differs from header_values"));
             }
-            if block.get(&name).map(|first| first.value()).as_ref() != found.first() {
+            if block.get(name).map(|first| first.value()).as_ref() != found.first() {
                 problems.push(format!("get({name:?}) is not the first of get_all"));
             }
         }

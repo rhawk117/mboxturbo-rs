@@ -146,11 +146,7 @@ inner\n";
         message
             .mime_parts()
             .map(|part| {
-                let media = format!(
-                    "{}/{}",
-                    part.media_type().unwrap_or("text"),
-                    part.media_subtype().unwrap_or("plain")
-                );
+                let media = part.content_type().expect("every part names its type");
                 (part.section().map(|section| section.to_string()), media)
             })
             .collect()

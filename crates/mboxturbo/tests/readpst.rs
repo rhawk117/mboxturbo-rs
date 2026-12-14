@@ -218,7 +218,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
     fn names_of(block: &mboxturbo::HeaderBlock<'_>) -> Vec<String> {
         block
             .fields()
-            .map(|field| field.name().into_owned())
+            .map(|field| field.name().to_owned())
             .collect()
     }
 
@@ -252,7 +252,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
             let block = embedded.header_block();
             let first = block.fields().next().expect("the block has fields");
             assert_eq!(
-                (first.name().into_owned(), first.value().into_owned()),
+                (first.name().to_owned(), first.value().into_owned()),
                 ("From".to_owned(), "Bob <bob@example.com>".to_owned()),
                 "the first field of {line:?} is the real From header, not the >From line"
             );
@@ -592,8 +592,8 @@ line break stays because the parser drops only the one before the closing bounda
         let block = message.header_block().expect("the fixture parses");
         for field in block.fields() {
             let name = field.name();
-            let expected: Vec<_> = message.header_values(&name).collect();
-            let seen: Vec<_> = block.get_all(&name).map(|found| found.value()).collect();
+            let expected: Vec<_> = message.header_values(name).collect();
+            let seen: Vec<_> = block.get_all(name).map(|found| found.value()).collect();
             assert_eq!(
                 seen, expected,
                 "the block agrees with header_values for {name}"

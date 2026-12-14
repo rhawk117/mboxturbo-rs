@@ -8,7 +8,7 @@ use mail_parser::{MessagePart, PartKind};
 
 use crate::mapped_file::FileSpan;
 use crate::message::embedded_message::EmbeddedMessage;
-use crate::message::fields::{Mail, attachment_bytes, is_inline_part};
+use crate::message::fields::{self, Mail, attachment_bytes, is_inline_part};
 use crate::message::header_block::HeaderBlock;
 use crate::message::layout::Placement;
 use crate::message::mime_section::{MimeSection, Numbering};
@@ -130,6 +130,16 @@ impl<'mail> MimePart<'mail> {
     #[must_use]
     pub fn content_id(&self) -> Option<&'mail str> {
         self.part.content_id()
+    }
+
+    /// The full media type of `Content-Type` in lower case, such as `image/png`, the same as
+    /// [`Attachment::content_type`](crate::Attachment::content_type) for the same part.
+    ///
+    /// Without a subtype it is the top-level type alone, such as `text`. `None` without the
+    /// `Content-Type` header.
+    #[must_use]
+    pub fn content_type(&self) -> Option<String> {
+        fields::part_content_type(&self.part)
     }
 
     /// The body with the transfer encoding (base64, quoted-printable) removed, equal to

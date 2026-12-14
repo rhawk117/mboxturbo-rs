@@ -485,7 +485,7 @@ Content-Type: text/plain\n\
                     Some(span.bytes()),
                     "the field span indexes the same bytes in the file"
                 );
-                (field.name().into_owned(), span.bytes().to_vec())
+                (field.name().to_owned(), span.bytes().to_vec())
             })
             .collect()
     }
@@ -1023,10 +1023,13 @@ break that precedes the next boundary line"
         let inline = parts.iter().filter(|part| part.in_inline_parts());
         inline
             .map(|part| {
-                let full = part.media_type().zip(part.media_subtype());
                 let data = part.data().into_owned();
-                let full_type = full.map(|(media, subtype)| format!("{media}/{subtype}"));
-                (part.filename(), part.content_id(), full_type, data)
+                (
+                    part.filename(),
+                    part.content_id(),
+                    part.content_type(),
+                    data,
+                )
             })
             .collect()
     }

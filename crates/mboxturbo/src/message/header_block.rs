@@ -130,8 +130,8 @@ impl<'mail> HeaderField<'mail> {
 
     /// The name spelled as stored, without the colon.
     #[must_use]
-    pub fn name(&self) -> Cow<'mail, str> {
-        Cow::Borrowed(self.header.raw_name())
+    pub fn name(&self) -> &'mail str {
+        self.header.raw_name()
     }
 
     /// From the first byte of the name through the field's final line break, including the

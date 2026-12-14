@@ -46,11 +46,7 @@
 //!     let section = part
 //!         .section()
 //!         .map_or_else(|| "-".to_owned(), |section| section.to_string());
-//!     let media = format!(
-//!         "{}/{}",
-//!         part.media_type().unwrap_or("text"),
-//!         part.media_subtype().unwrap_or("plain")
-//!     );
+//!     let media = part.content_type().ok_or("every part names its type")?;
 //!     let range = part.body_span().map(|span| span.range());
 //!     lines.push(format!("{section} {media} {range:?}"));
 //! }
