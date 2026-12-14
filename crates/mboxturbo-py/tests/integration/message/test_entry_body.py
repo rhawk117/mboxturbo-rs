@@ -98,6 +98,7 @@ class TestParityWithSelections:
     @example(contents=TEXT_MESSAGE)
     @example(contents=MULTIPART_MESSAGE)
     @example(contents=b'From a\nContent-Type: message/rfc822\n\nno headers here\n')
+    @example(contents=b'From b\n')
     def test_bodies_equal_the_selected_bodies(
         self, mailbox_writer: MailboxWriter, contents: bytes
     ) -> None:

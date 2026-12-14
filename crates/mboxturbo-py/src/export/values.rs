@@ -312,3 +312,42 @@ where
 {
     offset.as_usize()
 }
+
+#[cfg(test)]
+mod tests {
+    use arrow_array::new_empty_array;
+    use mboxturbo::{HeaderReading, Pipeline};
+
+    use super::*;
+
+    #[test]
+    fn every_column_type_has_a_python_value() {
+        let mut columns = Column::catalogue();
+        columns.push(Column::Header("X-Probe".to_owned()));
+        for reading in [
+            HeaderReading::Addresses,
+            HeaderReading::Date,
+            HeaderReading::MessageId,
+            HeaderReading::Text,
+            HeaderReading::UtcOffset,
+        ] {
+            columns.push(Column::HeaderAs {
+                name: "X-Probe".to_owned(),
+                reading,
+            });
+        }
+        let schema = Pipeline::new(columns.clone(), 1).schema();
+        Python::initialize();
+        Python::attach(|py| {
+            for (column, field) in columns.iter().zip(schema.fields()) {
+                let array = new_empty_array(field.data_type());
+                assert!(
+                    Cells::of_column(py, column, array.as_ref()).is_some(),
+                    "column {:?} has the Arrow type {}, which has no Python value",
+                    column.name(),
+                    field.data_type()
+                );
+            }
+        });
+    }
+}
