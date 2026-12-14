@@ -84,7 +84,7 @@ mboxturbo export [OPTIONS] --format <FORMAT> --output <OUT> <MAILBOX>
 | `<MAILBOX>` | The mbox file to export. |
 | `--format <FORMAT>` | Required. One of `arrow`, `csv`, `eml`, `jsonl`, `mbox`, `parquet`. |
 | `-o`, `--output <OUT>` | Required. A file, a directory for `eml`, or `-` for standard output. |
-| `--columns <NAME,...>` | Columns to write, comma-separated. `header:<Name>` selects any header. Default: every column that needs no body parsing. |
+| `--columns <NAME,...>` | Columns to write, comma-separated. `header:<Name>` selects any header and `header:<Name>:<reading>` reads one as text, addresses, a date, a UTC offset or a message id. Default: every column that needs no body parsing. |
 | `--select <SPEC>` | Messages to export. Repeatable. Default: every message. |
 | `--select-file <FILE>` | A file of selections, one spec per line. Blank lines are ignored. |
 | `--since <WHEN>` | Keep only messages dated at or after `WHEN`. See [Date bounds](#date-bounds). |
