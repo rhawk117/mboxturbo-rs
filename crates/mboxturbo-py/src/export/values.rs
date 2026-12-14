@@ -13,7 +13,7 @@ use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 
 use crate::entry::{BodySource, PyMessageBody};
 use crate::errors::MboxTurboError;
-use crate::message::{PartLabels, PyEntryAttachment, utc_datetime};
+use crate::message::{PartData, PyEntryAttachment, utc_datetime};
 
 #[derive(Debug)]
 enum Cells {
@@ -168,16 +168,13 @@ impl PartCells {
     }
 
     fn part(&self, py: Python<'_>, row: usize) -> PyEntryAttachment {
-        let labels = PartLabels::new(
-            owned_text(&self.content_id, row),
-            owned_text(&self.content_type, row),
-            owned_text(&self.filename, row),
-        );
-        let part = PyEntryAttachment::held(labels, PyBytes::new(py, self.data.value(row)).unbind());
-        if self.is_inline.value(row) {
-            return part.shown_inline();
+        PyEntryAttachment {
+            content_id: owned_text(&self.content_id, row),
+            content_type: owned_text(&self.content_type, row),
+            data: PartData::Decoded(PyBytes::new(py, self.data.value(row)).unbind()),
+            filename: owned_text(&self.filename, row),
+            is_inline: self.is_inline.value(row),
         }
-        part
     }
 
     fn read<'py>(&self, py: Python<'py>, row: usize) -> PyResult<Bound<'py, PyAny>> {

@@ -28,37 +28,20 @@ static UTC_EPOCH: PyOnceLock<Py<PyDateTime>> = PyOnceLock::new();
 /// One attachment of an entry or a selected row.
 #[pyclass(frozen, module = "mboxturbo", name = "EntryAttachment")]
 #[derive(Debug)]
+#[expect(
+    clippy::field_scoped_visibility_modifiers,
+    reason = "the row reader in export::values builds the attachment with every field named"
+)]
 pub(crate) struct PyEntryAttachment {
     #[pyo3(get)]
-    content_id: Option<String>,
+    pub(crate) content_id: Option<String>,
     #[pyo3(get)]
-    content_type: Option<String>,
-    data: PartData,
+    pub(crate) content_type: Option<String>,
+    pub(crate) data: PartData,
     #[pyo3(get)]
-    filename: Option<String>,
+    pub(crate) filename: Option<String>,
     #[pyo3(get)]
-    is_inline: bool,
-}
-
-#[derive(Debug)]
-pub(crate) struct PartLabels {
-    content_id: Option<String>,
-    content_type: Option<String>,
-    filename: Option<String>,
-}
-
-impl PartLabels {
-    pub(crate) const fn new(
-        content_id: Option<String>,
-        content_type: Option<String>,
-        filename: Option<String>,
-    ) -> Self {
-        Self {
-            content_id,
-            content_type,
-            filename,
-        }
-    }
+    pub(crate) is_inline: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -80,7 +63,7 @@ impl PartSlot {
 }
 
 #[derive(Debug)]
-enum PartData {
+pub(crate) enum PartData {
     Decoded(Py<PyBytes>),
     InEntry {
         entry: Arc<EntryData>,
@@ -110,16 +93,6 @@ impl PyEntryAttachment {
         }
     }
 
-    pub(crate) fn held(labels: PartLabels, data: Py<PyBytes>) -> Self {
-        Self {
-            content_id: labels.content_id,
-            content_type: labels.content_type,
-            data: PartData::Decoded(data),
-            filename: labels.filename,
-            is_inline: false,
-        }
-    }
-
     pub(crate) fn in_entry(
         entry: &Arc<EntryData>,
         slot: PartSlot,
@@ -134,13 +107,6 @@ impl PyEntryAttachment {
             },
             filename: part.filename().map(str::to_owned),
             is_inline: part.is_inline(),
-        }
-    }
-
-    pub(crate) fn shown_inline(self) -> Self {
-        Self {
-            is_inline: true,
-            ..self
         }
     }
 }
