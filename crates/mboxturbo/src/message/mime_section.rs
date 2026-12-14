@@ -40,7 +40,6 @@ pub struct MimeSection {
     numbers: Vec<u32>,
 }
 
-/// The table of positions, filled on the first request, and the message it is filled from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Numbering<'mail> {
     mail: &'mail Mail<'mail>,
@@ -188,7 +187,6 @@ fn record(positions: &mut [u32], id: PartId, position: u32) {
     }
 }
 
-/// The part of `section` below the root part of the outermost message.
 pub(crate) fn find<'mail>(root: MimePart<'mail>, section: &MimeSection) -> Option<MimePart<'mail>> {
     let (first, rest) = section.numbers().split_first()?;
     let mut part = enter_message(root, *first)?;
