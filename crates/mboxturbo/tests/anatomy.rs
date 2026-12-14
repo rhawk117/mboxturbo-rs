@@ -11,6 +11,10 @@ mod anatomy {
     From b@example.com Tue Jan  2 00:00:00 2024\nSubject: two\n\nsecond body\n\
     From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nthird\n";
 
+    const FOLDED_LF: &[u8] = b"From a Mon Jan  1\nSubject: one\n two\nTo: x\nTO: y\n\nbody\n";
+    const FOLDED_CRLF: &[u8] =
+        b"From a Mon Jan  1\r\nSubject: one\r\n two\r\nTo: x\r\nTO: y\r\n\r\nbody\r\n";
+
     struct Read {
         bytes: Vec<u8>,
         date: Option<String>,
@@ -203,6 +207,166 @@ mod anatomy {
             span.range().len(),
             span.bytes().len(),
             "the span still knows its range"
+        );
+    }
+
+    fn mailbox_of(mbox: &[u8]) -> (tempfile::TempDir, Mailbox) {
+        let directory = tempfile::tempdir().expect("temp directory is created");
+        let path = directory.path().join("block.mbox");
+        fs::write(&path, mbox).expect("fixture mbox is written");
+        let mailbox = open_mailbox(&path).expect("fixture mbox opens");
+        (directory, mailbox)
+    }
+
+    fn field_bytes(mbox: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let (_directory, mailbox) = mailbox_of(mbox);
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let block = message.header_block().expect("the fixture parses");
+        block
+            .fields()
+            .map(|field| {
+                let span = field.span().expect("a stored field has a span");
+                assert_eq!(
+                    mbox.get(span.range()),
+                    Some(span.bytes()),
+                    "the field span indexes the same bytes in the file"
+                );
+                (field.name().into_owned(), span.bytes().to_vec())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_field_span_covers_its_bytes_including_folds_for_lf_and_crlf() {
+        assert_eq!(
+            field_bytes(FOLDED_LF),
+            [
+                ("Subject".to_owned(), b"Subject: one\n two\n".to_vec()),
+                ("To".to_owned(), b"To: x\n".to_vec()),
+                ("TO".to_owned(), b"TO: y\n".to_vec()),
+            ],
+            "the folded field keeps both lines and every field keeps its break"
+        );
+        assert_eq!(
+            field_bytes(FOLDED_CRLF),
+            [
+                ("Subject".to_owned(), b"Subject: one\r\n two\r\n".to_vec()),
+                ("To".to_owned(), b"To: x\r\n".to_vec()),
+                ("TO".to_owned(), b"TO: y\r\n".to_vec()),
+            ],
+            "CRLF fields keep both break bytes"
+        );
+    }
+
+    #[test]
+    fn a_lookup_ignores_case_and_agrees_with_the_header_methods() {
+        let (_directory, mailbox) = mailbox_of(FOLDED_LF);
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let block = message.header_block().expect("the fixture parses");
+        let found: Vec<_> = block.get_all("tO").map(|field| field.value()).collect();
+        assert_eq!(found, ["x", "y"], "a repeated field is found in file order");
+        assert!(
+            block
+                .get_all("to")
+                .map(|field| field.value())
+                .eq(message.header_values("TO")),
+            "both views give the same values for a repeated name"
+        );
+        assert_eq!(
+            block.get("SUBJECT").map(|field| field.value()),
+            message.header("subject"),
+            "the first field wins and the fold is joined"
+        );
+        assert_eq!(
+            block.get("subject").map(|field| field.value()).as_deref(),
+            Some("one two"),
+            "the folded value is unfolded"
+        );
+        assert!(
+            block.get("absent").is_none(),
+            "a missing name finds nothing"
+        );
+    }
+
+    fn reassembled(mbox: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let (_directory, mailbox) = mailbox_of(mbox);
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let line = message.from_line().expect("the fixture has a From line");
+        let head = message
+            .header_block()
+            .and_then(|block| block.span())
+            .map_or_else(Vec::new, |span| span.bytes().to_vec());
+        let body = message
+            .body_span()
+            .map_or_else(Vec::new, |span| span.bytes().to_vec());
+        let joined = [
+            line.span().expect("the line has a span").bytes(),
+            &head,
+            &body,
+        ]
+        .concat();
+        (joined, message.span().bytes().to_vec())
+    }
+
+    #[test]
+    fn the_line_the_block_and_the_body_reassemble_the_message_exactly() {
+        for mbox in [FOLDED_LF, FOLDED_CRLF] {
+            let (joined, whole) = reassembled(mbox);
+            assert_eq!(joined, whole, "no gap and no overlap between the three");
+        }
+    }
+
+    #[test]
+    fn a_whitespace_only_line_continues_the_headers() {
+        let mbox = b"From a Mon Jan  1\nSubject: x\n  \nTo: y\n\nbody\n";
+        let (joined, whole) = reassembled(mbox);
+        assert_eq!(joined, whole, "the three views still tile the message");
+        let (_directory, mailbox) = mailbox_of(mbox);
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        assert_eq!(
+            message.body_span().map(|span| span.bytes()),
+            Some(b"body\n".as_slice()),
+            "the body starts after the real blank line"
+        );
+        assert_eq!(
+            message
+                .header_block()
+                .expect("the fixture parses")
+                .get("to")
+                .map(|field| field.value()),
+            Some("y".into()),
+            "the field after the whitespace-only line is still a header"
+        );
+    }
+
+    #[test]
+    fn a_message_without_a_body_has_no_body_span() {
+        let mbox = b"From a Mon Jan  1\nSubject: x\n\n";
+        let (_directory, mailbox) = mailbox_of(mbox);
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        assert!(
+            message.body_span().is_none(),
+            "nothing follows the blank line"
+        );
+        let (joined, whole) = reassembled(mbox);
+        assert_eq!(joined, whole, "the line and the block cover the message");
+    }
+
+    #[test]
+    fn a_message_without_header_lines_has_no_fields_and_the_blank_line_as_its_block() {
+        let (_directory, mailbox) = mailbox_of(b"From a Mon Jan  1\n\nbody\n");
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let block = message.header_block().expect("the parser finds a message");
+        assert_eq!(block.fields().count(), 0, "there are no header lines");
+        assert_eq!(
+            block.span().map(|span| span.bytes()),
+            Some(b"\n".as_slice()),
+            "the block is the blank line alone"
+        );
+        assert_eq!(
+            message.body_span().map(|span| span.bytes()),
+            Some(b"body\n".as_slice()),
+            "the body is everything after it"
         );
     }
 }

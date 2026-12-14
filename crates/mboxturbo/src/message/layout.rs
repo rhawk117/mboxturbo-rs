@@ -4,10 +4,12 @@ use std::ops::Range;
 
 use mail_parser::Source;
 
+use crate::mapped_file::FileSpan;
 use crate::message::fields::strip_separator;
 
 /// How the parser's offsets map onto the entry's raw bytes: the parser saw the bytes after the
 /// separator line, the entry keeps the line.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
     len: usize,
     shift: usize,
@@ -31,6 +33,29 @@ impl Layout {
         Self {
             len: raw.len(),
             shift: raw.len().saturating_sub(strip_separator(raw).len()),
+        }
+    }
+}
+
+/// A message's place in the mbox file together with the buffer the parser's offsets index.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Placement<'mail> {
+    layout: Layout,
+    message: FileSpan<'mail>,
+    source: Source,
+}
+
+impl<'mail> Placement<'mail> {
+    pub(crate) fn locate(&self, parsed: Range<u32>) -> Option<FileSpan<'mail>> {
+        let stored = self.layout.locate(self.source, parsed)?;
+        self.message.slice(stored)
+    }
+
+    pub(crate) fn new(message: FileSpan<'mail>, source: Source) -> Self {
+        Self {
+            layout: Layout::new(message.bytes()),
+            message,
+            source,
         }
     }
 }

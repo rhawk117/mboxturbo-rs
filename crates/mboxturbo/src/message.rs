@@ -3,15 +3,20 @@
 mod entry;
 pub(crate) mod fields;
 mod from_line;
+mod header_block;
 pub(crate) mod layout;
 pub(crate) mod record;
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+use mail_parser::MessagePart;
+
 pub use self::entry::{EntryAttachment, MboxEntry, MessageBody, MessageHeaders};
 use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 pub use self::from_line::FromLine;
+pub use self::header_block::{HeaderBlock, HeaderField};
+use self::layout::Placement;
 pub use crate::mapped_file::FileSpan;
 
 /// A mailbox address as written in a header: either part may be missing.
@@ -111,6 +116,18 @@ impl<'mailbox> MboxMessage<'mailbox> {
         self.whole().into_iter().flat_map(fields::attachments)
     }
 
+    /// The span of the body: what follows the blank line that ends the headers, through the
+    /// end of the message. Together with [`header_block`](Self::header_block) it covers the
+    /// message after its `From ` line, with no gap or overlap.
+    ///
+    /// `None` when the body is empty or the parser finds no message. Reading it parses the
+    /// header block only.
+    #[must_use]
+    pub fn body_span(&self) -> Option<FileSpan<'mailbox>> {
+        let (root, placement) = self.root_part()?;
+        placement.locate(root.offset_body()..root.offset_end())
+    }
+
     /// Every address in `Cc:`.
     pub fn cc(&self) -> impl Iterator<Item = Address<'_>> {
         fields::addresses(self.head().and_then(mail_parser::Message::cc))
@@ -157,6 +174,14 @@ impl<'mailbox> MboxMessage<'mailbox> {
     #[must_use]
     pub fn header(&self, name: &str) -> Option<Cow<'_, str>> {
         self.header_values(name).next()
+    }
+
+    /// The header block and its fields, each with its place in the mbox file; `None` when the
+    /// parser finds no message. Reading it parses the header block only.
+    #[must_use]
+    pub fn header_block(&self) -> Option<HeaderBlock<'_>> {
+        let (root, placement) = self.root_part()?;
+        Some(HeaderBlock::new(&root, placement))
     }
 
     /// Every value of the header called `name` (any case) in file order, unfolded onto one
@@ -208,6 +233,14 @@ impl<'mailbox> MboxMessage<'mailbox> {
     #[must_use]
     pub const fn raw(&self) -> &[u8] {
         self.span.bytes()
+    }
+
+    fn root_part(&self) -> Option<(MessagePart<'_>, Placement<'mailbox>)> {
+        let mail = self.head()?;
+        Some((
+            mail.root_part(),
+            Placement::new(self.span, mail.root().source()),
+        ))
     }
 
     /// The whole stored message, `From ` line included, with its place in the mbox file.
@@ -327,6 +360,28 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
         assert!(
             message.whole.get().is_some(),
             "attachment access filled the full-parse cell"
+        );
+    }
+
+    #[test]
+    fn the_header_block_and_body_span_never_fill_the_full_parse_cell() {
+        let (_directory, mailbox) = mailbox();
+        let message = mailbox
+            .message(0)
+            .expect("the fixture holds a first message");
+        let block = message.header_block().expect("the fixture parses");
+        assert_eq!(
+            block.get("subject").map(|field| field.value()),
+            Some("lazy".into()),
+            "a field is read from the header-only parse"
+        );
+        assert!(
+            block.span().is_some() && message.body_span().is_some() && block.fields().count() > 0,
+            "the block, its fields and the body are all located"
+        );
+        assert!(
+            message.whole.get().is_none(),
+            "the views leave the full-parse cell empty"
         );
     }
 
