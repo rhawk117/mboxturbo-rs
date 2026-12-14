@@ -74,25 +74,101 @@ U3ViamVjdDogaW4KWC1BQjogMQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4KCnNlY3JldAo=\n\
     const NESTED_SPANS: [(&str, &str); 9] = [
         (
             "Subject: s\nContent-Type: multipart/mixed; boundary=\"outer\"\n\n",
-            "--outer\nContent-Type: multipart/alternative; boundary=\"alt\"\n\n--alt\nContent-Type: text/plain\n\nplain\n--alt\nContent-Type: text/html\n\n<p>html</p>\n--alt--\n--outer\nContent-Type: application/octet-stream\nContent-Disposition: attachment; filename=\"a.bin\"\n\nAAAA\n--outer\nContent-Type: message/rfc822\n\nSubject: inner\nContent-Type: multipart/mixed; boundary=\"in\"\n\n--in\nContent-Type: text/plain\n\ninner text\n--in\nContent-Type: text/plain\n\ninner two\n--in--\n--outer--\n",
+            "--outer
+Content-Type: multipart/alternative; boundary=\"alt\"
+
+\
+--alt
+Content-Type: text/plain
+
+plain
+\
+--alt
+Content-Type: text/html
+
+<p>html</p>
+--alt--
+\
+--outer
+Content-Type: application/octet-stream
+\
+Content-Disposition: attachment; filename=\"a.bin\"
+
+AAAA
+\
+--outer
+Content-Type: message/rfc822
+
+\
+Subject: inner
+Content-Type: multipart/mixed; boundary=\"in\"
+
+\
+--in
+Content-Type: text/plain
+
+inner text
+\
+--in
+Content-Type: text/plain
+
+inner two
+--in--
+--outer--
+",
         ),
         (
             "Content-Type: multipart/alternative; boundary=\"alt\"\n\n",
-            "--alt\nContent-Type: text/plain\n\nplain\n--alt\nContent-Type: text/html\n\n<p>html</p>\n--alt--",
+            "--alt
+Content-Type: text/plain
+
+plain
+\
+--alt
+Content-Type: text/html
+
+<p>html</p>
+--alt--",
         ),
         ("Content-Type: text/plain\n\n", "plain"),
         ("Content-Type: text/html\n\n", "<p>html</p>"),
         (
-            "Content-Type: application/octet-stream\nContent-Disposition: attachment; filename=\"a.bin\"\n\n",
+            "Content-Type: application/octet-stream
+\
+Content-Disposition: attachment; filename=\"a.bin\"
+
+",
             "AAAA",
         ),
         (
             "Content-Type: message/rfc822\n\n",
-            "Subject: inner\nContent-Type: multipart/mixed; boundary=\"in\"\n\n--in\nContent-Type: text/plain\n\ninner text\n--in\nContent-Type: text/plain\n\ninner two\n--in--",
+            "Subject: inner
+Content-Type: multipart/mixed; boundary=\"in\"
+
+\
+--in
+Content-Type: text/plain
+
+inner text
+\
+--in
+Content-Type: text/plain
+
+inner two
+--in--",
         ),
         (
             "Subject: inner\nContent-Type: multipart/mixed; boundary=\"in\"\n\n",
-            "--in\nContent-Type: text/plain\n\ninner text\n--in\nContent-Type: text/plain\n\ninner two\n--in--",
+            "--in
+Content-Type: text/plain
+
+inner text
+\
+--in
+Content-Type: text/plain
+
+inner two
+--in--",
         ),
         ("Content-Type: text/plain\n\n", "inner text"),
         ("Content-Type: text/plain\n\n", "inner two"),
@@ -719,7 +795,8 @@ Content-Type: text/plain\n\
             assert_eq!(
                 read,
                 expected_spans(line_break),
-                "each header block ends with its blank line and each body stops before the line break that precedes the next boundary line"
+                "each header block ends with its blank line and each body stops before the line \
+break that precedes the next boundary line"
             );
         }
     }
@@ -998,7 +1075,8 @@ Content-Type: text/plain\n\
             assert_eq!(
                 found,
                 [false, false, true, true, true],
-                "a part that is neither a multipart, text nor an attachment is inline whatever its header says"
+                "a part that is neither a multipart, text nor an attachment is inline whatever its \
+header says"
             );
         });
     }

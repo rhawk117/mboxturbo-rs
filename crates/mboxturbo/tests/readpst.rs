@@ -453,15 +453,17 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
                 .mime_parts()
                 .find(|part| part.kind() == MimePartKind::Message)
                 .expect("the fixture holds a message part");
-            assert!(
-                holder.data().starts_with(b">From "),
-                "the data of the holding part keeps the >From line"
+            let expected = embedded(line);
+            assert_eq!(
+                holder.data().as_ref(),
+                expected.as_bytes(),
+                "the holding part data is the whole decoded embedded message, >From line included"
             );
             assert!(
                 message
                     .attachments()
-                    .any(|attachment| attachment.data.starts_with(b">From ")),
-                "the attachment keeps the >From line"
+                    .any(|attachment| attachment.data.as_ref() == expected.as_bytes()),
+                "the attachment is the whole decoded embedded message, >From line included"
             );
         }
     }
@@ -474,9 +476,12 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
             .mime_parts()
             .find(|part| part.kind() == MimePartKind::Message)
             .expect("the fixture holds a message part");
-        assert!(
-            holder.data().starts_with(FROM_WITH_COLONS.as_bytes()),
-            "the exported bytes begin with the >From line"
+        let expected = embedded(FROM_WITH_COLONS);
+        assert_eq!(
+            holder.data().as_ref(),
+            expected.as_bytes(),
+            "the exported bytes are the whole embedded message, >From line included; its own final \
+line break stays because the parser drops only the one before the closing boundary"
         );
         assert!(
             holder
