@@ -190,13 +190,7 @@ impl RowBatchIterator {
 
 // The reader keeps two batches for each thread, so this bounds the messages a loop holds.
 pub(super) fn rows_per_batch(columns: &[Column], chosen: usize) -> usize {
-    let is_whole = |column: &Column| {
-        matches!(
-            column,
-            Column::Raw | Column::Attachments | Column::InlineParts
-        )
-    };
-    let bound = if columns.iter().any(is_whole) {
+    let bound = if columns.iter().any(Column::holds_bytes) {
         WHOLE_PART_ROWS
     } else if columns.iter().any(Column::needs_body) {
         BODY_ROWS

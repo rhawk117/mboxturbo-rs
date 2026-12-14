@@ -13,6 +13,8 @@ const OPT_IN: u8 = 1;
 
 const UNPARSED: u8 = 4;
 
+const WHOLE: u8 = 8;
+
 static HEADER_SPEC: ColumnSpec = ColumnSpec::new("", Column::Header(String::new()), text_list);
 
 static ADDRESSES_SPEC: ColumnSpec =
@@ -33,7 +35,7 @@ static NAMED: [ColumnSpec; 40] = [
     ColumnSpec::new("position", Column::Position, uint64).with_flags(UNPARSED),
     ColumnSpec::new("offset", Column::Offset, uint64).with_flags(UNPARSED),
     ColumnSpec::new("size", Column::Size, uint64).with_flags(UNPARSED),
-    ColumnSpec::new("raw", Column::Raw, binary).with_flags(OPT_IN | UNPARSED),
+    ColumnSpec::new("raw", Column::Raw, binary).with_flags(OPT_IN | UNPARSED | WHOLE),
     ColumnSpec {
         column: Column::From,
         data_type: text_list,
@@ -94,8 +96,8 @@ static NAMED: [ColumnSpec; 40] = [
     ColumnSpec::new("attachment_types", Column::AttachmentTypes, text_list).with_flags(BODY),
     ColumnSpec::new("attachment_sizes", Column::AttachmentSizes, size_list).with_flags(BODY),
     ColumnSpec::new("attachment_sha256", Column::AttachmentSha256, text_list).with_flags(BODY),
-    ColumnSpec::new("attachments", Column::Attachments, parts_type).with_flags(BODY),
-    ColumnSpec::new("inline_parts", Column::InlineParts, parts_type).with_flags(BODY),
+    ColumnSpec::new("attachments", Column::Attachments, parts_type).with_flags(BODY | WHOLE),
+    ColumnSpec::new("inline_parts", Column::InlineParts, parts_type).with_flags(BODY | WHOLE),
     ColumnSpec::new("inline_part_names", Column::InlinePartNames, text_list).with_flags(BODY),
     ColumnSpec::new("inline_part_types", Column::InlinePartTypes, text_list).with_flags(BODY),
     ColumnSpec::new("inline_part_sizes", Column::InlinePartSizes, size_list).with_flags(BODY),
@@ -395,6 +397,10 @@ impl HeaderReading {
 }
 
 impl ColumnSpec {
+    const fn holds_bytes(&self) -> bool {
+        self.flags & WHOLE != 0
+    }
+
     const fn needs_body(&self) -> bool {
         self.flags & BODY != 0
     }
@@ -479,6 +485,13 @@ impl Column {
 
     pub(crate) fn header_form(&self) -> Option<(HeaderName<'static>, HeaderForm)> {
         self.spec().header_form.clone()
+    }
+
+    /// Whether one value of this column can hold a whole message or whole decoded parts (raw
+    /// bytes, attachments, inline parts), so a batch of them should stay small.
+    #[must_use]
+    pub fn holds_bytes(&self) -> bool {
+        self.spec().holds_bytes()
     }
 
     /// Whether this column is left out of [`Column::defaults`]: raw bytes and the structured
@@ -776,6 +789,18 @@ mod tests {
                 "{name} is opt-in, not a default"
             );
         }
+    }
+
+    #[test]
+    fn exactly_raw_attachments_and_inline_parts_hold_whole_bytes() {
+        let whole: Vec<&str> = Column::names()
+            .filter(|name| Column::from_name(name).is_some_and(|column| column.holds_bytes()))
+            .collect();
+        assert_eq!(
+            whole,
+            ["raw", "attachments", "inline_parts"],
+            "only these columns hold whole message or part bytes"
+        );
     }
 
     #[test]
