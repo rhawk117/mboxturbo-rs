@@ -1,8 +1,8 @@
 //! Every public item is importable by its group path as well as from the crate root.
 
 use mboxturbo::message::{
-    Address, Attachment, EntryAttachment, MboxEntry, MboxMessage, MessageBody, MessageHeaders,
-    Timestamp,
+    Address, Attachment, EntryAttachment, FileSpan, MboxEntry, MboxMessage, MessageBody,
+    MessageHeaders, Timestamp,
 };
 use mboxturbo::narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 use mboxturbo::pipeline::{Column, Compression, HeaderReading, OwnedRecordBatchReader, Pipeline};
@@ -49,6 +49,7 @@ mod tests {
                 EntryAttachment<'static>,
                 ::mboxturbo::EntryAttachment<'static>
             ),
+            item!(FileSpan<'static>, ::mboxturbo::FileSpan<'static>),
             item!(MboxEntry, ::mboxturbo::MboxEntry),
             item!(MboxMessage<'static>, ::mboxturbo::MboxMessage<'static>),
             item!(MessageBody, ::mboxturbo::MessageBody),

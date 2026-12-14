@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 pub use self::entry::{EntryAttachment, MboxEntry, MessageBody, MessageHeaders};
 use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
+pub use crate::mapped_file::FileSpan;
 
 /// A mailbox address as written in a header: either part may be missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -14,9 +14,14 @@ use memmap2::Mmap;
 #[cfg(unix)]
 use crate::sigbus::{self, Registration};
 
+/// A non-empty part of the mbox file: its bytes and where they are stored.
+///
+/// Offsets count from the first byte of the mbox file. The span borrows from the mailbox and
+/// holds no copy of the bytes.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct FileSpan<'file> {
+pub struct FileSpan<'file> {
     bytes: &'file [u8],
+    start: usize,
 }
 
 // On Unix the first MappedFile installs a process-wide SIGBUS handler: a fault on a mapping whose
@@ -150,11 +155,12 @@ impl MappedFile {
     }
 
     pub(crate) fn span(&self, byte_range: Range<usize>) -> Option<FileSpan<'_>> {
+        let start = byte_range.start;
         let bytes = self
             .mmap
             .get(byte_range)
             .filter(|bytes| !bytes.is_empty())?;
-        Some(FileSpan { bytes })
+        Some(FileSpan { bytes, start })
     }
 }
 
@@ -167,8 +173,18 @@ impl Deref for MappedFile {
 }
 
 impl<'file> FileSpan<'file> {
-    pub(crate) const fn bytes(&self) -> &'file [u8] {
+    /// The bytes of the span, borrowed from the mailbox.
+    #[must_use]
+    pub const fn bytes(&self) -> &'file [u8] {
         self.bytes
+    }
+
+    /// The byte range of [`bytes`](Self::bytes) in the mbox file, counted from its first byte.
+    ///
+    /// The range is never empty, and indexing the file with it gives the same bytes.
+    #[must_use]
+    pub const fn range(&self) -> Range<usize> {
+        self.start..self.start.saturating_add(self.bytes.len())
     }
 }
 
@@ -226,6 +242,12 @@ mod tests {
         let span = file.span(1..4).expect("the range lies inside the file");
         assert_eq!(span.bytes(), b"bcd", "the span covers exactly its range");
         assert!(file.span(0..6).is_some(), "the whole file is a valid span");
+        assert_eq!(span.range(), 1..4, "the range counts from the file start");
+        assert_eq!(
+            file.get(span.range()),
+            Some(span.bytes()),
+            "the range indexes the same bytes in the file"
+        );
     }
 
     #[test]
