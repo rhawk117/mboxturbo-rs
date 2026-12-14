@@ -18,7 +18,7 @@ pub use self::selection::Selection;
 use self::stability::Stability;
 use crate::error::MboxTurboError;
 use crate::index::{BlockSize, Cursor, Fingerprint, MessageIndex, MessageIndexView};
-use crate::mapped_file::{Advice, MappedFile};
+use crate::mapped_file::{Advice, FileSpan, MappedFile};
 use crate::message::MboxMessage;
 #[cfg(unix)]
 use crate::sigbus;
@@ -402,8 +402,8 @@ impl Mailbox {
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
     pub fn message(&self, position: usize) -> Option<MboxMessage<'_>> {
-        self.raw(position)
-            .map(|raw| MboxMessage::new(position, raw))
+        self.span_at(position)
+            .map(|span| MboxMessage::new(position, span))
     }
 
     /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
@@ -521,7 +521,7 @@ impl Mailbox {
     /// Raw bytes of the message at `position`, including its `From ` separator line.
     #[must_use]
     pub fn raw(&self, position: usize) -> Option<&[u8]> {
-        Some(self.contents.span(self.checked_span(position)?)?.bytes())
+        self.span_at(position).map(|span| span.bytes())
     }
 
     // The checks bracket every read of mapped bytes, so a read that overlapped a change to the
@@ -548,6 +548,11 @@ impl Mailbox {
             let (span, raw) = self.walk_row(&mut walk, position);
             Row::new(position, span, raw)
         })
+    }
+
+    #[inline]
+    pub(crate) fn span_at(&self, position: usize) -> Option<FileSpan<'_>> {
+        self.contents.span(self.checked_span(position)?)
     }
 
     #[inline]

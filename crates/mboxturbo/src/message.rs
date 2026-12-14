@@ -98,7 +98,7 @@ impl Attachment<'_> {
 pub struct MboxMessage<'mailbox> {
     head: OnceLock<Option<Mail<'mailbox>>>,
     position: usize,
-    raw: &'mailbox [u8],
+    span: FileSpan<'mailbox>,
     whole: OnceLock<Option<Mail<'mailbox>>>,
 }
 
@@ -117,7 +117,7 @@ impl<'mailbox> MboxMessage<'mailbox> {
     /// head is read by the lenient parser the index uses, so this agrees with `Mailbox::date`.
     #[must_use]
     pub fn date(&self) -> Option<Timestamp> {
-        fields::date(self.raw)
+        fields::date(self.span.bytes())
     }
 
     /// Every address in `From:`.
@@ -128,9 +128,7 @@ impl<'mailbox> MboxMessage<'mailbox> {
     fn head(&self) -> Option<&Mail<'mailbox>> {
         self.whole.get().and_then(Option::as_ref).or_else(|| {
             self.head
-                .get_or_init(|| {
-                    contain_parser_panic(|| FULL_PARSER.parse_headers(strip_separator(self.raw)))
-                })
+                .get_or_init(|| contain_parser_panic(|| FULL_PARSER.parse_headers(self.stripped())))
                 .as_ref()
         })
     }
@@ -164,11 +162,11 @@ impl<'mailbox> MboxMessage<'mailbox> {
         self.head()?.message_id()
     }
 
-    pub(crate) const fn new(position: usize, raw: &'mailbox [u8]) -> Self {
+    pub(crate) const fn new(position: usize, span: FileSpan<'mailbox>) -> Self {
         Self {
             head: OnceLock::new(),
             position,
-            raw,
+            span,
             whole: OnceLock::new(),
         }
     }
@@ -189,7 +187,37 @@ impl<'mailbox> MboxMessage<'mailbox> {
     /// Raw bytes exactly as stored, including the mbox `From ` separator line.
     #[must_use]
     pub const fn raw(&self) -> &[u8] {
-        self.raw
+        self.span.bytes()
+    }
+
+    /// The whole stored message, `From ` line included, with its place in the mbox file.
+    ///
+    /// The span borrows from the mailbox, not from this message, so it stays usable after the
+    /// message is dropped.
+    ///
+    /// Using a span after its mailbox is dropped does not compile:
+    ///
+    /// ```compile_fail,E0505
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let directory = tempfile::tempdir()?;
+    /// let path = directory.path().join("one.mbox");
+    /// let text = "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: kept\n\nhi\n";
+    /// std::fs::write(&path, text)?;
+    /// // SAFETY: nothing writes the temporary file while the mailbox lives.
+    /// let mailbox = unsafe { mboxturbo::Mailbox::open(&path)? };
+    /// let span = mailbox.message(0).ok_or("the mailbox holds one message")?.span();
+    /// drop(mailbox);
+    /// assert!(!span.bytes().is_empty());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub const fn span(&self) -> FileSpan<'mailbox> {
+        self.span
+    }
+
+    fn stripped(&self) -> &'mailbox [u8] {
+        strip_separator(self.span.bytes())
     }
 
     /// Decoded `Subject:`.
@@ -217,7 +245,7 @@ impl<'mailbox> MboxMessage<'mailbox> {
 
     fn whole(&self) -> Option<&Mail<'mailbox>> {
         self.whole
-            .get_or_init(|| contain_parser_panic(|| FULL_PARSER.parse(strip_separator(self.raw))))
+            .get_or_init(|| contain_parser_panic(|| FULL_PARSER.parse(self.stripped())))
             .as_ref()
     }
 }
@@ -338,8 +366,16 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
 
     #[test]
     fn an_entry_of_a_failed_parse_keeps_the_date_and_reports_no_bodies() {
-        let with_date =
-            MboxMessage::new(0, b"From a\nDate: Mon, 01 Jan 2024 12:00:00 +0000\n\nx\n");
+        let directory = tempfile::tempdir().expect("temp directory is created");
+        let path = directory.path().join("dated.mbox");
+        fs::write(
+            &path,
+            b"From a\nDate: Mon, 01 Jan 2024 12:00:00 +0000\n\nx\n",
+        )
+        .expect("fixture mbox is written");
+        let mailbox = test_open::open(&path).expect("fixture mbox opens");
+        let span = mailbox.span_at(0).expect("the fixture holds one message");
+        let with_date = MboxMessage::new(0, span);
         assert!(with_date.whole.set(None).is_ok(), "the cell was empty");
         let entry = with_date.to_entry();
         assert_eq!(
