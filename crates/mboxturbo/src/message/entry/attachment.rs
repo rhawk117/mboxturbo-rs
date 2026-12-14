@@ -126,15 +126,16 @@ impl Data {
             .unwrap_or_else(|| Self::Owned(part.decoded().into_owned().into_boxed_slice()))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`Layout::locate` keeps every span inside the entry's raw bytes, so the slice \
+                  exists and the empty default is unreachable"
+    )]
     fn read<'data>(&'data self, raw: &'data [u8]) -> Cow<'data, [u8]> {
         match self {
             Self::Owned(bytes) => Cow::Borrowed(bytes),
             Self::Raw { encoding, span } => {
-                // `Layout::locate` kept the span inside the entry's raw bytes, so the slice exists
-                // and the empty fallback is unreachable.
-                let Some(bytes) = raw.get(span.start..span.end) else {
-                    return Cow::Borrowed(&[]);
-                };
+                let bytes = raw.get(span.start..span.end).unwrap_or_default();
                 encoding.decode(bytes)
             },
         }

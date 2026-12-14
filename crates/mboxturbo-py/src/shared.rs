@@ -34,7 +34,7 @@ impl Cursor {
     }
 }
 
-/// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
+// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
 pub(crate) fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
     MboxTurboError::new_err(format!(
         "message {position} of {} could not be read from the mailbox",

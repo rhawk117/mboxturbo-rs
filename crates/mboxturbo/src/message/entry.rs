@@ -195,7 +195,10 @@ impl MessageHeaders {
         borrow_all(&self.reply_to)
     }
 
-    /// Decoded `Subject:`.
+    /// Decoded `Subject:`, the last one when the header repeats.
+    ///
+    /// `None` when the message has no `Subject:` header or its headers cannot be parsed. An empty
+    /// `Subject:` gives `Some("")`.
     #[must_use]
     pub fn subject(&self) -> Option<&str> {
         self.subject.as_deref()
