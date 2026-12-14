@@ -93,7 +93,7 @@ impl MboxSelection {
 
     /// Lists of ``size`` rows, the last one shorter, claimed by whichever thread asks first. A
     /// list is a run of consecutive rows, and ``size`` is not the extraction ``batch_size``.
-    /// ``ValueError`` when ``size`` is zero.
+    /// ``ValueError`` when ``size`` is zero, ``OverflowError`` when it is negative.
     fn batches(&self, py: Python<'_>, size: usize) -> PyResult<RowBatchIterator> {
         if size == 0 {
             return Err(PyValueError::new_err("batch size must be positive"));
