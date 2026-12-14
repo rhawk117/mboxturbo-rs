@@ -13,8 +13,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::arrow_handle;
 use crate::columns::{Column, HeaderReading, body_fields, part_fields};
-use crate::message::fields::{self, Mail};
 use crate::message::Timestamp;
+use crate::message::fields::{self, Mail};
 use crate::message::record::{ColumnBuilder, Record};
 use crate::structured::{
     ArcSetsColumn, AuthResultsColumn, DkimSignaturesColumn, MicrosoftAntispamColumn,
@@ -72,7 +72,7 @@ impl ColumnBuilder for AddressesBuilder {
         match &self.source {
             AddressSource::Standard(header) => {
                 append_addresses(&mut self.builder, *header, record.mail());
-            }
+            },
             AddressSource::Reparsed(name) => {
                 let parsed = record
                     .mail()
@@ -82,7 +82,7 @@ impl ColumnBuilder for AddressesBuilder {
                     .values()
                     .extend(fields::addresses(list).map(|address| address.email));
                 self.builder.append(true);
-            }
+            },
         }
     }
 
@@ -110,18 +110,18 @@ impl ColumnBuilder for TextBuilder {
             TextSource::Mail(read) => {
                 self.builder
                     .append_option(record.mail().and_then(|mail| read(mail)));
-            }
+            },
             TextSource::FirstHeader(name) => {
                 self.builder
                     .append_option(first_header_value(name, record.mail()));
-            }
+            },
             TextSource::Reparsed { form, name } => {
                 let parsed = record
                     .mail()
                     .and_then(|mail| fields::reparsed(mail, name, *form));
                 self.builder
                     .append_option(parsed.as_ref().and_then(|found| found.value().as_text()));
-            }
+            },
         }
     }
 
@@ -153,8 +153,11 @@ struct DateBuilder {
 
 impl ColumnBuilder for DateBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        self.builder
-            .append_option(self.source.read(record).map(|found| micros(found.unix_seconds)));
+        self.builder.append_option(
+            self.source
+                .read(record)
+                .map(|found| micros(found.unix_seconds)),
+        );
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
