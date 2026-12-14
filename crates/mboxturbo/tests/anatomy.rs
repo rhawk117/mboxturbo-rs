@@ -201,6 +201,31 @@ Content-ID: <logo@example.com>\n\
 PNG\n\
 --rel--\n";
 
+    const MIXED_CASE_TYPES: &str = "From a Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"mix\"\n\
+\n\
+--mix\n\
+Content-Type: Application/PDF\n\
+Content-Disposition: attachment; filename=\"r.pdf\"\n\
+\n\
+data\n\
+--mix\n\
+Content-Type: IMAGE/Png\n\
+Content-Disposition: attachment; filename=\"p.png\"\n\
+\n\
+data\n\
+--mix--\n";
+
+    const TYPE_WITHOUT_SUBTYPE: &str = "From a Mon Jan  1 00:00:00 2024\n\
+Content-Type: text\n\
+\n\
+body\n";
+
+    const NO_CONTENT_TYPE: &str = "From a Mon Jan  1 00:00:00 2024\n\
+Subject: plain\n\
+\n\
+body\n";
+
     const MIXED: &str = "From a Mon Jan  1 00:00:00 2024\n\
 Content-Type: multipart/mixed; boundary=\"mix\"\n\
 \n\
@@ -1075,6 +1100,45 @@ break that precedes the next boundary line"
                 );
             });
         }
+    }
+
+    #[test]
+    fn content_type_equals_the_attachment_content_type_in_lower_case() {
+        for text in [MIXED, MIXED_CASE_TYPES] {
+            parts_and_entry(text, |parts, message| {
+                let types: Vec<_> = parts
+                    .iter()
+                    .filter(|part| part.is_attachment())
+                    .map(MimePart::content_type)
+                    .collect();
+                let listed: Vec<_> = message
+                    .attachments()
+                    .map(|found| found.content_type())
+                    .collect();
+                assert_eq!(types, listed, "{text:?} content types of the attachments");
+            });
+        }
+        parts_and_entry(MIXED_CASE_TYPES, |parts, _| {
+            assert_eq!(
+                parts[1].content_type().as_deref(),
+                Some("application/pdf"),
+                "the type is lower case"
+            );
+        });
+    }
+
+    #[test]
+    fn content_type_without_a_subtype_is_the_top_level_type_alone() {
+        parts_and_entry(TYPE_WITHOUT_SUBTYPE, |parts, _| {
+            assert_eq!(parts[0].content_type().as_deref(), Some("text"));
+        });
+    }
+
+    #[test]
+    fn content_type_without_the_header_is_none() {
+        parts_and_entry(NO_CONTENT_TYPE, |parts, _| {
+            assert_eq!(parts[0].content_type(), None);
+        });
     }
 
     #[test]
