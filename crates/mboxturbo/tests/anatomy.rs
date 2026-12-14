@@ -53,20 +53,25 @@ mod anatomy {
     #[test]
     fn the_spans_of_neighbours_are_adjacent_and_cover_the_file() {
         let (_directory, mailbox) = fixture();
-        let first = mailbox
-            .message(0)
-            .expect("the fixture holds a first message")
-            .span()
-            .range();
-        let last = mailbox
-            .message(2)
-            .expect("the fixture holds a last message")
-            .span()
-            .range();
-        assert_eq!(first.start, 0, "the first message starts at the file start");
+        let spans: Vec<_> = mailbox
+            .messages()
+            .map(|message| message.span().range())
+            .collect();
+        assert_eq!(spans.len(), 3, "the fixture holds three messages");
         assert_eq!(
-            last.end,
-            MBOX.len(),
+            spans.first().map(|span| span.start),
+            Some(0),
+            "the first message starts at the file start"
+        );
+        for (previous, next) in spans.iter().zip(spans.iter().skip(1)) {
+            assert_eq!(
+                previous.end, next.start,
+                "each message starts where the previous one ends"
+            );
+        }
+        assert_eq!(
+            spans.last().map(|span| span.end),
+            Some(MBOX.len()),
             "the last message runs to the file end"
         );
     }

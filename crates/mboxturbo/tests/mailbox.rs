@@ -8,6 +8,7 @@
 mod mailbox {
     use std::borrow::Cow;
     use std::fmt::Write as _;
+    use std::ops::Range;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, SystemTime};
@@ -218,6 +219,61 @@ X-Bad: bad\xe9\n\nbody\n";
             mailbox.iter().next_back(),
             Some(BARE.as_bytes()),
             "the back of the iterator is the last message"
+        );
+    }
+
+    fn placed(message: &MboxMessage<'_>) -> (usize, Range<usize>) {
+        (message.position(), message.span().range())
+    }
+
+    #[test]
+    fn walking_forwards_backwards_and_from_both_ends_matches_asking_for_each_position() {
+        let mailbox = Fixture::new().mailbox();
+        let asked: Vec<_> = (0..mailbox.len())
+            .map(|position| placed(&message_at(&mailbox, position)))
+            .collect();
+        let forwards: Vec<_> = mailbox.messages().map(|message| placed(&message)).collect();
+        let mut backwards: Vec<_> = mailbox
+            .messages()
+            .rev()
+            .map(|message| placed(&message))
+            .collect();
+        backwards.reverse();
+        let mut ends = mailbox.messages();
+        let first = ends.next().map(|message| placed(&message));
+        let last = ends.next_back().map(|message| placed(&message));
+        let middle = ends.next().map(|message| placed(&message));
+        assert_eq!(
+            forwards, asked,
+            "a forward walk matches a lookup per position"
+        );
+        assert_eq!(
+            backwards, asked,
+            "a backward walk matches a lookup per position"
+        );
+        assert_eq!(
+            [first, last, middle],
+            [0, asked.len() - 1, 1].map(|position| asked.get(position).cloned()),
+            "taking from both ends yields each message once, at its own position"
+        );
+    }
+
+    #[test]
+    fn a_walk_over_a_boundary_moved_in_place_loses_no_message() {
+        let (fixture, rewritten, _saved) = moved_in_place();
+        let reference = Fixture::holding(&rewritten).mailbox();
+        let mailbox = fixture.cached();
+        let expected: Vec<_> = reference
+            .messages()
+            .map(|message| (placed(&message), message.span().bytes().to_vec()))
+            .collect();
+        let walked: Vec<_> = mailbox
+            .messages()
+            .map(|message| (placed(&message), message.span().bytes().to_vec()))
+            .collect();
+        assert_eq!(
+            walked, expected,
+            "the walk rebuilds the damaged block and answers as an unsaved index does"
         );
     }
 

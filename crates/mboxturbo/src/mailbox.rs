@@ -412,6 +412,22 @@ impl Mailbox {
         MessageIndexView::new(&self.index, &self.contents)
     }
 
+    /// Every message in file order, each with its position, parsed lazily as
+    /// [`Mailbox::message`] does.
+    ///
+    /// A walk decodes each index block once, where a [`Mailbox::message`] call per position
+    /// looks the position up each time. A block that fails its checks is rebuilt during the walk
+    /// and no message is lost. A position for which [`Mailbox::message`] answers `None` is
+    /// skipped, so the iterator is not an `ExactSizeIterator`; use [`Mailbox::len`] for the
+    /// number of positions.
+    pub fn messages(&self) -> impl DoubleEndedIterator<Item = MboxMessage<'_>> {
+        let mut walk = Walk::new(self.message_index().cursor());
+        (0..self.len()).filter_map(move |position| {
+            let span = self.walked_span(&mut walk, position)?;
+            Some(MboxMessage::new(position, self.contents.span(span)?))
+        })
+    }
+
     #[inline]
     fn on_boundaries(&self, span: &Range<usize>, checked: Option<&Range<usize>>) -> bool {
         let length = self.contents.len();
@@ -577,12 +593,18 @@ impl Mailbox {
 
     #[inline]
     fn walk_row(&self, walk: &mut Walk<'_>, position: usize) -> (Range<usize>, &[u8]) {
+        let span = self.walked_span(walk, position);
+        self.bounded(span)
+    }
+
+    #[inline]
+    fn walked_span(&self, walk: &mut Walk<'_>, position: usize) -> Option<Range<usize>> {
         let span = walk.cursor.span(position).and_then(|inside| {
             self.trusted(inside, walk.checked.as_ref())
                 .or_else(|| self.rebuilt(position))
         });
         walk.checked = span.as_ref().and_then(|inside| self.as_checked(inside));
-        self.bounded(span)
+        span
     }
 }
 
@@ -814,6 +836,26 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             mailbox.message_index().decoded_blocks(),
             messages.div_ceil(BlockSize::default().entries()),
             "a cursor pass decodes each block's starts once, not once per message"
+        );
+    }
+
+    #[test]
+    fn one_messages_pass_decodes_each_block_once() {
+        let messages = 600_usize;
+        let mut file = NamedTempFile::new().expect("temp file is created");
+        for number in 0..messages {
+            write!(
+                file,
+                "From a@x Mon Jan  1 00:00:00 2024\nSubject: {number}\n\nbody\n"
+            )
+            .expect("fixture message is written");
+        }
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
+        assert_eq!(mailbox.messages().count(), messages, "one item per message");
+        assert_eq!(
+            mailbox.message_index().decoded_blocks(),
+            messages.div_ceil(BlockSize::default().entries()),
+            "a walk decodes each block's starts once, not once per message"
         );
     }
 }
