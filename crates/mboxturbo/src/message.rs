@@ -2,6 +2,7 @@
 
 mod entry;
 pub(crate) mod fields;
+pub(crate) mod layout;
 pub(crate) mod record;
 
 use std::borrow::Cow;

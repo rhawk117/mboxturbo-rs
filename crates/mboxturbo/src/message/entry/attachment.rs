@@ -3,10 +3,10 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use mail_parser::{Encoding, MessagePart, MessageRef, Source};
+use mail_parser::{Encoding, MessagePart, MessageRef};
 
-use crate::message::MboxMessage;
-use crate::message::fields::{self, strip_separator};
+use crate::message::layout::Layout;
+use crate::message::{MboxMessage, fields};
 
 /// One attachment of a [`MboxEntry`](super::MboxEntry), borrowed from the entry.
 ///
@@ -138,35 +138,6 @@ impl Data {
                 let bytes = raw.get(span.start..span.end).unwrap_or_default();
                 encoding.decode(bytes)
             },
-        }
-    }
-}
-
-/// How the parser's offsets map onto the entry's raw bytes: the parser saw the bytes after the
-/// separator line, the entry keeps the line.
-struct Layout {
-    len: usize,
-    shift: usize,
-}
-
-impl Layout {
-    fn locate(&self, source: Source, parsed: Range<u32>) -> Option<Range<usize>> {
-        if !matches!(source, Source::Raw) {
-            return None;
-        }
-        let (Ok(first), Ok(last)) = (usize::try_from(parsed.start), usize::try_from(parsed.end))
-        else {
-            return None;
-        };
-        let begin = first.checked_add(self.shift)?;
-        let finish = last.checked_add(self.shift)?;
-        (begin <= finish && finish <= self.len).then_some(begin..finish)
-    }
-
-    fn new(raw: &[u8]) -> Self {
-        Self {
-            len: raw.len(),
-            shift: raw.len().saturating_sub(strip_separator(raw).len()),
         }
     }
 }
