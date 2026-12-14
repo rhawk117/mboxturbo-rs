@@ -2,9 +2,7 @@ use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
 
-use mail_parser::{
-    AddressList, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue, PartId,
-};
+use mail_parser::{AddressList, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue};
 use mboxturbo_headers::parse_date;
 
 use crate::message::{Address, Attachment, Timestamp, full_media_type};
@@ -186,10 +184,9 @@ pub(crate) fn attachment_parts<'mail>(
 pub(crate) fn inline_parts<'mail>(
     mail: &'mail Mail<'mail>,
 ) -> impl Iterator<Item = MessagePart<'mail>> {
-    let listed: Vec<PartId> = attachment_parts(mail).map(|part| part.id()).collect();
     mail.root()
         .parts()
-        .filter(move |part| !part.is_multipart() && !part.is_text() && !listed.contains(&part.id()))
+        .filter(|part| !part.is_multipart() && !part.is_text() && !part.is_attachment())
 }
 
 pub(crate) fn part_content_type(part: &MessagePart<'_>) -> Option<String> {
