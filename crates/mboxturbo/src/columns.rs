@@ -223,8 +223,8 @@ pub enum Column {
     Header(String),
     /// The last header called `name` read as `reading`, named `header:<Name>:<reading>` with
     /// `<reading>` one of `text`, `addresses`, `date`, `utc_offset` and `message_id`. Header
-    /// names are matched ignoring ASCII case. It needs only the header block, and is opt-in in
-    /// the sense that it is in no default.
+    /// names are matched ignoring ASCII case. It needs only the header block, and is in no
+    /// default.
     HeaderAs {
         /// The header name, without a colon.
         name: String,
@@ -441,9 +441,12 @@ impl Column {
     }
 
     /// The columns selected when none are named: everything that needs only the header block,
-    /// except the opt-in [`Column::Raw`] and the structured columns [`Column::AuthResults`],
+    /// except the opt-in [`Column::Raw`], the structured columns [`Column::AuthResults`],
     /// [`Column::ArcSets`], [`Column::DkimSignatures`], [`Column::ReceivedHops`],
-    /// [`Column::ReceivedSpfParsed`] and [`Column::MicrosoftAntispam`].
+    /// [`Column::ReceivedSpfParsed`] and [`Column::MicrosoftAntispam`], and the verdict columns
+    /// ([`Column::VerdictDmarc`], [`Column::VerdictSpf`], [`Column::VerdictDkim`] and
+    /// [`Column::VerdictCompauth`]). [`Column::Header`] and [`Column::HeaderAs`] are in no
+    /// default either, though [`Column::is_opt_in`] is false for them.
     #[must_use]
     pub fn defaults() -> Vec<Self> {
         NAMED
@@ -494,8 +497,9 @@ impl Column {
         self.spec().holds_bytes()
     }
 
-    /// Whether this column is left out of [`Column::defaults`]: raw bytes and the structured
-    /// header columns.
+    /// Whether this column is opt-in: true for [`Column::Raw`], the structured columns and the
+    /// verdict columns. The columns that need the full parse (see [`Column::needs_body`]) and
+    /// [`Column::Header`] and [`Column::HeaderAs`] are in no default too, yet return false.
     #[must_use]
     pub fn is_opt_in(&self) -> bool {
         self.spec().opt_in()
