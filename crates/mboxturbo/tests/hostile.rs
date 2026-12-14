@@ -124,12 +124,17 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
             }
         }
 
-        fn contents(&mut self, message: &MboxMessage<'_>) {
+        fn embedded(&mut self, part: &MimePart<'_>) {
+            let Some(embedded) = part.embedded_message() else {
+                return;
+            };
+            let line = embedded.from_line().and_then(|line| line.span());
+            self.check("the from line of an embedded message", line);
+            self.block("an embedded header block", &embedded.header_block());
+        }
+
+        fn field_contents(&mut self, message: &MboxMessage<'_>) {
             let parts: Vec<MimePart<'_>> = message.mime_parts().collect();
-            for part in &parts {
-                self.problems.extend(part_problems(part));
-            }
-            self.problems.extend(listed_problem(message, &parts));
             if let Some(block) = message.header_block() {
                 self.problems.extend(field_problems(message, &block));
             }
@@ -139,15 +144,6 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
                 read_fields(&embedded.header_block());
             }
             self.problems.extend(lines.iter().filter_map(line_problem));
-        }
-
-        fn embedded(&mut self, part: &MimePart<'_>) {
-            let Some(embedded) = part.embedded_message() else {
-                return;
-            };
-            let line = embedded.from_line().and_then(|line| line.span());
-            self.check("the from line of an embedded message", line);
-            self.block("an embedded header block", &embedded.header_block());
         }
 
         fn field_problem(&mut self, what: &str, ranges: Option<RangePair>) {
@@ -196,6 +192,14 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
                     .push(format!("a part header {head:?} overlaps its body {rest:?}"));
             }
             self.embedded(part);
+        }
+
+        fn part_contents(&mut self, message: &MboxMessage<'_>) {
+            let parts: Vec<MimePart<'_>> = message.mime_parts().collect();
+            for part in &parts {
+                self.problems.extend(part_problems(part));
+            }
+            self.problems.extend(listed_problem(message, &parts));
         }
     }
 
@@ -481,9 +485,15 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
         audit.problems
     }
 
-    fn content_problems(message: &MboxMessage<'_>, file: &[u8]) -> Vec<String> {
+    fn part_content_problems(message: &MboxMessage<'_>, file: &[u8]) -> Vec<String> {
         let mut audit = Audit::new(message, file);
-        audit.contents(message);
+        audit.part_contents(message);
+        audit.problems
+    }
+
+    fn field_content_problems(message: &MboxMessage<'_>, file: &[u8]) -> Vec<String> {
+        let mut audit = Audit::new(message, file);
+        audit.field_contents(message);
         audit.problems
     }
 
@@ -505,9 +515,12 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
             problems.push("text() is Some for exactly the text and HTML parts".to_owned());
         }
         let not_listed = part.is_attachment()
-            || matches!(part.kind(), MimePartKind::Multipart | MimePartKind::Text);
+            || matches!(
+                part.kind(),
+                MimePartKind::Multipart | MimePartKind::Text | MimePartKind::Html
+            );
         if part.in_inline_parts() && not_listed {
-            problems.push("an inline part is an attachment, a multipart or text".to_owned());
+            problems.push("an inline part is an attachment, a multipart, text or HTML".to_owned());
         }
         let _views = black_box((
             part.data().len(),
@@ -598,7 +611,18 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
     }
 
     fn section_problem(message: &MboxMessage<'_>, part: &MimePart<'_>) -> Option<String> {
-        let section = part.section()?;
+        let rooted = part.kind() == MimePartKind::Multipart
+            && part
+                .parent()
+                .is_none_or(|parent| parent.kind() == MimePartKind::Message);
+        let Some(section) = part.section() else {
+            return (!rooted).then(|| {
+                "a part has no section number but is not a message root multipart".to_owned()
+            });
+        };
+        if rooted {
+            return Some(format!("the message root multipart has section {section}"));
+        }
         if section.to_string().parse::<MimeSection>().as_ref() != Ok(&section) {
             return Some(format!("section {section} does not parse back"));
         }
@@ -686,15 +710,29 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
         }
 
         #[test]
-        fn the_content_views_keep_their_contracts_on_arbitrary_mail(
+        fn the_part_contents_keep_their_contracts_on_arbitrary_mail(
             contents in hostile_fragments()
         ) {
-            hold(&contents, content_problems)?;
+            hold(&contents, part_content_problems)?;
         }
 
         #[test]
-        fn the_content_views_keep_their_contracts_on_mutated_mail(contents in mutated_mail()) {
-            hold(&contents, content_problems)?;
+        fn the_part_contents_keep_their_contracts_on_mutated_mail(contents in mutated_mail()) {
+            hold(&contents, part_content_problems)?;
+        }
+
+        #[test]
+        fn the_header_fields_and_from_lines_keep_their_contracts_on_arbitrary_mail(
+            contents in hostile_fragments()
+        ) {
+            hold(&contents, field_content_problems)?;
+        }
+
+        #[test]
+        fn the_header_fields_and_from_lines_keep_their_contracts_on_mutated_mail(
+            contents in mutated_mail()
+        ) {
+            hold(&contents, field_content_problems)?;
         }
 
         #[test]
@@ -729,7 +767,8 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
             );
             for property in [
                 span_problems,
-                content_problems,
+                part_content_problems,
+                field_content_problems,
                 tree_problems,
                 unparsed_problems,
             ] {
