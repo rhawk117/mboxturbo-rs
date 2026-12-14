@@ -11,6 +11,62 @@
 //! [`MboxMessage::to_entry`] gives an [`MboxEntry`] that owns its bytes and outlives the mailbox;
 //! an entry made before a change is not affected by it, but making one reads the mapping.
 //!
+//! # Walking the parts of a message
+//!
+//! [`MboxMessage::mime_parts`] gives every MIME part of a message in document order, the parts of
+//! embedded messages included. Each part knows its IMAP section number, its media type and where
+//! its body is stored in the mbox file. The walk triggers the full MIME parse of the message,
+//! while [`MboxMessage::header_block`] and [`MboxMessage::from_line`] read only the header block
+//! and the separator line.
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let directory = tempfile::tempdir()?;
+//! let path = directory.path().join("parts.mbox");
+//! std::fs::write(
+//!     &path,
+//!     "From a@example.com Mon Jan  1 00:00:00 2024\n\
+//!      Content-Type: multipart/mixed; boundary=\"B\"\n\
+//!      \n\
+//!      --B\n\
+//!      Content-Type: text/plain\n\
+//!      \n\
+//!      hello\n\
+//!      --B\n\
+//!      Content-Type: image/png\n\
+//!      \n\
+//!      PNG\n\
+//!      --B--\n",
+//! )?;
+//! // SAFETY: nothing writes the temporary file while the mailbox lives.
+//! let mailbox = unsafe { mboxturbo::Mailbox::open(&path)? };
+//! let message = mailbox.message(0).ok_or("the mailbox holds one message")?;
+//! let mut lines = Vec::new();
+//! for part in message.mime_parts() {
+//!     let section = part
+//!         .section()
+//!         .map_or_else(|| "-".to_owned(), |section| section.to_string());
+//!     let media = part
+//!         .content_type()
+//!         .unwrap_or_else(|| "text/plain".to_owned());
+//!     let range = part.body_span().map(|span| span.range());
+//!     lines.push(format!("{section} {media} {range:?}"));
+//! }
+//! for line in &lines {
+//!     println!("{line}");
+//! }
+//! assert_eq!(
+//!     lines,
+//!     [
+//!         "- multipart/mixed Some(89..164)",
+//!         "1 text/plain Some(119..124)",
+//!         "2 image/png Some(154..157)",
+//!     ]
+//! );
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # File stability
 //!
 //! What mboxturbo does when the mbox or its index changes while it reads them:
@@ -80,8 +136,9 @@ pub use mailbox::{
 };
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{
-    Address, Attachment, EntryAttachment, MboxEntry, MboxMessage, MessageBody, MessageHeaders,
-    Timestamp,
+    Address, Attachment, ContentDisposition, EmbeddedMessage, EntryAttachment, FileSpan, FromLine,
+    HeaderBlock, HeaderField, MboxEntry, MboxMessage, MessageBody, MessageHeaders, MimePart,
+    MimePartKind, MimeSection, MimeSectionError, Timestamp,
 };
 pub use narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 pub use pipeline::{Compression, Extraction, OwnedRecordBatchReader, Pipeline};

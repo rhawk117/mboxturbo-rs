@@ -4,19 +4,35 @@
 )]
 
 use std::fs::File;
-use std::io;
 use std::ops::{Deref, Range};
 #[cfg(all(test, unix))]
 use std::sync::Mutex;
+use std::{fmt, io};
 
 use memmap2::Mmap;
 
 #[cfg(unix)]
 use crate::sigbus::{self, Registration};
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct FileSpan<'file> {
+/// A non-empty part of the mbox file: its bytes and where they are stored.
+///
+/// Offsets count from the first byte of the mbox file. The span holds no copy of the bytes: it
+/// borrows them, and what it borrows from depends on where it came from.
+/// [`MboxMessage::span`](crate::MboxMessage::span),
+/// [`MboxMessage::body_span`](crate::MboxMessage::body_span) and
+/// [`MboxMessage::from_line`](crate::MboxMessage::from_line) give spans that live as long as the
+/// mailbox. Every other span, the ones reached through a [`MimePart`](crate::MimePart), a
+/// [`HeaderBlock`](crate::HeaderBlock) or an [`EmbeddedMessage`](crate::EmbeddedMessage), borrows
+/// the [`MboxMessage`](crate::MboxMessage) and ends with it.
+///
+/// A span that must outlive its message cannot be kept as it is: keep [`range`](Self::range),
+/// which is plain numbers, and index the mbox file with it later.
+///
+/// Its `Debug` text is the byte range, never the bytes.
+#[derive(Clone, Copy)]
+pub struct FileSpan<'file> {
     bytes: &'file [u8],
+    start: usize,
 }
 
 // On Unix the first MappedFile installs a process-wide SIGBUS handler: a fault on a mapping whose
@@ -150,11 +166,12 @@ impl MappedFile {
     }
 
     pub(crate) fn span(&self, byte_range: Range<usize>) -> Option<FileSpan<'_>> {
+        let start = byte_range.start;
         let bytes = self
             .mmap
             .get(byte_range)
             .filter(|bytes| !bytes.is_empty())?;
-        Some(FileSpan { bytes })
+        Some(FileSpan { bytes, start })
     }
 }
 
@@ -166,9 +183,33 @@ impl Deref for MappedFile {
     }
 }
 
+impl fmt::Debug for FileSpan<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileSpan")
+            .field("range", &self.range())
+            .finish()
+    }
+}
+
 impl<'file> FileSpan<'file> {
-    pub(crate) const fn bytes(&self) -> &'file [u8] {
+    /// The bytes of the span, borrowed from the mailbox.
+    #[must_use]
+    pub const fn bytes(&self) -> &'file [u8] {
         self.bytes
+    }
+
+    /// The byte range of [`bytes`](Self::bytes) in the mbox file, counted from its first byte.
+    ///
+    /// The range is never empty, and indexing the file with it gives the same bytes.
+    #[must_use]
+    pub const fn range(&self) -> Range<usize> {
+        self.start..self.start.saturating_add(self.bytes.len())
+    }
+
+    pub(crate) fn slice(&self, inside: Range<usize>) -> Option<Self> {
+        let start = self.start.checked_add(inside.start)?;
+        let bytes = self.bytes.get(inside).filter(|bytes| !bytes.is_empty())?;
+        Some(Self { bytes, start })
     }
 }
 
@@ -226,6 +267,38 @@ mod tests {
         let span = file.span(1..4).expect("the range lies inside the file");
         assert_eq!(span.bytes(), b"bcd", "the span covers exactly its range");
         assert!(file.span(0..6).is_some(), "the whole file is a valid span");
+        assert_eq!(span.range(), 1..4, "the range counts from the file start");
+        assert_eq!(
+            file.get(span.range()),
+            Some(span.bytes()),
+            "the range indexes the same bytes in the file"
+        );
+    }
+
+    #[test]
+    fn a_slice_counts_from_the_start_of_its_span() {
+        let file = mapped(b"abcdef");
+        let span = file.span(1..5).expect("the range lies inside the file");
+        let inner = span
+            .slice(1..3)
+            .expect("the inner range lies inside the span");
+        assert_eq!(inner.bytes(), b"cd", "the slice holds the inner bytes");
+        assert_eq!(
+            inner.range(),
+            2..4,
+            "the slice range counts from the file start"
+        );
+    }
+
+    #[test]
+    fn an_empty_or_outside_slice_is_none() {
+        let file = mapped(b"abcdef");
+        let span = file.span(1..5).expect("the range lies inside the file");
+        assert!(span.slice(2..2).is_none(), "an empty slice has no span");
+        assert!(
+            span.slice(2..5).is_none(),
+            "a slice past the span end has no span"
+        );
     }
 
     #[test]

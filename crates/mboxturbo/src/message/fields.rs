@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
 
-use mail_parser::{AddressList, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue};
+use mail_parser::{
+    AddressList, Header, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue,
+};
 use mboxturbo_headers::parse_date;
 
 use crate::message::{Address, Attachment, Timestamp, full_media_type};
@@ -10,7 +12,7 @@ use crate::message::{Address, Attachment, Timestamp, full_media_type};
 pub(crate) static FULL_PARSER: LazyLock<MessageParser> =
     LazyLock::new(|| builtin_table_with_raw_received(MessageParser::new()));
 
-const SEPARATOR: &[u8] = b"From ";
+pub(crate) const SEPARATOR: &[u8] = b"From ";
 
 const DATE_NAME: &str = "date";
 
@@ -34,15 +36,15 @@ pub(crate) fn contain_parser_panic<Parsed>(
     catch_unwind(AssertUnwindSafe(parse)).ok().flatten()
 }
 
-pub(crate) fn strip_separator(bytes: &[u8]) -> &[u8] {
+pub(crate) fn separator_len(bytes: &[u8]) -> usize {
     if !bytes.starts_with(SEPARATOR) {
-        return bytes;
+        return 0;
     }
-    let Some(from_newline) = memchr::memchr(b'\n', bytes).and_then(|newline| bytes.get(newline..))
-    else {
-        return &[];
-    };
-    from_newline.get(1..).unwrap_or(&[])
+    memchr::memchr(b'\n', bytes).map_or(bytes.len(), |newline| newline.saturating_add(1))
+}
+
+pub(crate) fn strip_separator(bytes: &[u8]) -> &[u8] {
+    bytes.get(separator_len(bytes)..).unwrap_or(&[])
 }
 
 pub(crate) fn addresses(field: Option<AddressList<'_>>) -> impl Iterator<Item = Address<'_>> {
@@ -65,11 +67,13 @@ where
     mail.headers()
         .iter()
         .filter(move |header| header.name().as_str().eq_ignore_ascii_case(name.as_ref()))
-        .map(|header| {
-            unfold(String::from_utf8_lossy(strip_line_break(
-                header.raw_value(),
-            )))
-        })
+        .map(|header| header_value(&header))
+}
+
+pub(crate) fn header_value<'mail>(header: &Header<'mail>) -> Cow<'mail, str> {
+    unfold(String::from_utf8_lossy(strip_line_break(
+        header.raw_value(),
+    )))
 }
 
 pub(crate) fn strip_line_break(raw: &[u8]) -> &[u8] {
@@ -184,9 +188,11 @@ pub(crate) fn attachment_parts<'mail>(
 pub(crate) fn inline_parts<'mail>(
     mail: &'mail Mail<'mail>,
 ) -> impl Iterator<Item = MessagePart<'mail>> {
-    mail.root()
-        .parts()
-        .filter(|part| !part.is_multipart() && !part.is_text() && !part.is_attachment())
+    mail.root().parts().filter(is_inline_part)
+}
+
+pub(crate) fn is_inline_part(part: &MessagePart<'_>) -> bool {
+    !part.is_multipart() && !part.is_text() && !part.is_attachment()
 }
 
 pub(crate) fn part_content_type(part: &MessagePart<'_>) -> Option<String> {
@@ -204,7 +210,7 @@ pub(crate) fn attachment_bytes<'mail>(part: &MessagePart<'mail>) -> Cow<'mail, [
         .map_or_else(|| part.decoded(), |nested| Cow::Borrowed(nested.raw()))
 }
 
-pub(crate) fn unfold(text: Cow<'_, str>) -> Cow<'_, str> {
+pub(super) fn unfold(text: Cow<'_, str>) -> Cow<'_, str> {
     if text.contains(['\r', '\n']) {
         let mut joined = text.lines().collect::<String>();
         trim_in_place(&mut joined);

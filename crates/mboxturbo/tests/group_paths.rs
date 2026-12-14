@@ -1,8 +1,9 @@
 //! Every public item is importable by its group path as well as from the crate root.
 
 use mboxturbo::message::{
-    Address, Attachment, EntryAttachment, MboxEntry, MboxMessage, MessageBody, MessageHeaders,
-    Timestamp,
+    Address, Attachment, ContentDisposition, EmbeddedMessage, EntryAttachment, FileSpan, FromLine,
+    HeaderBlock, HeaderField, MboxEntry, MboxMessage, MessageBody, MessageHeaders, MimePart,
+    MimePartKind, MimeSection, MimeSectionError, Timestamp,
 };
 use mboxturbo::narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 use mboxturbo::pipeline::{Column, Compression, HeaderReading, OwnedRecordBatchReader, Pipeline};
@@ -46,13 +47,29 @@ mod tests {
             item!(Address<'static>, ::mboxturbo::Address<'static>),
             item!(Attachment<'static>, ::mboxturbo::Attachment<'static>),
             item!(
+                ContentDisposition<'static>,
+                ::mboxturbo::ContentDisposition<'static>
+            ),
+            item!(
+                EmbeddedMessage<'static>,
+                ::mboxturbo::EmbeddedMessage<'static>
+            ),
+            item!(
                 EntryAttachment<'static>,
                 ::mboxturbo::EntryAttachment<'static>
             ),
+            item!(FileSpan<'static>, ::mboxturbo::FileSpan<'static>),
+            item!(FromLine<'static>, ::mboxturbo::FromLine<'static>),
+            item!(HeaderBlock<'static>, ::mboxturbo::HeaderBlock<'static>),
+            item!(HeaderField<'static>, ::mboxturbo::HeaderField<'static>),
             item!(MboxEntry, ::mboxturbo::MboxEntry),
             item!(MboxMessage<'static>, ::mboxturbo::MboxMessage<'static>),
             item!(MessageBody, ::mboxturbo::MessageBody),
             item!(MessageHeaders, ::mboxturbo::MessageHeaders),
+            item!(MimePart<'static>, ::mboxturbo::MimePart<'static>),
+            item!(MimePartKind, ::mboxturbo::MimePartKind),
+            item!(MimeSection, ::mboxturbo::MimeSection),
+            item!(MimeSectionError, ::mboxturbo::MimeSectionError),
             item!(Timestamp, ::mboxturbo::Timestamp),
         ]
     }

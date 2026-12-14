@@ -18,7 +18,7 @@ pub use self::selection::Selection;
 use self::stability::Stability;
 use crate::error::MboxTurboError;
 use crate::index::{BlockSize, Cursor, Fingerprint, MessageIndex, MessageIndexView};
-use crate::mapped_file::{Advice, MappedFile};
+use crate::mapped_file::{Advice, FileSpan, MappedFile};
 use crate::message::MboxMessage;
 #[cfg(unix)]
 use crate::sigbus;
@@ -402,14 +402,30 @@ impl Mailbox {
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
     pub fn message(&self, position: usize) -> Option<MboxMessage<'_>> {
-        self.raw(position)
-            .map(|raw| MboxMessage::new(position, raw))
+        self.span_at(position)
+            .map(|span| MboxMessage::new(position, span))
     }
 
     /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
     #[must_use]
     pub const fn message_index(&self) -> MessageIndexView<'_> {
         MessageIndexView::new(&self.index, &self.contents)
+    }
+
+    /// Every message in file order, each with its position, parsed lazily as
+    /// [`Mailbox::message`] does.
+    ///
+    /// A walk decodes each index block once, where a [`Mailbox::message`] call per position
+    /// looks the position up each time. A block that fails its checks is rebuilt during the walk
+    /// and no message is lost. A position for which [`Mailbox::message`] answers `None` is
+    /// skipped, so the iterator is not an `ExactSizeIterator`; use [`Mailbox::len`] for the
+    /// number of positions.
+    pub fn messages(&self) -> impl DoubleEndedIterator<Item = MboxMessage<'_>> {
+        let mut walk = Walk::new(self.message_index().cursor());
+        (0..self.len()).filter_map(move |position| {
+            let span = self.walked_span(&mut walk, position)?;
+            Some(MboxMessage::new(position, self.contents.span(span)?))
+        })
     }
 
     #[inline]
@@ -521,7 +537,7 @@ impl Mailbox {
     /// Raw bytes of the message at `position`, including its `From ` separator line.
     #[must_use]
     pub fn raw(&self, position: usize) -> Option<&[u8]> {
-        Some(self.contents.span(self.checked_span(position)?)?.bytes())
+        self.span_at(position).map(|span| span.bytes())
     }
 
     // The checks bracket every read of mapped bytes, so a read that overlapped a change to the
@@ -551,6 +567,11 @@ impl Mailbox {
     }
 
     #[inline]
+    pub(crate) fn span_at(&self, position: usize) -> Option<FileSpan<'_>> {
+        self.contents.span(self.checked_span(position)?)
+    }
+
+    #[inline]
     fn trusted(&self, span: Range<usize>, checked: Option<&Range<usize>>) -> Option<Range<usize>> {
         (self.check == BoundaryCheck::Trusted || self.on_boundaries(&span, checked)).then_some(span)
     }
@@ -572,12 +593,18 @@ impl Mailbox {
 
     #[inline]
     fn walk_row(&self, walk: &mut Walk<'_>, position: usize) -> (Range<usize>, &[u8]) {
+        let span = self.walked_span(walk, position);
+        self.bounded(span)
+    }
+
+    #[inline]
+    fn walked_span(&self, walk: &mut Walk<'_>, position: usize) -> Option<Range<usize>> {
         let span = walk.cursor.span(position).and_then(|inside| {
             self.trusted(inside, walk.checked.as_ref())
                 .or_else(|| self.rebuilt(position))
         });
         walk.checked = span.as_ref().and_then(|inside| self.as_checked(inside));
-        self.bounded(span)
+        span
     }
 }
 
@@ -795,6 +822,28 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     #[test]
     fn one_iter_pass_decodes_each_block_once() {
         let messages = 600_usize;
+        let (_file, mailbox) = numbered_mailbox(messages);
+        assert_eq!(mailbox.iter().count(), messages, "one item per message");
+        assert_eq!(
+            mailbox.message_index().decoded_blocks(),
+            messages.div_ceil(BlockSize::default().entries()),
+            "a cursor pass decodes each block's starts once, not once per message"
+        );
+    }
+
+    #[test]
+    fn one_messages_pass_decodes_each_block_once() {
+        let messages = 600_usize;
+        let (_file, mailbox) = numbered_mailbox(messages);
+        assert_eq!(mailbox.messages().count(), messages, "one item per message");
+        assert_eq!(
+            mailbox.message_index().decoded_blocks(),
+            messages.div_ceil(BlockSize::default().entries()),
+            "a walk decodes each block's starts once, not once per message"
+        );
+    }
+
+    fn numbered_mailbox(messages: usize) -> (NamedTempFile, Mailbox) {
         let mut file = NamedTempFile::new().expect("temp file is created");
         for number in 0..messages {
             write!(
@@ -804,11 +853,45 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             .expect("fixture message is written");
         }
         let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
-        assert_eq!(mailbox.iter().count(), messages, "one item per message");
+        (file, mailbox)
+    }
+
+    #[test]
+    fn one_reversed_messages_pass_decodes_each_block_once() {
+        let messages = 600_usize;
+        let (_file, mailbox) = numbered_mailbox(messages);
+        assert_eq!(
+            mailbox.messages().rev().count(),
+            messages,
+            "one item per message"
+        );
         assert_eq!(
             mailbox.message_index().decoded_blocks(),
             messages.div_ceil(BlockSize::default().entries()),
-            "a cursor pass decodes each block's starts once, not once per message"
+            "a backward walk decodes each block's starts once, not once per message"
+        );
+    }
+
+    #[test]
+    fn a_walk_from_both_ends_decodes_each_block_once() {
+        let messages = 600_usize;
+        let (_file, mailbox) = numbered_mailbox(messages);
+        let mut walk = mailbox.messages();
+        let mut seen = 0_usize;
+        while walk.next().is_some() {
+            seen += 1;
+            if walk.next_back().is_some() {
+                seen += 1;
+            }
+        }
+        assert_eq!(
+            seen, messages,
+            "the two ends meet with one item per message"
+        );
+        assert_eq!(
+            mailbox.message_index().decoded_blocks(),
+            messages.div_ceil(BlockSize::default().entries()),
+            "a walk from both ends decodes each block's starts once"
         );
     }
 }

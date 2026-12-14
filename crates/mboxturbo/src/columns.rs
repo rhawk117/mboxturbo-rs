@@ -641,7 +641,9 @@ const fn utf8() -> DataType {
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, NAMED};
+    use arrow_schema::{DataType, Field, TimeUnit};
+
+    use super::{Column, HeaderReading, NAMED};
 
     static NON_HEADER: [Column; 40] = [
         Column::ArcSets,
@@ -705,6 +707,43 @@ mod tests {
                 ),
                 "{column:?} resolves to its own row, not the header row"
             );
+        }
+    }
+
+    const fn pinned_reading_type(reading: HeaderReading) -> fn() -> DataType {
+        // A new reading also needs its entry in the list of
+        // every_header_reading_keeps_its_arrow_type_and_name and in HEADERS of
+        // tests/column_schema.rs; the compiler checks neither.
+        match reading {
+            HeaderReading::Addresses => {
+                || DataType::List(Field::new("item", DataType::Utf8, true).into())
+            },
+            HeaderReading::Date => {
+                || DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
+            },
+            HeaderReading::MessageId | HeaderReading::Text => || DataType::Utf8,
+            HeaderReading::UtcOffset => || DataType::Int32,
+        }
+    }
+
+    #[test]
+    fn every_header_reading_keeps_its_arrow_type_and_name() {
+        for reading in [
+            HeaderReading::Addresses,
+            HeaderReading::Date,
+            HeaderReading::MessageId,
+            HeaderReading::Text,
+            HeaderReading::UtcOffset,
+        ] {
+            let name = format!("header:X-Tag:{}", reading.name());
+            let column = Column::from_name(&name)
+                .unwrap_or_else(|| panic!("{name} parses back to a column"));
+            assert_eq!(
+                column.data_type(),
+                pinned_reading_type(reading)(),
+                "the Arrow type of {reading:?} changed; extend HEADERS in tests/column_schema.rs"
+            );
+            assert_eq!(column.name(), name, "name of {reading:?} round-trips");
         }
     }
 

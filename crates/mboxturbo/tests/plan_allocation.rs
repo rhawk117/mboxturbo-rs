@@ -241,6 +241,10 @@ mod plan_allocation {
 
     impl MeteredPool {
         fn new(threads: usize) -> Self {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the start handler needs a 'static meter; the test process ends soon"
+            )]
             let meter: &'static Meter = Box::leak(Box::default());
             let pool = ThreadPoolBuilder::new()
                 .num_threads(threads)
