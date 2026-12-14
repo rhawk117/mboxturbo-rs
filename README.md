@@ -236,8 +236,8 @@ By default an opened mailbox checks each span its index stores against the mappe
 |---|---|---|---|
 | Build index | 3.94 s | 0.18 s | 22x |
 | Open with a saved index | unvalidated import | < 1 ms, validated | |
-| Iterate raw bytes | 0.94 s | 0.25 s | 3.8x |
-| 10k random reads | 0.100 s | 0.066 s | 1.5x |
+
+What reading costs is in the table of microseconds per message under the Python section.
 
 The index scan runs at about 18 GB/s on two threads from a warm cache. Cold, a buffered `read()` scan beat mmap by about 38% in testing; the mmap path is kept because it is about 80% faster warm and a saved index skips the scan entirely.
 
