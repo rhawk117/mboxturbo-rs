@@ -114,7 +114,7 @@ inner\n";
     const MAX_RATIO: u128 = 8;
     const RUNS: usize = 15;
 
-    /// Timings share the machine, so one test at a time runs its measurements.
+    // Timings share the machine, so one test at a time runs its measurements.
     static TIMING: Mutex<()> = Mutex::new(());
 
     #[expect(

@@ -5,10 +5,9 @@ use std::ops::Range;
 use mail_parser::Source;
 
 use crate::mapped_file::FileSpan;
-use crate::message::fields::strip_separator;
+use crate::message::fields::separator_len;
 
-/// How the parser's offsets map onto the entry's raw bytes: the parser saw the bytes after the
-/// separator line, the entry keeps the line.
+// The parser saw the message's bytes after the separator line, but the message keeps the line.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
     len: usize,
@@ -32,7 +31,7 @@ impl Layout {
     pub(crate) fn new(raw: &[u8]) -> Self {
         Self {
             len: raw.len(),
-            shift: raw.len().saturating_sub(strip_separator(raw).len()),
+            shift: separator_len(raw),
         }
     }
 }

@@ -265,8 +265,7 @@ fn read_fields(mail: &Mail<'_>) -> (Box<str>, Box<[Field]>) {
         let start = text.len();
         text.push_str(header.raw_name());
         let split = text.len();
-        let raw = String::from_utf8_lossy(fields::strip_line_break(header.raw_value()));
-        text.push_str(&fields::unfold(raw));
+        text.push_str(&fields::header_value(&header));
         spans.push(Field {
             end: text.len(),
             split,

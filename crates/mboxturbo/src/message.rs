@@ -21,7 +21,7 @@ use mail_parser::MessagePart;
 )]
 pub use self::embedded_message::EmbeddedMessage;
 pub use self::entry::{EntryAttachment, MboxEntry, MessageBody, MessageHeaders};
-use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
+use self::fields::{FULL_PARSER, Mail, contain_parser_panic, separator_len, strip_separator};
 pub use self::from_line::FromLine;
 pub use self::header_block::{HeaderBlock, HeaderField};
 use self::layout::Placement;
@@ -166,12 +166,7 @@ impl<'mailbox> MboxMessage<'mailbox> {
     )]
     #[must_use]
     pub fn from_line(&self) -> Option<FromLine<'mailbox>> {
-        let line_len = self
-            .span
-            .bytes()
-            .len()
-            .saturating_sub(self.stripped().len());
-        let line = self.span.slice(0..line_len)?;
+        let line = self.span.slice(0..separator_len(self.span.bytes()))?;
         FromLine::new(line.bytes(), Some(line))
     }
 

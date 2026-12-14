@@ -2,9 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use crate::mapped_file::FileSpan;
-use crate::message::fields::strip_line_break;
-
-const MARKER: &[u8] = b"From ";
+use crate::message::fields::{SEPARATOR, strip_line_break};
 
 type Split<'bytes> = (&'bytes [u8], &'bytes [u8]);
 
@@ -43,7 +41,7 @@ impl<'mail> FromLine<'mail> {
 
     pub(crate) fn new(line: &'mail [u8], span: Option<FileSpan<'mail>>) -> Option<Self> {
         let text = line.strip_prefix(b">").unwrap_or(line);
-        let rest = strip_line_break(text.strip_prefix(MARKER)?);
+        let rest = strip_line_break(text.strip_prefix(SEPARATOR)?);
         let (sender, date) = split_sender(rest);
         Some(Self {
             date: date.trim_ascii(),

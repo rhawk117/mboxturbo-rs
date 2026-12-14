@@ -12,7 +12,7 @@ use crate::message::{Address, Attachment, Timestamp, full_media_type};
 pub(crate) static FULL_PARSER: LazyLock<MessageParser> =
     LazyLock::new(|| builtin_table_with_raw_received(MessageParser::new()));
 
-const SEPARATOR: &[u8] = b"From ";
+pub(crate) const SEPARATOR: &[u8] = b"From ";
 
 const DATE_NAME: &str = "date";
 
@@ -36,15 +36,15 @@ pub(crate) fn contain_parser_panic<Parsed>(
     catch_unwind(AssertUnwindSafe(parse)).ok().flatten()
 }
 
-pub(crate) fn strip_separator(bytes: &[u8]) -> &[u8] {
+pub(crate) fn separator_len(bytes: &[u8]) -> usize {
     if !bytes.starts_with(SEPARATOR) {
-        return bytes;
+        return 0;
     }
-    let Some(from_newline) = memchr::memchr(b'\n', bytes).and_then(|newline| bytes.get(newline..))
-    else {
-        return &[];
-    };
-    from_newline.get(1..).unwrap_or(&[])
+    memchr::memchr(b'\n', bytes).map_or(bytes.len(), |newline| newline.saturating_add(1))
+}
+
+pub(crate) fn strip_separator(bytes: &[u8]) -> &[u8] {
+    bytes.get(separator_len(bytes)..).unwrap_or(&[])
 }
 
 pub(crate) fn addresses(field: Option<AddressList<'_>>) -> impl Iterator<Item = Address<'_>> {
@@ -210,7 +210,7 @@ pub(crate) fn attachment_bytes<'mail>(part: &MessagePart<'mail>) -> Cow<'mail, [
         .map_or_else(|| part.decoded(), |nested| Cow::Borrowed(nested.raw()))
 }
 
-pub(crate) fn unfold(text: Cow<'_, str>) -> Cow<'_, str> {
+pub(super) fn unfold(text: Cow<'_, str>) -> Cow<'_, str> {
     if text.contains(['\r', '\n']) {
         let mut joined = text.lines().collect::<String>();
         trim_in_place(&mut joined);
