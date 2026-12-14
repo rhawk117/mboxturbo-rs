@@ -37,7 +37,6 @@ impl Layout {
     }
 }
 
-/// A message's place in the mbox file together with the buffer the parser's offsets index.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Placement<'mail> {
     layout: Layout,
@@ -51,12 +50,20 @@ impl<'mail> Placement<'mail> {
         self.message.slice(stored)
     }
 
+    pub(crate) const fn message_bytes(&self) -> &'mail [u8] {
+        self.message.bytes()
+    }
+
     pub(crate) fn new(message: FileSpan<'mail>, source: Source) -> Self {
         Self {
             layout: Layout::new(message.bytes()),
             message,
             source,
         }
+    }
+
+    pub(crate) const fn with_source(self, source: Source) -> Self {
+        Self { source, ..self }
     }
 }
 

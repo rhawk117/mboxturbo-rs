@@ -2,7 +2,7 @@
 
 use mboxturbo::message::{
     Address, Attachment, EntryAttachment, FileSpan, FromLine, HeaderBlock, HeaderField, MboxEntry,
-    MboxMessage, MessageBody, MessageHeaders, Timestamp,
+    MboxMessage, MessageBody, MessageHeaders, MimePart, MimePartKind, Timestamp,
 };
 use mboxturbo::narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 use mboxturbo::pipeline::{Column, Compression, HeaderReading, OwnedRecordBatchReader, Pipeline};
@@ -57,6 +57,8 @@ mod tests {
             item!(MboxMessage<'static>, ::mboxturbo::MboxMessage<'static>),
             item!(MessageBody, ::mboxturbo::MessageBody),
             item!(MessageHeaders, ::mboxturbo::MessageHeaders),
+            item!(MimePart<'static>, ::mboxturbo::MimePart<'static>),
+            item!(MimePartKind, ::mboxturbo::MimePartKind),
             item!(Timestamp, ::mboxturbo::Timestamp),
         ]
     }

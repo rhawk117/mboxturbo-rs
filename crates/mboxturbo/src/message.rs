@@ -5,6 +5,7 @@ pub(crate) mod fields;
 mod from_line;
 mod header_block;
 pub(crate) mod layout;
+mod mime_part;
 pub(crate) mod record;
 
 use std::borrow::Cow;
@@ -17,6 +18,7 @@ use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 pub use self::from_line::FromLine;
 pub use self::header_block::{HeaderBlock, HeaderField};
 use self::layout::Placement;
+pub use self::mime_part::{MimePart, MimePartKind};
 pub use crate::mapped_file::FileSpan;
 
 /// A mailbox address as written in a header: either part may be missing.
@@ -205,6 +207,15 @@ impl<'mailbox> MboxMessage<'mailbox> {
     #[must_use]
     pub fn message_id(&self) -> Option<&str> {
         self.head()?.message_id()
+    }
+
+    /// Every MIME part: the root first, then the others in document order, the parts of embedded
+    /// messages included, each once. A container comes before its children. Reading it parses
+    /// the whole message; it yields nothing when the parser finds no message.
+    pub fn mime_parts(&self) -> impl Iterator<Item = MimePart<'_>> {
+        self.whole()
+            .into_iter()
+            .flat_map(|mail| MimePart::all(mail, Placement::new(self.span, mail.root().source())))
     }
 
     pub(crate) const fn new(position: usize, span: FileSpan<'mailbox>) -> Self {
