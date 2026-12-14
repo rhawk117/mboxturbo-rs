@@ -822,15 +822,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     #[test]
     fn one_iter_pass_decodes_each_block_once() {
         let messages = 600_usize;
-        let mut file = NamedTempFile::new().expect("temp file is created");
-        for number in 0..messages {
-            write!(
-                file,
-                "From a@x Mon Jan  1 00:00:00 2024\nSubject: {number}\n\nbody\n"
-            )
-            .expect("fixture message is written");
-        }
-        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
+        let (_file, mailbox) = numbered_mailbox(messages);
         assert_eq!(mailbox.iter().count(), messages, "one item per message");
         assert_eq!(
             mailbox.message_index().decoded_blocks(),
@@ -842,15 +834,7 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
     #[test]
     fn one_messages_pass_decodes_each_block_once() {
         let messages = 600_usize;
-        let mut file = NamedTempFile::new().expect("temp file is created");
-        for number in 0..messages {
-            write!(
-                file,
-                "From a@x Mon Jan  1 00:00:00 2024\nSubject: {number}\n\nbody\n"
-            )
-            .expect("fixture message is written");
-        }
-        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
+        let (_file, mailbox) = numbered_mailbox(messages);
         assert_eq!(mailbox.messages().count(), messages, "one item per message");
         assert_eq!(
             mailbox.message_index().decoded_blocks(),

@@ -1,15 +1,18 @@
 //! The views of one message and the span they count from.
 
+#[path = "common/fixture_mailbox.rs"]
+mod fixture_mailbox;
+
 #[cfg(test)]
 mod anatomy {
     use std::borrow::Cow;
     use std::fs;
-    use std::path::Path;
 
     use mboxturbo::{
-        ContentDisposition, FileSpan, Mailbox, MboxEntry, MboxMessage, MboxTurboError, MimePart,
-        MimePartKind,
+        ContentDisposition, FileSpan, Mailbox, MboxEntry, MboxMessage, MimePart, MimePartKind,
     };
+
+    use crate::fixture_mailbox::{FIXTURE_FILE, mailbox_of};
 
     const MBOX: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\nSubject: one\n\nfirst\n\
     From b@example.com Tue Jan  2 00:00:00 2024\nSubject: two\n\nsecond body\n\
@@ -301,32 +304,14 @@ Content-Type: text/plain\n\
         sender: String,
     }
 
-    #[expect(
-        unsafe_code,
-        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
-    )]
-    #[expect(
-        clippy::result_large_err,
-        reason = "the helper forwards the open error unchanged"
-    )]
-    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
-        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
-        unsafe { Mailbox::open(path) }
-    }
-
     fn fixture() -> (tempfile::TempDir, Mailbox) {
-        let directory = tempfile::tempdir().expect("temp directory is created");
-        let path = directory.path().join("anatomy.mbox");
-        fs::write(&path, MBOX).expect("fixture mbox is written");
-        let mailbox = open_mailbox(&path).expect("fixture mbox opens");
-        (directory, mailbox)
+        mailbox_of(MBOX)
     }
 
     #[test]
     fn the_span_bytes_equal_the_same_range_of_the_file_for_first_middle_and_last() {
         let (directory, mailbox) = fixture();
-        let on_disk =
-            fs::read(directory.path().join("anatomy.mbox")).expect("fixture mbox is read");
+        let on_disk = fs::read(directory.path().join(FIXTURE_FILE)).expect("fixture mbox is read");
         for position in [0, 1, mailbox.len() - 1] {
             let span = mailbox
                 .message(position)
@@ -367,10 +352,7 @@ Content-Type: text/plain\n\
     }
 
     fn from_line_of(mbox: &[u8]) -> Read {
-        let directory = tempfile::tempdir().expect("temp directory is created");
-        let path = directory.path().join("from.mbox");
-        fs::write(&path, mbox).expect("fixture mbox is written");
-        let mailbox = open_mailbox(&path).expect("fixture mbox opens");
+        let (_directory, mailbox) = mailbox_of(mbox);
         let line = mailbox
             .message(0)
             .expect("the fixture holds a message")
@@ -474,8 +456,7 @@ Content-Type: text/plain\n\
     #[test]
     fn a_span_stays_usable_after_its_message_is_dropped() {
         let (directory, mailbox) = fixture();
-        let on_disk =
-            fs::read(directory.path().join("anatomy.mbox")).expect("fixture mbox is read");
+        let on_disk = fs::read(directory.path().join(FIXTURE_FILE)).expect("fixture mbox is read");
         let message = mailbox.message(1).expect("the middle message exists");
         let span = message.span();
         drop(message);
@@ -489,14 +470,6 @@ Content-Type: text/plain\n\
             span.bytes().len(),
             "the span still knows its range"
         );
-    }
-
-    fn mailbox_of(mbox: &[u8]) -> (tempfile::TempDir, Mailbox) {
-        let directory = tempfile::tempdir().expect("temp directory is created");
-        let path = directory.path().join("block.mbox");
-        fs::write(&path, mbox).expect("fixture mbox is written");
-        let mailbox = open_mailbox(&path).expect("fixture mbox opens");
-        (directory, mailbox)
     }
 
     fn field_bytes(mbox: &[u8]) -> Vec<(String, Vec<u8>)> {
@@ -726,7 +699,7 @@ Content-Type: text/plain\n\
 
     fn with_message<T>(mbox: &[u8], read: impl FnOnce(&MboxMessage<'_>, &[u8]) -> T) -> T {
         let (directory, mailbox) = mailbox_of(mbox);
-        let on_disk = fs::read(directory.path().join("block.mbox")).expect("fixture mbox is read");
+        let on_disk = fs::read(directory.path().join(FIXTURE_FILE)).expect("fixture mbox is read");
         let message = mailbox.message(0).expect("the fixture holds a message");
         read(&message, &on_disk)
     }

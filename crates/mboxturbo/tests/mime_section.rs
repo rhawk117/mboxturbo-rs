@@ -1,16 +1,19 @@
 //! IMAP section numbers: what a walk prints, what parses back, and what the lookup finds.
 
+#[path = "common/fixture_mailbox.rs"]
+mod fixture_mailbox;
+
 #[cfg(test)]
 mod mime_section {
-    use std::fs;
     use std::hint::black_box;
     use std::iter::repeat_with;
-    use std::path::Path;
     use std::sync::{Mutex, PoisonError};
     use std::time::Instant;
 
-    use mboxturbo::{Mailbox, MboxMessage, MboxTurboError, MimeSection, MimeSectionError};
+    use mboxturbo::{MboxMessage, MimeSection, MimeSectionError};
     use proptest::prelude::*;
+
+    use crate::fixture_mailbox::mailbox_of;
 
     const RFC_TREE: &str = "From a Mon Jan  1 00:00:00 2024\n\
 Content-Type: multipart/mixed; boundary=\"one\"\n\
@@ -116,27 +119,6 @@ inner\n";
 
     // Timings share the machine, so one test at a time runs its measurements.
     static TIMING: Mutex<()> = Mutex::new(());
-
-    #[expect(
-        unsafe_code,
-        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
-    )]
-    #[expect(
-        clippy::result_large_err,
-        reason = "the helper forwards the open error unchanged"
-    )]
-    fn open_mailbox(path: &Path) -> Result<Mailbox, MboxTurboError> {
-        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
-        unsafe { Mailbox::open(path) }
-    }
-
-    fn mailbox_of(mbox: &str) -> (tempfile::TempDir, Mailbox) {
-        let directory = tempfile::tempdir().expect("temp directory is created");
-        let path = directory.path().join("sections.mbox");
-        fs::write(&path, mbox).expect("fixture mbox is written");
-        let mailbox = open_mailbox(&path).expect("fixture mbox opens");
-        (directory, mailbox)
-    }
 
     fn large(child: &str, children: usize) -> String {
         format!("{LARGE_ROOT}{}--B--\n", child.repeat(children))

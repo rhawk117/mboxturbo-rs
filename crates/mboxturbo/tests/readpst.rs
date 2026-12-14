@@ -1,17 +1,18 @@
 //! The shape of a readpst message, and how the pinned mail-parser reads its embedded message.
 
+#[path = "common/fixture_mailbox.rs"]
+mod fixture_mailbox;
+
 #[cfg(test)]
 mod readpst {
     use std::borrow::Cow;
-    use std::fs;
-    use std::path::Path;
 
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use mail_parser::{Message, MessageParser, MessageRef, PartKind};
-    use mboxturbo::{
-        EmbeddedMessage, FileSpan, Mailbox, MboxMessage, MboxTurboError, MimePart, MimePartKind,
-    };
+    use mboxturbo::{EmbeddedMessage, FileSpan, Mailbox, MboxMessage, MimePart, MimePartKind};
+
+    use crate::fixture_mailbox::mailbox_of;
 
     const OUTER_BOUNDARY: &str = "--boundary-LibPST-iamunique-1804289383_-_-";
     const INNER_BOUNDARY: &str = "--boundary-LibPST-iamunique-846930886_-_-";
@@ -104,10 +105,7 @@ MIME-Version: 1.0\nContent-Type: multipart/mixed;\n\tboundary=\"{boundary}\"\n\n
 
     #[test]
     fn the_fixture_is_one_message_in_a_mailbox() {
-        let directory = tempfile::tempdir().expect("a temporary directory is created");
-        let path = directory.path().join("readpst.mbox");
-        fs::write(&path, fixture(FROM_WITH_COLONS)).expect("the fixture is written");
-        let mailbox = open_mailbox(&path).expect("the fixture mbox opens");
+        let (_directory, mailbox) = mailbox_of(fixture(FROM_WITH_COLONS));
         assert_eq!(
             mailbox.len(),
             1,
@@ -187,14 +185,6 @@ MIME-Version: 1.0\nContent-Type: multipart/mixed;\n\tboundary=\"{boundary}\"\n\n
         );
     }
 
-    fn mailbox_of(text: &str) -> (tempfile::TempDir, Mailbox) {
-        let directory = tempfile::tempdir().expect("a temporary directory is created");
-        let path = directory.path().join("readpst.mbox");
-        fs::write(&path, text).expect("the fixture is written");
-        let mailbox = open_mailbox(&path).expect("the fixture mbox opens");
-        (directory, mailbox)
-    }
-
     fn only_message(mailbox: &Mailbox) -> MboxMessage<'_> {
         mailbox.message(0).expect("the fixture holds one message")
     }
@@ -225,7 +215,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
     #[test]
     fn both_readpst_variants_report_the_sender_and_date_of_the_from_line() {
         for (line, date) in VARIANTS {
-            let (_directory, mailbox) = mailbox_of(&fixture(line));
+            let (_directory, mailbox) = mailbox_of(fixture(line));
             let message = only_message(&mailbox);
             let from_line = embedded_in(&message)
                 .from_line()
@@ -246,7 +236,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
     #[test]
     fn the_header_block_starts_at_the_first_real_header_right_after_the_from_line() {
         for (line, _) in VARIANTS {
-            let (_directory, mailbox) = mailbox_of(&fixture(line));
+            let (_directory, mailbox) = mailbox_of(fixture(line));
             let message = only_message(&mailbox);
             let embedded = embedded_in(&message);
             let block = embedded.header_block();
@@ -305,7 +295,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
     #[test]
     fn no_part_lists_a_field_whose_name_starts_with_a_quote_marker() {
         for (line, _) in VARIANTS {
-            let (_directory, mailbox) = mailbox_of(&fixture(line));
+            let (_directory, mailbox) = mailbox_of(fixture(line));
             let message = only_message(&mailbox);
             let embedded = embedded_in(&message);
             for part in message.mime_parts().chain(embedded.mime_parts()) {
@@ -324,7 +314,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
 
     #[test]
     fn the_root_part_of_the_embedded_message_agrees_with_the_embedded_message() {
-        let (_directory, mailbox) = mailbox_of(&fixture(FROM_WITH_COLONS));
+        let (_directory, mailbox) = mailbox_of(fixture(FROM_WITH_COLONS));
         let message = only_message(&mailbox);
         let embedded = embedded_in(&message);
         let root = embedded
@@ -373,7 +363,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
 
     #[test]
     fn a_from_header_with_a_space_before_its_colon_is_not_taken_for_a_from_line() {
-        let (_directory, mailbox) = mailbox_of(&encoded_fixture("From : bob@example.com"));
+        let (_directory, mailbox) = mailbox_of(encoded_fixture("From : bob@example.com"));
         let message = only_message(&mailbox);
         let embedded = embedded_in(&message);
         assert!(
@@ -423,7 +413,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
     #[test]
     fn a_base64_embedded_message_reports_its_from_line_without_a_span() {
         for (line, date) in VARIANTS {
-            let (_directory, mailbox) = mailbox_of(&encoded_fixture(line));
+            let (_directory, mailbox) = mailbox_of(encoded_fixture(line));
             let message = only_message(&mailbox);
             let embedded = embedded_in(&message);
             let from_line = embedded
@@ -447,7 +437,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
     #[test]
     fn a_base64_embedded_message_keeps_the_from_line_in_the_attachment_data() {
         for (line, _) in VARIANTS {
-            let (_directory, mailbox) = mailbox_of(&encoded_fixture(line));
+            let (_directory, mailbox) = mailbox_of(encoded_fixture(line));
             let message = only_message(&mailbox);
             let holder = message
                 .mime_parts()
@@ -470,7 +460,7 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n{encoded}\n--
 
     #[test]
     fn the_data_and_body_span_of_the_holding_part_keep_the_from_line() {
-        let (_directory, mailbox) = mailbox_of(&fixture(FROM_WITH_COLONS));
+        let (_directory, mailbox) = mailbox_of(fixture(FROM_WITH_COLONS));
         let message = only_message(&mailbox);
         let holder = message
             .mime_parts()
@@ -493,7 +483,7 @@ line break stays because the parser drops only the one before the closing bounda
 
     #[test]
     fn the_embedded_parts_are_the_tail_of_the_message_parts_they_cover() {
-        let (_directory, mailbox) = mailbox_of(&fixture(FROM_WITH_COLONS));
+        let (_directory, mailbox) = mailbox_of(fixture(FROM_WITH_COLONS));
         let message = only_message(&mailbox);
         let all: Vec<MimePart<'_>> = message.mime_parts().collect();
         let own: Vec<MimePart<'_>> = embedded_in(&message).mime_parts().collect();
@@ -564,7 +554,7 @@ line break stays because the parser drops only the one before the closing bounda
 
     #[test]
     fn only_a_message_part_has_an_embedded_message() {
-        let (_directory, mailbox) = mailbox_of(&fixture(FROM_WITH_COLONS));
+        let (_directory, mailbox) = mailbox_of(fixture(FROM_WITH_COLONS));
         let message = only_message(&mailbox);
         let embedded = embedded_in(&message);
         for part in message.mime_parts().chain(embedded.mime_parts()) {
@@ -587,7 +577,7 @@ line break stays because the parser drops only the one before the closing bounda
 
     #[test]
     fn the_outermost_header_block_still_equals_the_header_values_of_the_message() {
-        let (_directory, mailbox) = mailbox_of(&fixture(FROM_WITH_COLONS));
+        let (_directory, mailbox) = mailbox_of(fixture(FROM_WITH_COLONS));
         let message = only_message(&mailbox);
         let block = message.header_block().expect("the fixture parses");
         for field in block.fields() {
@@ -603,18 +593,5 @@ line break stays because the parser drops only the one before the closing bounda
             message.from_line().is_some() && block.fields().count() == 9,
             "the outer block keeps all its nine fields"
         );
-    }
-
-    #[expect(
-        unsafe_code,
-        reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
-    )]
-    #[expect(
-        clippy::result_large_err,
-        reason = "the helper forwards the open error unchanged"
-    )]
-    fn open_mailbox(path: impl AsRef<Path>) -> Result<Mailbox, MboxTurboError> {
-        // SAFETY: the test's temporary mbox is not written or truncated while the mailbox lives.
-        unsafe { Mailbox::open(path) }
     }
 }
