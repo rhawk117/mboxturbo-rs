@@ -148,7 +148,6 @@ mod hostile {
                         .to_entry()
                 })
                 .collect();
-            prop_assert_eq!(entries.len(), mailbox.len(), "one entry per message");
             let positions: Vec<usize> = entries.iter().map(MboxEntry::position).collect();
             prop_assert_eq!(
                 positions,

@@ -39,9 +39,11 @@ def only_entry(mailbox: Mailbox) -> MboxEntry:
     return next(iter(mailbox.entries()))
 
 
-def expected_header_row(entry: MboxEntry, offset: int) -> dict[str, object]:
+def expected_header_row(
+    entry: MboxEntry, position: int, offset: int
+) -> dict[str, object]:
     return {
-        'position': entry.position,
+        'position': position,
         'offset': offset,
         'size': len(entry.raw_bytes),
         'subject': entry.headers.subject,
@@ -92,8 +94,8 @@ class TestSelection:
         offsets = [0, *(len(draft.render()) for draft in drafts)]
         starts = [sum(offsets[: index + 1]) for index in range(len(drafts))]
         expected = [
-            expected_header_row(entry, starts[entry.position])
-            for entry in mailbox.entries()
+            expected_header_row(entry, position, starts[position])
+            for position, entry in enumerate(mailbox.entries())
         ]
         assert pa.table(mailbox.select(*self.HEADER_SELECTORS)).to_pylist() == expected
 

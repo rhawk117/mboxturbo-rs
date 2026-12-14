@@ -55,7 +55,7 @@ class TestHeaders:
         b'From jane@example.com Mon Jan  1 00:00:00 2024\n'
         b'From: Jane Doe <jane@example.com>\n'
         b'To: a@example.org, B <b@example.org>\n'
-        b'Cc: c@example.org\n'
+        b'Cc: Carl <c@example.org>\n'
         b'Subject: =?utf-8?q?caf=C3=A9?=\n'
         b'Date: Mon, 01 Jan 2024 00:00:00 -0500\n'
         b'Message-ID: <one@example.com>\n'
@@ -75,10 +75,11 @@ class TestHeaders:
 
     def test_addresses_keep_display_names(self, entry: MboxEntry) -> None:
         senders = [(address.name, address.email) for address in entry.headers.from_]
-        recipients = [address.email for address in entry.headers.to]
+        recipients = [(address.name, address.email) for address in entry.headers.to]
+        copied = [(address.name, address.email) for address in entry.headers.cc]
         assert senders == [('Jane Doe', 'jane@example.com')]
-        assert recipients == ['a@example.org', 'b@example.org']
-        assert len(entry.headers.cc) == 1
+        assert recipients == [(None, 'a@example.org'), ('B', 'b@example.org')]
+        assert copied == [('Carl', 'c@example.org')]
         assert (
             repr(entry.headers.from_[0])
             == "Address(name='Jane Doe', email='jane@example.com')"
