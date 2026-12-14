@@ -446,6 +446,25 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
     }
 
     #[test]
+    fn a_span_without_a_from_line_has_none() {
+        let (_directory, mailbox) = mailbox();
+        let span = mailbox.span_at(0).expect("the fixture holds one message");
+        let tail = span
+            .slice(1..span.bytes().len())
+            .expect("the tail is inside");
+        assert_eq!(
+            tail.bytes().get(..4),
+            Some(b"rom ".as_slice()),
+            "the stored bytes do not start with From "
+        );
+        let message = MboxMessage::new(0, tail);
+        assert!(
+            message.from_line().is_none(),
+            "a message stored without a From line reports none"
+        );
+    }
+
+    #[test]
     fn both_tiers_agree_on_header_fields() {
         let (_directory, mailbox) = mailbox();
         let headers_only = mailbox

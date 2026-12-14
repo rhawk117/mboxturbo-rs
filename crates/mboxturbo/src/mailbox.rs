@@ -858,4 +858,56 @@ From c@x Mon Jan  1 00:00:02 2024\nSubject: three\n\nthird\n";
             "a walk decodes each block's starts once, not once per message"
         );
     }
+
+    fn numbered_mailbox(messages: usize) -> (NamedTempFile, Mailbox) {
+        let mut file = NamedTempFile::new().expect("temp file is created");
+        for number in 0..messages {
+            write!(
+                file,
+                "From a@x Mon Jan  1 00:00:00 2024\nSubject: {number}\n\nbody\n"
+            )
+            .expect("fixture message is written");
+        }
+        let mailbox = test_open::open(file.path()).expect("fixture mbox opens");
+        (file, mailbox)
+    }
+
+    #[test]
+    fn one_reversed_messages_pass_decodes_each_block_once() {
+        let messages = 600_usize;
+        let (_file, mailbox) = numbered_mailbox(messages);
+        assert_eq!(
+            mailbox.messages().rev().count(),
+            messages,
+            "one item per message"
+        );
+        assert_eq!(
+            mailbox.message_index().decoded_blocks(),
+            messages.div_ceil(BlockSize::default().entries()),
+            "a backward walk decodes each block's starts once, not once per message"
+        );
+    }
+
+    #[test]
+    fn a_walk_from_both_ends_decodes_each_block_once() {
+        let messages = 600_usize;
+        let (_file, mailbox) = numbered_mailbox(messages);
+        let mut walk = mailbox.messages();
+        let mut seen = 0_usize;
+        while walk.next().is_some() {
+            seen += 1;
+            if walk.next_back().is_some() {
+                seen += 1;
+            }
+        }
+        assert_eq!(
+            seen, messages,
+            "the two ends meet with one item per message"
+        );
+        assert_eq!(
+            mailbox.message_index().decoded_blocks(),
+            messages.div_ceil(BlockSize::default().entries()),
+            "a walk from both ends decodes each block's starts once"
+        );
+    }
 }

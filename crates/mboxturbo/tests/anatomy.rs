@@ -473,14 +473,16 @@ Content-Type: text/plain\n\
 
     #[test]
     fn a_span_stays_usable_after_its_message_is_dropped() {
-        let (_directory, mailbox) = fixture();
+        let (directory, mailbox) = fixture();
+        let on_disk =
+            fs::read(directory.path().join("anatomy.mbox")).expect("fixture mbox is read");
         let message = mailbox.message(1).expect("the middle message exists");
         let span = message.span();
         drop(message);
         assert_eq!(
-            span.bytes().get(..5),
-            Some(b"From ".as_slice()),
-            "the span still reads the message's bytes"
+            Some(span.bytes()),
+            on_disk.get(span.range()),
+            "the span still reads all of the message's bytes"
         );
         assert_eq!(
             span.range().len(),
