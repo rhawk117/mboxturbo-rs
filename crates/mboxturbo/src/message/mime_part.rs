@@ -21,7 +21,8 @@ pub enum ContentDisposition<'mail> {
     Attachment,
     /// `inline`: meant to be rendered inside the message.
     Inline,
-    /// Any other value, spelled as written.
+    /// Any other value, given in lower case. The original spelling is in
+    /// `header_block().get("content-disposition")`.
     Other(&'mail str),
 }
 
@@ -169,6 +170,20 @@ impl<'mail> MimePart<'mail> {
         HeaderBlock::new(&self.part, self.placement)
     }
 
+    /// Whether the outermost message lists this part among its
+    /// [`inline_parts`](crate::MboxEntry::inline_parts): not a multipart, not text (HTML parts
+    /// count as text) and not an attachment, the rule behind the `inline_parts` column.
+    ///
+    /// This is not the header's own answer, which [`disposition`](Self::disposition) gives, and
+    /// it differs from [`EntryAttachment::is_inline`](crate::EntryAttachment::is_inline), which
+    /// answers the disposition question: a text part marked `inline` is not listed here. As for
+    /// [`is_attachment`](Self::is_attachment), a part inside an embedded message is judged
+    /// against that message's own lists.
+    #[must_use]
+    pub fn in_inline_parts(&self) -> bool {
+        is_inline_part(&self.part)
+    }
+
     /// Whether the message lists this part among its attachments.
     ///
     /// The answer is the parser's for the message the part is in: a part inside an embedded
@@ -178,19 +193,6 @@ impl<'mail> MimePart<'mail> {
     #[must_use]
     pub fn is_attachment(&self) -> bool {
         self.part.is_attachment()
-    }
-
-    /// Whether the outermost message lists this part among its
-    /// [`inline_parts`](crate::MboxEntry::inline_parts): not a multipart, not text and not an
-    /// attachment, the rule behind the `inline_parts` column.
-    ///
-    /// This is not the header's own answer, which [`disposition`](Self::disposition) gives: a
-    /// text part marked `inline` is not listed here. As for
-    /// [`is_attachment`](Self::is_attachment), a part inside an embedded message is judged
-    /// against that message's own lists.
-    #[must_use]
-    pub fn is_inline(&self) -> bool {
-        is_inline_part(&self.part)
     }
 
     fn is_message_root_multipart(&self) -> bool {
@@ -209,14 +211,16 @@ impl<'mail> MimePart<'mail> {
         }
     }
 
-    /// The subtype of `Content-Type`, such as `png`. `None` without the header or a subtype.
+    /// The subtype of `Content-Type` in lower case, such as `png`; the original spelling is in
+    /// `header_block().get("content-type")`. `None` without the header or a subtype.
     #[must_use]
     pub fn media_subtype(&self) -> Option<&'mail str> {
         let content_type = self.part.content_type()?;
         content_type.subtype()
     }
 
-    /// The top-level media type of `Content-Type`, such as `image`. `None` without the header.
+    /// The top-level media type of `Content-Type` in lower case, such as `image`; the original
+    /// spelling is in `header_block().get("content-type")`. `None` without the header.
     #[must_use]
     pub fn media_type(&self) -> Option<&'mail str> {
         self.part

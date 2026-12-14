@@ -506,7 +506,7 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
         }
         let not_listed = part.is_attachment()
             || matches!(part.kind(), MimePartKind::Multipart | MimePartKind::Text);
-        if part.is_inline() && not_listed {
+        if part.in_inline_parts() && not_listed {
             problems.push("an inline part is an attachment, a multipart or text".to_owned());
         }
         let _views = black_box((

@@ -231,7 +231,7 @@ Content-Disposition: INLINE\n\
 two\n\
 --mix\n\
 Content-Type: image/png\n\
-Content-Disposition: form-data\n\
+Content-Disposition: Form-DATA\n\
 \n\
 three\n\
 --mix\n\
@@ -951,7 +951,7 @@ break that precedes the next boundary line"
     }
 
     fn inline_rows<'mail>(parts: &[MimePart<'mail>]) -> Vec<InlineRow<'mail>> {
-        let inline = parts.iter().filter(|part| part.is_inline());
+        let inline = parts.iter().filter(|part| part.in_inline_parts());
         inline
             .map(|part| {
                 let full = part.media_type().zip(part.media_subtype());
@@ -999,7 +999,7 @@ break that precedes the next boundary line"
                 assert_eq!(
                     marked_inline,
                     listed_inline(&entry),
-                    "is_inline selects the inline parts"
+                    "in_inline_parts selects the inline parts"
                 );
             });
         }
@@ -1069,9 +1069,9 @@ break that precedes the next boundary line"
     }
 
     #[test]
-    fn is_inline_is_the_inline_parts_rule_and_not_the_disposition_header() {
+    fn in_inline_parts_is_the_inline_parts_rule_and_not_the_disposition_header() {
         parts_and_entry(DISPOSITIONS, |parts, _| {
-            let found: Vec<_> = parts.iter().map(MimePart::is_inline).collect();
+            let found: Vec<_> = parts.iter().map(MimePart::in_inline_parts).collect();
             assert_eq!(
                 found,
                 [false, false, true, true, true],
