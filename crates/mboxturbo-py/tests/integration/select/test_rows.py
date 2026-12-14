@@ -28,81 +28,11 @@ from mboxturbo import (
     TrustedRelays,
 )
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
+from mboxturbo.tests.mails import DAMAGED, PLAIN, RICH, SELECTORS, SEPARATOR
 from mboxturbo.tests.threads import Ticker
 
 pytestmark = pytest.mark.integration
 
-SEPARATOR = 'From a@example.com Mon Jan  1 00:00:00 2024\n'
-RICH = (
-    f'{SEPARATOR}'
-    'Return-Path: <a@example.com>\n'
-    'Received: from relay.example.org (relay.example.org [192.0.2.7]) by mx.example.org; '
-    'Mon, 01 Jan 2024 12:00:10 +1300\n'
-    'Authentication-Results: mx.example.org; dmarc=pass header.from=example.com; '
-    'spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com; '
-    'compauth=pass reason=100\n'
-    'Received-SPF: pass (mx.example.org: domain of a@example.com designates 192.0.2.7 as '
-    'permitted sender) receiver=mx.example.org; client-ip=192.0.2.7\n'
-    'ARC-Seal: i=1; a=rsa-sha256; d=example.org; s=arc; cv=none; b=c2VhbA==\n'
-    'ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=example.org; s=arc; '
-    'h=from:subject; bh=aGFzaA==; b=c2ln\n'
-    'ARC-Authentication-Results: i=1; mx.example.org; spf=pass '
-    'smtp.mailfrom=example.com\n'
-    'DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.com; s=sel; '
-    'h=from:to:subject; bh=aGFzaA==; b=c2ln\n'
-    'X-Microsoft-Antispam: BCL:0;\n'
-    'X-Forefront-Antispam-Report: CIP:192.0.2.7;CTRY:US;SFV:NSPM;SCL:1;SFS:(1);\n'
-    'Message-ID: <rich-1@example.com>\n'
-    'Date: Mon, 01 Jan 2024 12:00:00 +1300\n'
-    'From: Alice <a@example.com>\n'
-    'To: Bob <b@example.com>\n'
-    'Cc: Carol <c@example.com>\n'
-    'Reply-To: Dan <d@example.com>\n'
-    'Subject: rich café\n'
-    'X-Seen: Tue, 02 Jan 2024 00:00:00 +0100\n'
-    'MIME-Version: 1.0\n'
-    'Content-Type: multipart/mixed; boundary="M"\n'
-    '\n'
-    '--M\n'
-    'Content-Type: multipart/alternative; boundary="A"\n'
-    '\n'
-    '--A\n'
-    'Content-Type: text/plain\n'
-    '\n'
-    'plain text\n'
-    '--A\n'
-    'Content-Type: text/html\n'
-    '\n'
-    '<p>html text</p>\n'
-    '--A--\n'
-    '--M\n'
-    'Content-Type: application/octet-stream; name="x.bin"\n'
-    'Content-Disposition: attachment; filename="x.bin"\n'
-    'Content-Transfer-Encoding: base64\n'
-    '\n'
-    'AAEC\n'
-    '--M\n'
-    'Content-Type: image/png; name="logo.png"\n'
-    'Content-Disposition: inline; filename="logo.png"\n'
-    'Content-ID: <logo>\n'
-    'Content-Transfer-Encoding: base64\n'
-    '\n'
-    'AwQF\n'
-    '--M--\n'
-    '\n'
-)
-PLAIN = f'{SEPARATOR}From: a@example.com\nSubject: plain\n\nbody\n\n'
-DAMAGED = (
-    f'{SEPARATOR}'
-    'Subject\n'
-    'Date: not a date\n'
-    'Content-Type: multipart/mixed; boundary="Z"\n'
-    '\n'
-    '--Z\n'
-    'Content-Type: text/plain; charset=utf-8\n'
-    '\n'
-    'cut off\n\n'
-)
 UNREADABLE_HOP = (
     f'{SEPARATOR}'
     'Received: from a.example by b.example; some day\n'
@@ -113,23 +43,7 @@ UNREADABLE_HOP = (
     '\n'
 )
 MESSAGES = (RICH, PLAIN, DAMAGED, UNREADABLE_HOP)
-CATALOGUE: tuple[Selector[object], ...] = (
-    *Security.triage(),
-    Message().raw(),
-    Body(),
-    Body().text(),
-    Body().html(),
-    Attachment(),
-    Attachment().names(),
-    Attachment().types(),
-    Attachment().sizes(),
-    Attachment().sha256(),
-    Attachment().inline(),
-    Attachment().inline().names(),
-    Attachment().inline().types(),
-    Attachment().inline().sizes(),
-    Attachment().inline().sha256(),
-)
+CATALOGUE = tuple(SELECTORS.values())
 CATALOGUE_SIZE = 40
 HEADER_READS: tuple[Selector[object], ...] = (
     Header('X-Seen'),

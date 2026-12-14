@@ -31,11 +31,11 @@ from mboxturbo import (
     TrustedRelays,
 )
 from mboxturbo.tests.drafts import MailboxWriter
+from mboxturbo.tests.mails import PLAIN, SEPARATOR
 
 pytestmark = pytest.mark.integration
 
-SEPARATOR = 'From a@example.com Mon Jan  1 00:00:00 2024\n'
-RICH = (
+REPEATED_HEADERS = (
     f'{SEPARATOR}'
     'Received: from relay.example.org (relay.example.org [192.0.2.7]) '
     'by mx.example.org (Postfix) with ESMTPS id 1 for <b@example.com> '
@@ -69,8 +69,7 @@ RICH = (
     'body\n'
     '\n'
 )
-PLAIN = f'{SEPARATOR}From: a@example.com\nSubject: plain\n\nbody\n\n'
-DAMAGED = (
+JUNK_SECURITY = (
     f'{SEPARATOR}'
     'Subject\n'
     'Received: from a.example by b.example; some day\n'
@@ -133,7 +132,7 @@ NAMELESS = (
     'body\n'
     '\n'
 )
-MESSAGES = (RICH, PLAIN, DAMAGED, HOSTLESS, ATTACHED, NAMELESS)
+MESSAGES = (REPEATED_HEADERS, PLAIN, JUNK_SECURITY, HOSTLESS, ATTACHED, NAMELESS)
 RELAYS = TrustedRelays(authserv_ids=['mx.example.org'])
 STUB = Path(mboxturbo.__file__).with_name('_core.pyi')
 NAMESPACE = {**vars(mboxturbo), 'datetime': datetime}
