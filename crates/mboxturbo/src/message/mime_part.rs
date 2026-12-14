@@ -6,6 +6,7 @@ use std::ptr;
 use mail_parser::{MessagePart, PartKind};
 
 use crate::mapped_file::FileSpan;
+use crate::message::embedded_message::EmbeddedMessage;
 use crate::message::fields::{Mail, attachment_bytes, is_inline_part};
 use crate::message::header_block::HeaderBlock;
 use crate::message::layout::Placement;
@@ -120,8 +121,8 @@ impl<'mail> MimePart<'mail> {
 
     /// The body with the transfer encoding (base64, quoted-printable) removed, equal to
     /// [`Attachment::data`](crate::Attachment::data) for the same part. Borrowed from the
-    /// file when no encoding applies. For a `message/rfc822` part it is the embedded message's
-    /// bytes.
+    /// file when no encoding applies. For a `message/rfc822` part it is the bytes of the
+    /// embedded message.
     #[must_use]
     pub fn data(&self) -> Cow<'mail, [u8]> {
         attachment_bytes(&self.part)
@@ -133,6 +134,17 @@ impl<'mail> MimePart<'mail> {
     pub fn disposition(&self) -> Option<ContentDisposition<'mail>> {
         let value = self.part.content_disposition()?;
         Some(ContentDisposition::parse(value.ctype()))
+    }
+
+    /// The message this part holds, as a message of its own: `Some` exactly when
+    /// [`kind`](Self::kind) is [`MimePartKind::Message`].
+    #[must_use]
+    pub fn embedded_message(&self) -> Option<EmbeddedMessage<'mail>> {
+        if self.kind() != MimePartKind::Message {
+            return None;
+        }
+        let root = self.children().next()?;
+        Some(EmbeddedMessage::new(root))
     }
 
     /// The file name from `Content-Disposition`, else the `name` of `Content-Type`.

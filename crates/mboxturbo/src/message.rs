@@ -1,5 +1,6 @@
 //! One message: raw bytes borrowed from the mailbox mapping, parsed once on first use.
 
+mod embedded_message;
 mod entry;
 pub(crate) mod fields;
 mod from_line;
@@ -13,6 +14,11 @@ use std::sync::OnceLock;
 
 use mail_parser::MessagePart;
 
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "EmbeddedMessage is the frozen public name; the module stays embedded_message"
+)]
+pub use self::embedded_message::EmbeddedMessage;
 pub use self::entry::{EntryAttachment, MboxEntry, MessageBody, MessageHeaders};
 use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 pub use self::from_line::FromLine;
@@ -113,7 +119,8 @@ pub struct MboxMessage<'mailbox> {
 }
 
 impl<'mailbox> MboxMessage<'mailbox> {
-    /// Every attachment, decoded.
+    /// Every attachment, decoded. It lists the outermost message's attachments only; parts of
+    /// embedded messages are reached through [`mime_parts`](Self::mime_parts).
     pub fn attachments(&self) -> impl Iterator<Item = Attachment<'_>> {
         self.whole().into_iter().flat_map(fields::attachments)
     }
