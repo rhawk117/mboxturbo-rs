@@ -1123,8 +1123,9 @@ class Mailbox(Sequence[MboxEntry]):
     def close(self) -> None:
         """Release this handle.
 
-        Messages, iterators, selections and Arrow streams already taken keep the mapping
-        and the lock alive until they are dropped. Closing twice is harmless.
+        Iterators, ``entries()`` objects, selections and Arrow streams already taken keep
+        the mapping, and with it the lock, alive until they are dropped; an ``MboxEntry``
+        does not, and stays readable. Closing twice is harmless.
         """
 
     def __enter__(self) -> Self: ...
