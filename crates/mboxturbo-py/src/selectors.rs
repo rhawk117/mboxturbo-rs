@@ -47,16 +47,16 @@ static FORMS: [&Form; 27] = [
     &OFFSET,
     &SIZE,
     &RAW,
-    &DMARC,
-    &SPF,
-    &DKIM,
-    &COMPAUTH,
     &AUTH_RESULTS,
     &ARC_SETS,
     &DKIM_SIGNATURES,
     &RECEIVED_HOPS,
     &RECEIVED_SPF,
     &MICROSOFT_ANTISPAM,
+    &DMARC,
+    &SPF,
+    &DKIM,
+    &COMPAUTH,
     &BODY,
     &TEXT,
     &HTML,
@@ -346,10 +346,15 @@ impl Selector {
     }
 
     pub(crate) fn triage(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
-        let selectors = security_columns()
+        let defaults = Column::defaults()
             .iter()
             .map(|column| Self::of_column(py, column))
             .collect::<PyResult<Vec<_>>>()?;
+        let owned = FORMS
+            .iter()
+            .filter(|form| form.owner == Owner::Security)
+            .map(|form| Self::of_form(form));
+        let selectors = defaults.into_iter().chain(owned).collect::<Vec<_>>();
         PyTuple::new(py, selectors)
     }
 }
@@ -393,16 +398,6 @@ fn header_column(name: &str, read: Read) -> Column {
             reading,
         },
     )
-}
-
-fn security_columns() -> Vec<Column> {
-    let defaults = Column::defaults();
-    Column::catalogue()
-        .into_iter()
-        .filter(|column| {
-            *column != Column::Raw && (defaults.contains(column) || column.is_opt_in())
-        })
-        .collect()
 }
 
 pub(crate) fn selected_columns(arguments: &Bound<'_, PyTuple>) -> PyResult<Vec<Column>> {
