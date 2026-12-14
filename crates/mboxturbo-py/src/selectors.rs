@@ -18,7 +18,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString, PyTuple, PyType};
 
-use crate::message::python_repr;
+use crate::convert::python_repr;
 
 static FORMS: [Form; 27] = [
     form(Owner::Message, "position", Column::Position),

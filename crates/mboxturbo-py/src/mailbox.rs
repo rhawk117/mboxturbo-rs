@@ -5,12 +5,11 @@
 )]
 mod methods;
 
-use std::convert::identity;
 use std::ffi::{CStr, CString};
 use std::iter::successors;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use mboxturbo::{IndexPolicy, MailboxBuilder};
@@ -24,10 +23,11 @@ use pyo3::types::{PySlice, PyTuple};
 pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
 use crate::entries::{EntryIterator, MboxEntries, read_positions};
 use crate::entry::{AttachmentLoad, PyMboxEntry, ReadEntry};
-use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
+use crate::errors::{MailboxLockWarning, closed, into_py_err};
 use crate::export::{MboxSelection, select_columns};
 use crate::policy::SelectionOptions;
 use crate::selectors::selected_columns;
+use crate::shared::{Cursor, Shared, lookup_failed};
 
 static LEAK_WARNINGS: AtomicBool = AtomicBool::new(true);
 
@@ -38,8 +38,6 @@ const LEAK_ADVICE: &str = concat!(
 
 const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)` or call close(); \
     mboxturbo.disable_memory_leak_warnings() silences this";
-
-pub(crate) type Shared = Arc<mboxturbo::Mailbox>;
 
 #[derive(Debug)]
 struct Slot(RwLock<Option<Shared>>);
@@ -63,32 +61,6 @@ impl Slot {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct Cursor(AtomicUsize);
-
-impl Cursor {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the update closure always returns Some, so try_update never returns Err and \
-                  both arms of the Result carry the previous position"
-    )]
-    pub(crate) fn advance(&self, step: usize) -> usize {
-        self.0
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |at| {
-                Some(at.saturating_add(step))
-            })
-            .unwrap_or_else(identity)
-    }
-
-    pub(crate) const fn new() -> Self {
-        Self(AtomicUsize::new(0))
-    }
-
-    pub(crate) fn position(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -171,14 +143,6 @@ fn slice_positions(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec
 fn raw_of<'item>(item: &'item Bound<'_, PyAny>) -> Option<&'item [u8]> {
     item.cast::<PyMboxEntry>()
         .map_or(None, |entry| Some(entry.get().raw()))
-}
-
-/// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
-pub(crate) fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
-    MboxTurboError::new_err(format!(
-        "message {position} of {} could not be read from the mailbox",
-        mailbox.len()
-    ))
 }
 
 fn unlocked_warning(path: &Path, state: mboxturbo::LockState) -> Option<String> {
@@ -305,6 +269,7 @@ mod tests {
     use std::process::id;
 
     use super::*;
+    use crate::errors::MboxTurboError;
 
     #[test]
     fn an_installed_or_unsupported_handler_produces_no_warning() {

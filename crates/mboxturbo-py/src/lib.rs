@@ -5,14 +5,15 @@
     reason = "contradicts rustc's unreachable_pub, which is the lint this workspace keeps"
 )]
 
+mod convert;
 mod entries;
 mod entry;
 mod errors;
 mod export;
 mod mailbox;
-mod message;
 mod policy;
 mod selectors;
+mod shared;
 
 use pyo3::prelude::*;
 
@@ -25,7 +26,7 @@ mod _core {
     #[pymodule_export]
     use super::entries::MboxEntries;
     #[pymodule_export]
-    use super::entry::{PyMboxEntry, PyMessageBody, PyMessageHeaders};
+    use super::entry::{Address, PyEntryAttachment, PyMboxEntry, PyMessageBody, PyMessageHeaders};
     #[pymodule_export]
     use super::errors::{
         Cancelled, CorruptIndexError, MailboxChangedError, MailboxLockWarning, MailboxLockedError,
@@ -35,8 +36,6 @@ mod _core {
     use super::export::{CancelToken, MboxSelection, ParquetExporter};
     #[pymodule_export]
     use super::mailbox::{Mailbox, disable_memory_leak_warnings, index_mbox_file};
-    #[pymodule_export]
-    use super::message::{Address, PyEntryAttachment};
     #[pymodule_export]
     use super::policy::{DatetimeRange, MailboxExporterOptions, Positions, TrustedRelays};
     #[pymodule_export]

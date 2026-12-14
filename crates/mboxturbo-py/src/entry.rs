@@ -4,6 +4,7 @@
               cannot join it"
 )]
 
+mod attachment;
 mod body;
 mod headers;
 mod methods;
@@ -11,13 +12,14 @@ mod methods;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
+pub(crate) use attachment::{PartData, PartList, PartSlot, PyEntryAttachment};
 pub(crate) use body::{BodySource, PyMessageBody};
-pub(crate) use headers::PyMessageHeaders;
+pub(crate) use headers::{Address, PyMessageHeaders};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-use crate::mailbox::Shared;
-use crate::message::{PartList, PartSlot, PyEntryAttachment, email_message, python_repr};
+use crate::convert::{email_message, python_repr};
+use crate::shared::Shared;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttachmentLoad {

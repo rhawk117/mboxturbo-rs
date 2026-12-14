@@ -5,13 +5,14 @@
               expectation on the impl block is unfulfilled and it must stay at module scope"
 )]
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use pyo3::prelude::*;
 use pyo3::types::PyDateTime;
 
+use crate::convert::{aware_datetime, python_repr};
 use crate::entry::EntryData;
-use crate::message::{Address, aware_datetime, python_repr};
 
 /// The decoded headers of one entry.
 ///
@@ -106,5 +107,46 @@ impl PyMessageHeaders {
     #[getter]
     fn to(&self) -> Vec<Address> {
         self.headers().to().map(Address::from).collect()
+    }
+}
+
+/// A mailbox address from a header; either part may be missing.
+#[pyclass(frozen, get_all, module = "mboxturbo")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Address {
+    email: Option<String>,
+    name: Option<String>,
+}
+
+impl From<mboxturbo::Address<'_>> for Address {
+    fn from(address: mboxturbo::Address<'_>) -> Self {
+        Self {
+            name: address.name.map(str::to_owned),
+            email: address.email.map(str::to_owned),
+        }
+    }
+}
+
+#[pymethods]
+impl Address {
+    /// Equal when both parts are equal.
+    fn __eq__(&self, other: &Self) -> bool {
+        self == other
+    }
+
+    /// Hash consistent with equality: equal addresses hash equal.
+    fn __hash__(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// ``Address(name=..., email=...)`` with each part as a Python ``repr``.
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
+            "Address(name={}, email={})",
+            python_repr(py, self.name.as_deref())?,
+            python_repr(py, self.email.as_deref())?
+        ))
     }
 }

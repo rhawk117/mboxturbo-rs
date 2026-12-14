@@ -11,9 +11,9 @@ use pyo3::IntoPyObjectExt as _;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 
-use crate::entry::{BodySource, PyMessageBody};
+use crate::convert::utc_datetime;
+use crate::entry::{BodySource, PartData, PyEntryAttachment, PyMessageBody};
 use crate::errors::MboxTurboError;
-use crate::message::{PartData, PyEntryAttachment, utc_datetime};
 
 #[derive(Debug)]
 enum Cells {

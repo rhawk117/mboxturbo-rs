@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
 
 use crate::entry::{AttachmentLoad, ReadEntry};
-use crate::mailbox::{Cursor, Shared, lookup_failed};
+use crate::shared::{Cursor, Shared, lookup_failed};
 
 // Waking the rayon pool costs more than reading a short batch on the calling thread.
 const PARALLEL_ROWS: usize = 256;
