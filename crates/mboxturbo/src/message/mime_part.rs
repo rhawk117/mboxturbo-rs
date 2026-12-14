@@ -11,7 +11,7 @@ use crate::message::embedded_message::EmbeddedMessage;
 use crate::message::fields::{self, Mail, attachment_bytes, is_inline_part};
 use crate::message::header_block::HeaderBlock;
 use crate::message::layout::Placement;
-use crate::message::mime_section::{MimeSection, Numbering};
+use crate::message::mime_section::{self, MimeSection, Numbering};
 
 /// The value of a part's `Content-Disposition` header, matched in any case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,8 +211,8 @@ impl<'mail> MimePart<'mail> {
         self.part.is_attachment()
     }
 
-    fn is_message_root_multipart(&self) -> bool {
-        self.kind() == MimePartKind::Multipart && self.part.parent().is_none()
+    pub(crate) fn is_message_root(&self) -> bool {
+        self.part.parent().is_none()
     }
 
     /// What the part holds.
@@ -269,6 +269,10 @@ impl<'mail> MimePart<'mail> {
         Some(Self::new(holder, self.placement, self.numbering))
     }
 
+    pub(crate) fn position(&self) -> Option<u32> {
+        self.numbering.position(self.part.id())
+    }
+
     /// The IMAP section number of this part (RFC 3501 section 6.4.5), such as `4.2.2.1`, which
     /// [`MboxMessage::mime_part`](crate::MboxMessage::mime_part) turns back into the part.
     ///
@@ -278,19 +282,7 @@ impl<'mail> MimePart<'mail> {
     /// in one pass; each call after that costs the depth of the part.
     #[must_use]
     pub fn section(&self) -> Option<MimeSection> {
-        if self.is_message_root_multipart() {
-            return None;
-        }
-        let mut numbers = Vec::new();
-        let mut current = Some(*self);
-        while let Some(part) = current {
-            if !part.is_message_root_multipart() {
-                numbers.push(part.numbering.position(part.part.id())?);
-            }
-            current = part.parent();
-        }
-        numbers.reverse();
-        MimeSection::from_numbers(numbers)
+        mime_section::section_of(self)
     }
 
     /// The text of a text or HTML part, transfer-decoded and converted from its charset to UTF-8,

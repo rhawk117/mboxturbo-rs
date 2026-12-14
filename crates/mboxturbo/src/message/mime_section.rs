@@ -187,6 +187,30 @@ fn record(positions: &mut [u32], id: PartId, position: u32) {
     }
 }
 
+pub(crate) fn section_of(part: &MimePart<'_>) -> Option<MimeSection> {
+    if is_message_root_multipart(part) {
+        return None;
+    }
+    let mut numbers = Vec::new();
+    let mut current = Some(*part);
+    while let Some(step) = current {
+        if !is_message_root_multipart(&step) {
+            // The position table has one slot per part and part offsets lie inside their source
+            // (`from_line_at` in header_block.rs), so a parsed part always has a position.
+            numbers.push(step.position()?);
+        }
+        current = step.parent();
+    }
+    numbers.reverse();
+    // A part that is not a message-root multipart pushes its own number, so `numbers` is never
+    // empty for a parsed message.
+    MimeSection::from_numbers(numbers)
+}
+
+fn is_message_root_multipart(part: &MimePart<'_>) -> bool {
+    part.kind() == MimePartKind::Multipart && part.is_message_root()
+}
+
 pub(crate) fn find<'mail>(root: MimePart<'mail>, section: &MimeSection) -> Option<MimePart<'mail>> {
     let (first, rest) = section.numbers().split_first()?;
     let mut part = enter_message(root, *first)?;
