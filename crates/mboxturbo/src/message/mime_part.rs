@@ -1,13 +1,38 @@
-//! One MIME part of a message: its kind, its place in the part tree and where it is stored.
+//! One MIME part of a message: its kind, its place in the part tree, its headers and its contents.
 
+use std::borrow::Cow;
 use std::ptr;
 
 use mail_parser::{MessagePart, PartKind};
 
 use crate::mapped_file::FileSpan;
-use crate::message::fields::Mail;
+use crate::message::fields::{Mail, attachment_bytes, is_inline_part};
 use crate::message::header_block::HeaderBlock;
 use crate::message::layout::Placement;
+
+/// The value of a part's `Content-Disposition` header, matched in any case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContentDisposition<'mail> {
+    /// `attachment`: offered as a download.
+    Attachment,
+    /// `inline`: meant to be rendered inside the message.
+    Inline,
+    /// Any other value, spelled as written.
+    Other(&'mail str),
+}
+
+impl<'mail> ContentDisposition<'mail> {
+    const fn parse(value: &'mail str) -> Self {
+        if value.eq_ignore_ascii_case("attachment") {
+            Self::Attachment
+        } else if value.eq_ignore_ascii_case("inline") {
+            Self::Inline
+        } else {
+            Self::Other(value)
+        }
+    }
+}
 
 /// What a MIME part holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +111,36 @@ impl<'mail> MimePart<'mail> {
             .map(move |part| Self::new(part, placement))
     }
 
+    /// The `Content-ID` as the parser gives it: the angle brackets are removed, so a field
+    /// `<logo@example.com>` reads `logo@example.com`. `None` without the field.
+    #[must_use]
+    pub fn content_id(&self) -> Option<&'mail str> {
+        self.part.content_id()
+    }
+
+    /// The body with the transfer encoding (base64, quoted-printable) removed, equal to
+    /// [`Attachment::data`](crate::Attachment::data) for the same part. Borrowed from the
+    /// file when no encoding applies. For a `message/rfc822` part it is the embedded message's
+    /// bytes.
+    #[must_use]
+    pub fn data(&self) -> Cow<'mail, [u8]> {
+        attachment_bytes(&self.part)
+    }
+
+    /// The `Content-Disposition` value; `None` when the part has no such header or it did not
+    /// parse. Unlike [`is_attachment`](Self::is_attachment) it reports the header's own answer.
+    #[must_use]
+    pub fn disposition(&self) -> Option<ContentDisposition<'mail>> {
+        let value = self.part.content_disposition()?;
+        Some(ContentDisposition::parse(value.ctype()))
+    }
+
+    /// The file name from `Content-Disposition`, else the `name` of `Content-Type`.
+    #[must_use]
+    pub fn filename(&self) -> Option<&'mail str> {
+        self.part.attachment_name()
+    }
+
     /// The header fields of this part and the place of the block in the mbox file.
     ///
     /// The span is `None` for a part inside an embedded message that was decoded from base64 or
@@ -94,6 +149,30 @@ impl<'mail> MimePart<'mail> {
     #[must_use]
     pub fn header_block(&self) -> HeaderBlock<'mail> {
         HeaderBlock::new(&self.part, self.placement)
+    }
+
+    /// Whether the message lists this part among its attachments.
+    ///
+    /// The answer is the parser's for the message the part is in: a part inside an embedded
+    /// message is judged against that message's own lists, while
+    /// [`MboxMessage::attachments`](crate::MboxMessage::attachments) lists the outermost message
+    /// only. For the outermost message the parts that answer `true` are exactly those attachments.
+    #[must_use]
+    pub fn is_attachment(&self) -> bool {
+        self.part.is_attachment()
+    }
+
+    /// Whether the outermost message lists this part among its
+    /// [`inline_parts`](crate::MboxEntry::inline_parts): not a multipart, not text and not an
+    /// attachment, the rule behind the `inline_parts` column.
+    ///
+    /// This is not the header's own answer, which [`disposition`](Self::disposition) gives: a
+    /// text part marked `inline` is not listed here. As for
+    /// [`is_attachment`](Self::is_attachment), a part inside an embedded message is judged
+    /// against that message's own lists.
+    #[must_use]
+    pub fn is_inline(&self) -> bool {
+        is_inline_part(&self.part)
     }
 
     /// What the part holds.
@@ -106,6 +185,21 @@ impl<'mail> MimePart<'mail> {
             PartKind::Multipart => MimePartKind::Multipart,
             PartKind::Message(_) => MimePartKind::Message,
         }
+    }
+
+    /// The subtype of `Content-Type`, such as `png`. `None` without the header or a subtype.
+    #[must_use]
+    pub fn media_subtype(&self) -> Option<&'mail str> {
+        let content_type = self.part.content_type()?;
+        content_type.subtype()
+    }
+
+    /// The top-level media type of `Content-Type`, such as `image`. `None` without the header.
+    #[must_use]
+    pub fn media_type(&self) -> Option<&'mail str> {
+        self.part
+            .content_type()
+            .map(|content_type| content_type.ctype())
     }
 
     fn new(part: MessagePart<'mail>, placement: Placement<'mail>) -> Self {
@@ -126,6 +220,15 @@ impl<'mail> MimePart<'mail> {
             .parent()
             .or_else(|| self.part.message().container())?;
         Some(Self::new(holder, self.placement))
+    }
+
+    /// The text of a text or HTML part, transfer-decoded and converted from its charset to UTF-8,
+    /// borrowed when no conversion is needed. A charset that is missing or unknown reads as
+    /// UTF-8, and bytes invalid in the charset become U+FFFD. `None` for every other part,
+    /// multiparts and binary parts included; use [`data`](Self::data) for their bytes.
+    #[must_use]
+    pub fn text(&self) -> Option<Cow<'mail, str>> {
+        self.part.text()
     }
 }
 

@@ -80,8 +80,9 @@ pub use mailbox::{
 };
 pub use mboxturbo_headers::{TrustSet, civil_from_days, days_from_civil, rfc3339, rfc3339_micros};
 pub use message::{
-    Address, Attachment, EntryAttachment, FileSpan, FromLine, HeaderBlock, HeaderField, MboxEntry,
-    MboxMessage, MessageBody, MessageHeaders, MimePart, MimePartKind, Timestamp,
+    Address, Attachment, ContentDisposition, EntryAttachment, FileSpan, FromLine, HeaderBlock,
+    HeaderField, MboxEntry, MboxMessage, MessageBody, MessageHeaders, MimePart, MimePartKind,
+    Timestamp,
 };
 pub use narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 pub use pipeline::{Compression, Extraction, OwnedRecordBatchReader, Pipeline};

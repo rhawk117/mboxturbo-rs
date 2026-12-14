@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use mail_parser::{Header, Headers, MessagePart};
 
 use crate::mapped_file::FileSpan;
-use crate::message::fields::{strip_line_break, unfold};
+use crate::message::fields::header_value;
 use crate::message::layout::Placement;
 
 /// The header block of a message: its fields in file order, and where the block is stored.
@@ -95,8 +95,6 @@ impl<'mail> HeaderField<'mail> {
     /// [`MboxMessage::header_values`](crate::MboxMessage::header_values) yields for the field.
     #[must_use]
     pub fn value(&self) -> Cow<'mail, str> {
-        unfold(String::from_utf8_lossy(strip_line_break(
-            self.header.raw_value(),
-        )))
+        header_value(&self.header)
     }
 }

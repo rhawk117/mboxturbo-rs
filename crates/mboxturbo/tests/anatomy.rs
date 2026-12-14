@@ -2,10 +2,14 @@
 
 #[cfg(test)]
 mod anatomy {
+    use std::borrow::Cow;
     use std::fs;
     use std::path::Path;
 
-    use mboxturbo::{Mailbox, MboxMessage, MboxTurboError, MimePart, MimePartKind};
+    use mboxturbo::{
+        ContentDisposition, FileSpan, Mailbox, MboxEntry, MboxMessage, MboxTurboError, MimePart,
+        MimePartKind,
+    };
 
     const MBOX: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\nSubject: one\n\nfirst\n\
     From b@example.com Tue Jan  2 00:00:00 2024\nSubject: two\n\nsecond body\n\
@@ -67,12 +71,127 @@ Content-Transfer-Encoding: base64\n\
 U3ViamVjdDogaW4KWC1BQjogMQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW4KCnNlY3JldAo=\n\
 --outer--\n";
 
+    const NESTED_SPANS: [(&str, &str); 9] = [
+        (
+            "Subject: s\nContent-Type: multipart/mixed; boundary=\"outer\"\n\n",
+            "--outer\nContent-Type: multipart/alternative; boundary=\"alt\"\n\n--alt\nContent-Type: text/plain\n\nplain\n--alt\nContent-Type: text/html\n\n<p>html</p>\n--alt--\n--outer\nContent-Type: application/octet-stream\nContent-Disposition: attachment; filename=\"a.bin\"\n\nAAAA\n--outer\nContent-Type: message/rfc822\n\nSubject: inner\nContent-Type: multipart/mixed; boundary=\"in\"\n\n--in\nContent-Type: text/plain\n\ninner text\n--in\nContent-Type: text/plain\n\ninner two\n--in--\n--outer--\n",
+        ),
+        (
+            "Content-Type: multipart/alternative; boundary=\"alt\"\n\n",
+            "--alt\nContent-Type: text/plain\n\nplain\n--alt\nContent-Type: text/html\n\n<p>html</p>\n--alt--",
+        ),
+        ("Content-Type: text/plain\n\n", "plain"),
+        ("Content-Type: text/html\n\n", "<p>html</p>"),
+        (
+            "Content-Type: application/octet-stream\nContent-Disposition: attachment; filename=\"a.bin\"\n\n",
+            "AAAA",
+        ),
+        (
+            "Content-Type: message/rfc822\n\n",
+            "Subject: inner\nContent-Type: multipart/mixed; boundary=\"in\"\n\n--in\nContent-Type: text/plain\n\ninner text\n--in\nContent-Type: text/plain\n\ninner two\n--in--",
+        ),
+        (
+            "Subject: inner\nContent-Type: multipart/mixed; boundary=\"in\"\n\n",
+            "--in\nContent-Type: text/plain\n\ninner text\n--in\nContent-Type: text/plain\n\ninner two\n--in--",
+        ),
+        ("Content-Type: text/plain\n\n", "inner text"),
+        ("Content-Type: text/plain\n\n", "inner two"),
+    ];
+
+    const ALTERNATIVE: &str = "From a Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/alternative; boundary=\"alt\"\n\
+\n\
+--alt\n\
+Content-Type: text/plain\n\
+\n\
+plain\n\
+--alt\n\
+Content-Type: text/html\n\
+\n\
+<p>html</p>\n\
+--alt--\n";
+
+    const RELATED: &str = "From a Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/related; boundary=\"rel\"\n\
+\n\
+--rel\n\
+Content-Type: text/html\n\
+\n\
+<img src=\"cid:logo\">\n\
+--rel\n\
+Content-Type: image/png\n\
+Content-ID: <logo@example.com>\n\
+\n\
+PNG\n\
+--rel--\n";
+
+    const MIXED: &str = "From a Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"mix\"\n\
+\n\
+--mix\n\
+Content-Type: text/plain\n\
+\n\
+see attached\n\
+--mix\n\
+Content-Type: application/pdf\n\
+Content-Disposition: attachment; filename=\"r.pdf\"\n\
+Content-Transfer-Encoding: base64\n\
+\n\
+JVBERg==\n\
+--mix--\n";
+
+    const DISPOSITIONS: &str = "From a Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"mix\"\n\
+\n\
+--mix\n\
+Content-Type: application/pdf\n\
+Content-Disposition: Attachment\n\
+\n\
+one\n\
+--mix\n\
+Content-Type: image/png\n\
+Content-Disposition: INLINE\n\
+\n\
+two\n\
+--mix\n\
+Content-Type: image/png\n\
+Content-Disposition: form-data\n\
+\n\
+three\n\
+--mix\n\
+Content-Type: image/png\n\
+\n\
+four\n\
+--mix--\n";
+
+    const LATIN1: &str = "From a Mon Jan  1 00:00:00 2024\n\
+Content-Type: text/plain; charset=iso-8859-1\n\
+Content-Transfer-Encoding: quoted-printable\n\
+\n\
+=E9t=E9\n";
+
     const CUT_SHORT: &str = "From a Mon Jan  1 00:00:00 2024\n\
 Content-Type: multipart/mixed; boundary=\"outer\"\n\
 \n\
 --outer\n\
 Content-Type: text/plain\n\
 --outer--\n";
+
+    type AttachmentRow<'mail> = (
+        Option<&'mail str>,
+        Option<&'mail str>,
+        Option<&'mail str>,
+        Vec<u8>,
+    );
+
+    type InlineRow<'mail> = (
+        Option<&'mail str>,
+        Option<&'mail str>,
+        Option<String>,
+        Vec<u8>,
+    );
+
+    type SpanTexts = (Option<String>, Option<String>);
 
     struct Read {
         bytes: Vec<u8>,
@@ -160,7 +279,7 @@ Content-Type: text/plain\n\
         let in_file = mbox.get(span.range()) == Some(span.bytes());
         Read {
             bytes: span.bytes().to_vec(),
-            date: line.date().map(std::borrow::Cow::into_owned),
+            date: line.date().map(Cow::into_owned),
             in_file,
             sender: line.sender().into_owned(),
         }
@@ -561,38 +680,47 @@ Content-Type: text/plain\n\
         );
     }
 
-    fn header_in_file(part: &MimePart<'_>, on_disk: &[u8]) -> bool {
-        part.header_block()
-            .span()
-            .is_some_and(|head| on_disk.get(head.range()) == Some(head.bytes()))
+    fn span_texts(part: &MimePart<'_>, on_disk: &[u8]) -> SpanTexts {
+        let (head, body) = (part.header_block().span(), part.body_span());
+        for span in [head, body].into_iter().flatten() {
+            assert_eq!(
+                on_disk.get(span.range()),
+                Some(span.bytes()),
+                "a span indexes the same bytes in the file"
+            );
+        }
+        let text = |span: Option<FileSpan<'_>>| {
+            span.map(|found| String::from_utf8_lossy(found.bytes()).into_owned())
+        };
+        (text(head), text(body))
+    }
+
+    fn expected_spans(line_break: &str) -> Vec<SpanTexts> {
+        NESTED_SPANS
+            .iter()
+            .map(|(head, body)| {
+                (
+                    Some(head.replace('\n', line_break)),
+                    Some(body.replace('\n', line_break)),
+                )
+            })
+            .collect()
     }
 
     #[test]
-    fn part_spans_equal_their_bytes_in_the_file_for_lf_and_crlf() {
+    fn every_part_span_is_its_literal_header_block_and_body_for_lf_and_crlf() {
         for (mbox, line_break) in [(NESTED.as_bytes().to_vec(), "\n"), (crlf(NESTED), "\r\n")] {
-            with_message(&mbox, |message, on_disk| {
-                assert!(
-                    message
-                        .mime_parts()
-                        .all(|part| header_in_file(&part, on_disk)),
-                    "every header span indexes the same bytes in the file"
-                );
-                let attachment = message
+            let read = with_message(&mbox, |message, on_disk| {
+                message
                     .mime_parts()
-                    .nth(4)
-                    .expect("the attachment is the fifth part");
-                let body = attachment.body_span().expect("the attachment has a body");
-                assert_eq!(
-                    on_disk.get(body.range()),
-                    Some(body.bytes()),
-                    "the body span indexes the same bytes in the file"
-                );
-                assert_eq!(
-                    body.bytes(),
-                    b"AAAA",
-                    "the body ends before the {line_break:?} that precedes the delimiter"
-                );
+                    .map(|part| span_texts(&part, on_disk))
+                    .collect::<Vec<_>>()
             });
+            assert_eq!(
+                read,
+                expected_spans(line_break),
+                "each header block ends with its blank line and each body stops before the line break that precedes the next boundary line"
+            );
         }
     }
 
@@ -709,5 +837,185 @@ Content-Type: text/plain\n\
                 );
             });
         }
+    }
+
+    fn parts_and_entry<T>(
+        text: &str,
+        read: impl FnOnce(Vec<MimePart<'_>>, &MboxMessage<'_>) -> T,
+    ) -> T {
+        with_message(text.as_bytes(), |message, _| {
+            read(message.mime_parts().collect(), message)
+        })
+    }
+
+    fn attachment_rows<'mail>(parts: &[MimePart<'mail>]) -> Vec<AttachmentRow<'mail>> {
+        let attachments = parts.iter().filter(|part| part.is_attachment());
+        attachments
+            .map(|part| {
+                let data = part.data().into_owned();
+                (
+                    part.filename(),
+                    part.media_type(),
+                    part.media_subtype(),
+                    data,
+                )
+            })
+            .collect()
+    }
+
+    fn listed_attachments<'mail>(message: &'mail MboxMessage<'_>) -> Vec<AttachmentRow<'mail>> {
+        message
+            .attachments()
+            .map(|found| {
+                let data = found.data.into_owned();
+                (found.filename, found.media_type, found.media_subtype, data)
+            })
+            .collect()
+    }
+
+    fn inline_rows<'mail>(parts: &[MimePart<'mail>]) -> Vec<InlineRow<'mail>> {
+        let inline = parts.iter().filter(|part| part.is_inline());
+        inline
+            .map(|part| {
+                let full = part.media_type().zip(part.media_subtype());
+                let data = part.data().into_owned();
+                let full_type = full.map(|(media, subtype)| format!("{media}/{subtype}"));
+                (part.filename(), part.content_id(), full_type, data)
+            })
+            .collect()
+    }
+
+    fn listed_inline(entry: &MboxEntry) -> Vec<InlineRow<'_>> {
+        entry
+            .inline_parts()
+            .map(|found| {
+                let data = found.data().into_owned();
+                let full_type = found.content_type().map(str::to_owned);
+                (found.filename(), found.content_id(), full_type, data)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn attachment_and_inline_answers_match_the_message_lists_for_alternative_related_and_mixed() {
+        for (text, attachments, inline) in [
+            (ALTERNATIVE, 0, 0),
+            (RELATED, 1, 0),
+            (MIXED, 1, 0),
+            (DISPOSITIONS, 1, 3),
+        ] {
+            parts_and_entry(text, |parts, message| {
+                let entry = message.to_entry();
+                let marked_attachments = attachment_rows(&parts);
+                assert_eq!(
+                    marked_attachments.len(),
+                    attachments,
+                    "{text:?} attachment count"
+                );
+                assert_eq!(
+                    marked_attachments,
+                    listed_attachments(message),
+                    "is_attachment selects the attachments"
+                );
+                let marked_inline = inline_rows(&parts);
+                assert_eq!(marked_inline.len(), inline, "{text:?} inline count");
+                assert_eq!(
+                    marked_inline,
+                    listed_inline(&entry),
+                    "is_inline selects the inline parts"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn data_borrows_a_seven_bit_body_and_owns_a_decoded_base64_one() {
+        parts_and_entry(MIXED, |parts, _| {
+            let plain = parts[1].data();
+            assert!(
+                matches!(plain, Cow::Borrowed(_)),
+                "a body with no transfer encoding borrows from the file"
+            );
+            assert_eq!(&*plain, b"see attached", "the body is the stored bytes");
+            let pdf = parts[2].data();
+            assert!(
+                matches!(pdf, Cow::Owned(_)),
+                "a base64 body is decoded into new bytes"
+            );
+            assert_eq!(&*pdf, b"%PDF", "base64 JVBERg== decodes to %PDF");
+        });
+    }
+
+    #[test]
+    fn text_of_an_iso_8859_1_part_decodes_its_non_ascii_character() {
+        parts_and_entry(LATIN1, |parts, _| {
+            let text = parts[0].text().expect("a text part has text");
+            assert_eq!(
+                text.trim_end(),
+                "\u{e9}t\u{e9}",
+                "quoted-printable =E9 in iso-8859-1 is e with an acute accent"
+            );
+        });
+    }
+
+    #[test]
+    fn text_is_none_for_a_binary_part_and_for_a_multipart() {
+        parts_and_entry(MIXED, |parts, _| {
+            assert_eq!(
+                parts[0].kind(),
+                MimePartKind::Multipart,
+                "the root is a multipart"
+            );
+            assert_eq!(parts[0].text(), None, "a multipart has no text");
+            assert_eq!(parts[2].kind(), MimePartKind::Binary, "the pdf is binary");
+            assert_eq!(parts[2].text(), None, "a binary part has no text");
+            assert!(parts[1].text().is_some(), "a text part has text");
+        });
+    }
+
+    #[test]
+    fn disposition_reads_each_value_in_any_case_and_is_none_without_the_header() {
+        parts_and_entry(DISPOSITIONS, |parts, _| {
+            let found: Vec<_> = parts.iter().map(MimePart::disposition).collect();
+            assert_eq!(
+                found,
+                [
+                    None,
+                    Some(ContentDisposition::Attachment),
+                    Some(ContentDisposition::Inline),
+                    Some(ContentDisposition::Other("form-data")),
+                    None,
+                ],
+                "the multipart and the last part have no header, the others are read in any case"
+            );
+        });
+    }
+
+    #[test]
+    fn is_inline_is_the_inline_parts_rule_and_not_the_disposition_header() {
+        parts_and_entry(DISPOSITIONS, |parts, _| {
+            let found: Vec<_> = parts.iter().map(MimePart::is_inline).collect();
+            assert_eq!(
+                found,
+                [false, false, true, true, true],
+                "a part that is neither a multipart, text nor an attachment is inline whatever its header says"
+            );
+        });
+    }
+
+    #[test]
+    fn content_id_is_given_without_angle_brackets() {
+        parts_and_entry(RELATED, |parts, _| {
+            assert_eq!(
+                parts[2].content_id(),
+                Some("logo@example.com"),
+                "the parser removes the brackets of <logo@example.com>"
+            );
+            assert_eq!(
+                parts[1].content_id(),
+                None,
+                "a part without the header has none"
+            );
+        });
     }
 }

@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
 
-use mail_parser::{AddressList, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue};
+use mail_parser::{
+    AddressList, Header, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue,
+};
 use mboxturbo_headers::parse_date;
 
 use crate::message::{Address, Attachment, Timestamp, full_media_type};
@@ -65,11 +67,13 @@ where
     mail.headers()
         .iter()
         .filter(move |header| header.name().as_str().eq_ignore_ascii_case(name.as_ref()))
-        .map(|header| {
-            unfold(String::from_utf8_lossy(strip_line_break(
-                header.raw_value(),
-            )))
-        })
+        .map(|header| header_value(&header))
+}
+
+pub(crate) fn header_value<'mail>(header: &Header<'mail>) -> Cow<'mail, str> {
+    unfold(String::from_utf8_lossy(strip_line_break(
+        header.raw_value(),
+    )))
 }
 
 pub(crate) fn strip_line_break(raw: &[u8]) -> &[u8] {
@@ -184,9 +188,11 @@ pub(crate) fn attachment_parts<'mail>(
 pub(crate) fn inline_parts<'mail>(
     mail: &'mail Mail<'mail>,
 ) -> impl Iterator<Item = MessagePart<'mail>> {
-    mail.root()
-        .parts()
-        .filter(|part| !part.is_multipart() && !part.is_text() && !part.is_attachment())
+    mail.root().parts().filter(is_inline_part)
+}
+
+pub(crate) fn is_inline_part(part: &MessagePart<'_>) -> bool {
+    !part.is_multipart() && !part.is_text() && !part.is_attachment()
 }
 
 pub(crate) fn part_content_type(part: &MessagePart<'_>) -> Option<String> {

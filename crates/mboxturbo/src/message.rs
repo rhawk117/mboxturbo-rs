@@ -18,7 +18,7 @@ use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 pub use self::from_line::FromLine;
 pub use self::header_block::{HeaderBlock, HeaderField};
 use self::layout::Placement;
-pub use self::mime_part::{MimePart, MimePartKind};
+pub use self::mime_part::{ContentDisposition, MimePart, MimePartKind};
 pub use crate::mapped_file::FileSpan;
 
 /// A mailbox address as written in a header: either part may be missing.
