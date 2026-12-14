@@ -73,13 +73,6 @@ pub(super) struct StoredAttachment {
 }
 
 impl StoredAttachment {
-    fn decoded(self, raw: &[u8]) -> Self {
-        Self {
-            data: self.data.decoded(raw),
-            ..self
-        }
-    }
-
     fn new(part: &MessagePart<'_>, layout: &Layout) -> Self {
         Self {
             content_id: part.content_id().map(Box::from),
@@ -101,13 +94,6 @@ enum Data {
 }
 
 impl Data {
-    fn decoded(self, raw: &[u8]) -> Self {
-        match self.read(raw) {
-            Cow::Owned(bytes) => Self::Owned(bytes.into_boxed_slice()),
-            Cow::Borrowed(_) => self,
-        }
-    }
-
     fn encoded_span(part: &MessagePart<'_>, layout: &Layout) -> Option<Self> {
         let source = part.message().source();
         let span = layout.locate(source, part.offset_body()..part.offset_end())?;
@@ -182,14 +168,6 @@ impl Layout {
             shift: raw.len().saturating_sub(strip_separator(raw).len()),
         }
     }
-}
-
-pub(super) fn decode_ahead(stored: Stored, raw: &[u8]) -> Stored {
-    stored
-        .into_vec()
-        .into_iter()
-        .map(|attachment| attachment.decoded(raw))
-        .collect()
 }
 
 pub(super) fn read(message: &MboxMessage<'_>) -> (Stored, Stored) {

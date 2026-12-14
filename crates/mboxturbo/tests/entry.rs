@@ -168,21 +168,6 @@ Content-Transfer-Encoding: base64\n\nAAEC\n\
         )
     }
 
-    fn every_data_is_borrowed(entry: &MboxEntry) -> bool {
-        entry
-            .attachments()
-            .chain(entry.inline_parts())
-            .all(|found| matches!(found.data(), Cow::Borrowed(_)))
-    }
-
-    fn all_data(entry: &MboxEntry) -> Vec<Vec<u8>> {
-        entry
-            .attachments()
-            .chain(entry.inline_parts())
-            .map(|found| found.data().into_owned())
-            .collect()
-    }
-
     fn entry_agrees_with(message: &MboxMessage<'_>) -> Result<(), TestCaseError> {
         let entry = message.to_entry();
         let headers = entry.headers();
@@ -340,24 +325,6 @@ Content-Transfer-Encoding: base64\n\nAAEC\n\
                         "the two lists hold the parser's non-text leaves, each once"
                     );
                 }
-            }
-        }
-
-        #[test]
-        fn decoding_ahead_gives_the_same_bytes_and_borrows_on_any_input(
-            contents in hostile_fragments()
-        ) {
-            let (_directory, mailbox) = open(&contents);
-            for position in 0..mailbox.len() {
-                let message = mailbox.message(position).expect("a position below len() is indexed");
-                let entry = message.to_entry();
-                let on_read = all_data(&entry);
-                let ahead = entry.with_decoded_attachments();
-                prop_assert_eq!(all_data(&ahead), on_read, "same bytes decoded ahead or on read");
-                prop_assert!(
-                    every_data_is_borrowed(&ahead),
-                    "no read decodes after decoding ahead"
-                );
             }
         }
 
@@ -567,30 +534,6 @@ Content-Transfer-Encoding: base64\n\nAAEC\n\
             .data();
         assert_eq!(data.as_ref(), [0_u8, 1, 2], "base64 is decoded on read");
         assert!(matches!(data, Cow::Owned(_)), "a read decodes each time");
-    }
-
-    #[test]
-    fn decoding_ahead_makes_later_reads_borrow_the_same_bytes() {
-        let ahead = first_entry(INLINE_IMAGE).with_decoded_attachments();
-        let data = ahead
-            .inline_parts()
-            .next()
-            .expect("decoding ahead keeps the inline image")
-            .data();
-        assert_eq!(
-            data.as_ref(),
-            [0_u8, 1, 2],
-            "the same bytes after decoding ahead"
-        );
-        assert!(
-            matches!(data, Cow::Borrowed(_)),
-            "later reads do not decode again"
-        );
-        assert_eq!(
-            ahead.attachments().next().map(|found| found.data()),
-            Some(Cow::Borrowed(&b"raw"[..])),
-            "an attachment that needed no decoding is still read as written"
-        );
     }
 
     #[test]

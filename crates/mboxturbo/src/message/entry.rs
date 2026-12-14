@@ -4,7 +4,6 @@ mod attachment;
 mod body;
 
 use std::hash::{Hash, Hasher};
-use std::mem;
 
 use mail_parser::AddressList;
 
@@ -84,16 +83,6 @@ impl MboxEntry {
     #[must_use]
     pub const fn raw_bytes(&self) -> &[u8] {
         &self.raw
-    }
-
-    /// Decodes the data of the attachments and the inline parts now, so every later `data()` is
-    /// borrowed from the entry. Data that needed no decoding stays a range of the raw bytes.
-    /// Nothing else about the entry changes.
-    #[must_use]
-    pub fn with_decoded_attachments(mut self) -> Self {
-        self.attachments = attachment::decode_ahead(mem::take(&mut self.attachments), &self.raw);
-        self.inline = attachment::decode_ahead(mem::take(&mut self.inline), &self.raw);
-        self
     }
 }
 
