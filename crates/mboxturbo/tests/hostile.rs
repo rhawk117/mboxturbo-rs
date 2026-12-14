@@ -10,11 +10,12 @@ mod fragments;
 mod hostile {
     use std::fs;
     use std::hint::black_box;
+    use std::iter::successors;
     use std::ops::Range;
     use std::path::Path;
 
     use mboxturbo::{
-        FileSpan, HeaderBlock, Mailbox, MboxEntry, MboxMessage, MboxTurboError, MimePart,
+        FileSpan, FromLine, HeaderBlock, Mailbox, MboxEntry, MboxMessage, MboxTurboError, MimePart,
         MimePartKind, MimeSection,
     };
     use proptest::collection;
@@ -95,7 +96,7 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
 
     type Property = fn(&MboxMessage<'_>, &[u8]) -> Vec<String>;
 
-    impl Audit<'_> {
+    impl<'file> Audit<'file> {
         fn block(&mut self, what: &str, block: &HeaderBlock<'_>) {
             self.check(what, block.span());
             let range = block.span().map(|span| span.range());
@@ -123,12 +124,30 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
             }
         }
 
+        fn contents(&mut self, message: &MboxMessage<'_>) {
+            let parts: Vec<MimePart<'_>> = message.mime_parts().collect();
+            for part in &parts {
+                self.problems.extend(part_problems(part));
+            }
+            self.problems.extend(listed_problem(message, &parts));
+            if let Some(block) = message.header_block() {
+                self.problems.extend(field_problems(message, &block));
+            }
+            let mut lines: Vec<FromLine<'_>> = message.from_line().into_iter().collect();
+            for embedded in parts.iter().filter_map(MimePart::embedded_message) {
+                lines.extend(embedded.from_line());
+                read_fields(&embedded.header_block());
+            }
+            self.problems.extend(lines.iter().filter_map(line_problem));
+        }
+
         fn embedded(&mut self, part: &MimePart<'_>) {
             let Some(embedded) = part.embedded_message() else {
                 return;
             };
             let line = embedded.from_line().and_then(|line| line.span());
             self.check("the from line of an embedded message", line);
+            self.block("an embedded header block", &embedded.header_block());
         }
 
         fn field_problem(&mut self, what: &str, ranges: Option<RangePair>) {
@@ -152,6 +171,14 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
             self.check("the body", message.body_span());
             for part in message.mime_parts() {
                 self.part(&part);
+            }
+        }
+
+        fn new(message: &MboxMessage<'_>, file: &'file [u8]) -> Self {
+            Self {
+                file,
+                message: message.span().range(),
+                problems: Vec::new(),
             }
         }
 
@@ -449,13 +476,94 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
     }
 
     fn span_problems(message: &MboxMessage<'_>, file: &[u8]) -> Vec<String> {
-        let mut audit = Audit {
-            file,
-            message: message.span().range(),
-            problems: Vec::new(),
-        };
+        let mut audit = Audit::new(message, file);
         audit.message(message);
         audit.problems
+    }
+
+    fn content_problems(message: &MboxMessage<'_>, file: &[u8]) -> Vec<String> {
+        let mut audit = Audit::new(message, file);
+        audit.contents(message);
+        audit.problems
+    }
+
+    fn read_fields(block: &HeaderBlock<'_>) {
+        for field in block.fields() {
+            let _field = black_box((field.name(), field.value()));
+        }
+    }
+
+    fn inside_message(part: &MimePart<'_>) -> bool {
+        successors(part.parent(), MimePart::parent)
+            .any(|ancestor| ancestor.kind() == MimePartKind::Message)
+    }
+
+    fn part_problems(part: &MimePart<'_>) -> Vec<String> {
+        let mut problems = Vec::new();
+        let textual = matches!(part.kind(), MimePartKind::Text | MimePartKind::Html);
+        if part.text().is_some() != textual {
+            problems.push("text() is Some for exactly the text and HTML parts".to_owned());
+        }
+        let not_listed = part.is_attachment()
+            || matches!(part.kind(), MimePartKind::Multipart | MimePartKind::Text);
+        if part.is_inline() && not_listed {
+            problems.push("an inline part is an attachment, a multipart or text".to_owned());
+        }
+        let _views = black_box((
+            part.data().len(),
+            part.filename(),
+            part.content_id(),
+            part.disposition().is_some(),
+            (part.media_type(), part.media_subtype()),
+        ));
+        problems
+    }
+
+    fn listed_problem(message: &MboxMessage<'_>, parts: &[MimePart<'_>]) -> Option<String> {
+        let listed: Vec<_> = parts
+            .iter()
+            .filter(|part| part.is_attachment() && !inside_message(part))
+            .map(|part| {
+                let (data, name) = (part.data(), part.filename());
+                (data, name, part.media_subtype(), part.media_type())
+            })
+            .collect();
+        let attachments: Vec<_> = message
+            .attachments()
+            .map(|found| {
+                (
+                    found.data,
+                    found.filename,
+                    found.media_subtype,
+                    found.media_type,
+                )
+            })
+            .collect();
+        (listed != attachments)
+            .then(|| "the is_attachment parts differ from attachments()".to_owned())
+    }
+
+    fn field_problems(message: &MboxMessage<'_>, block: &HeaderBlock<'_>) -> Vec<String> {
+        let mut problems = Vec::new();
+        for field in block.fields() {
+            let name = field.name();
+            let found: Vec<_> = block.get_all(&name).map(|each| each.value()).collect();
+            let wanted: Vec<_> = message.header_values(&name).collect();
+            if found != wanted {
+                problems.push(format!("get_all({name:?}) differs from header_values"));
+            }
+            if block.get(&name).map(|first| first.value()).as_ref() != found.first() {
+                problems.push(format!("get({name:?}) is not the first of get_all"));
+            }
+        }
+        problems
+    }
+
+    fn line_problem(line: &FromLine<'_>) -> Option<String> {
+        let _sender = black_box(line.sender());
+        let date = line.date()?;
+        (date.is_empty() || date.trim_ascii() != date)
+            .then(|| format!("the from line date {date:?} is empty or untrimmed"))
     }
 
     fn duplicate_problems(parts: &[MimePart<'_>]) -> Vec<String> {
@@ -578,6 +686,18 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
         }
 
         #[test]
+        fn the_content_views_keep_their_contracts_on_arbitrary_mail(
+            contents in hostile_fragments()
+        ) {
+            hold(&contents, content_problems)?;
+        }
+
+        #[test]
+        fn the_content_views_keep_their_contracts_on_mutated_mail(contents in mutated_mail()) {
+            hold(&contents, content_problems)?;
+        }
+
+        #[test]
         fn the_part_tree_is_consistent_on_arbitrary_mail(contents in hostile_fragments()) {
             hold(&contents, tree_problems)?;
         }
@@ -607,7 +727,12 @@ bmNvZGVkIHR3bwotLVgtLQo=\n\
                 NESTED_PARTS,
                 "the nested mail holds its parts with the line break {line_break:?}"
             );
-            for property in [span_problems, tree_problems, unparsed_problems] {
+            for property in [
+                span_problems,
+                content_problems,
+                tree_problems,
+                unparsed_problems,
+            ] {
                 let (_directory, mailbox) = open(&contents);
                 let problems = property(&only_message(&mailbox), &contents);
                 assert!(
