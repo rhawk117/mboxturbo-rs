@@ -11,6 +11,13 @@ mod anatomy {
     From b@example.com Tue Jan  2 00:00:00 2024\nSubject: two\n\nsecond body\n\
     From c@example.com Wed Jan  3 00:00:00 2024\nSubject: three\n\nthird\n";
 
+    struct Read {
+        bytes: Vec<u8>,
+        date: Option<String>,
+        in_file: bool,
+        sender: String,
+    }
+
     #[expect(
         unsafe_code,
         reason = "each test owns its temporary mbox and never writes it while the mailbox lives"
@@ -73,6 +80,111 @@ mod anatomy {
             spans.last().map(|span| span.end),
             Some(MBOX.len()),
             "the last message runs to the file end"
+        );
+    }
+
+    fn from_line_of(mbox: &[u8]) -> Read {
+        let directory = tempfile::tempdir().expect("temp directory is created");
+        let path = directory.path().join("from.mbox");
+        fs::write(&path, mbox).expect("fixture mbox is written");
+        let mailbox = open_mailbox(&path).expect("fixture mbox opens");
+        let line = mailbox
+            .message(0)
+            .expect("the fixture holds a message")
+            .from_line()
+            .expect("the fixture starts with From ");
+        let span = line.span().expect("a stored message line has a span");
+        let in_file = mbox.get(span.range()) == Some(span.bytes());
+        Read {
+            bytes: span.bytes().to_vec(),
+            date: line.date().map(std::borrow::Cow::into_owned),
+            in_file,
+            sender: line.sender().into_owned(),
+        }
+    }
+
+    #[test]
+    fn an_unquoted_from_line_gives_its_sender_and_date_as_written() {
+        let read = from_line_of(b"From a@example.com Mon Jan  1 00:00:00 2024\nSubject: x\n\nhi\n");
+        assert_eq!(
+            read.sender, "a@example.com",
+            "the sender stops at the first space"
+        );
+        assert_eq!(
+            read.date.as_deref(),
+            Some("Mon Jan  1 00:00:00 2024"),
+            "the date keeps its inner spacing and is not parsed"
+        );
+    }
+
+    #[test]
+    fn a_quoted_sender_with_spaces_quotes_and_a_colon_is_returned_whole() {
+        let read = from_line_of(
+            b"From \"jane \"the\" doe: x@example.com\" Tue Jun 11 10:00:00 2024\n\nhi\n",
+        );
+        assert_eq!(
+            read.sender, "jane \"the\" doe: x@example.com",
+            "the sender runs to the last double quote of the line"
+        );
+        assert_eq!(
+            read.date.as_deref(),
+            Some("Tue Jun 11 10:00:00 2024"),
+            "the date follows the last quote"
+        );
+    }
+
+    #[test]
+    fn a_lone_opening_quote_is_read_as_an_unquoted_sender() {
+        let read = from_line_of(b"From \"a@example.com Tue Jun 11\n\nhi\n");
+        assert_eq!(
+            read.sender, "\"a@example.com",
+            "no closing quote means unquoted"
+        );
+        assert_eq!(
+            read.date.as_deref(),
+            Some("Tue Jun 11"),
+            "the rest is the date"
+        );
+    }
+
+    #[test]
+    fn a_from_line_with_no_date_reports_a_sender_and_no_date() {
+        let read = from_line_of(b"From a@example.com\nSubject: x\n\nhi\n");
+        assert_eq!(read.sender, "a@example.com", "the sender is the whole text");
+        assert_eq!(read.date, None, "nothing follows the sender");
+        let padded = from_line_of(b"From a@example.com   \n\nhi\n");
+        assert_eq!(
+            padded.date, None,
+            "a date that is only whitespace is no date"
+        );
+    }
+
+    #[test]
+    fn the_from_line_span_is_its_bytes_in_the_file_for_lf_and_crlf() {
+        let lf = from_line_of(b"From a Mon Jan  1\nS: x\n\nhi\n");
+        assert_eq!(
+            lf.bytes, b"From a Mon Jan  1\n",
+            "the LF span keeps the break"
+        );
+        assert!(lf.in_file, "the LF span indexes the same bytes in the file");
+        assert_eq!(
+            lf.date.as_deref(),
+            Some("Mon Jan  1"),
+            "LF is not in the date"
+        );
+        let crlf = from_line_of(b"From a Mon Jan  1\r\nS: x\r\n\r\nhi\r\n");
+        assert_eq!(
+            crlf.bytes, b"From a Mon Jan  1\r\n",
+            "the CRLF span keeps both bytes"
+        );
+        assert!(
+            crlf.in_file,
+            "the CRLF span indexes the same bytes in the file"
+        );
+        assert_eq!(
+            crlf.date.as_deref(),
+            Some("Mon Jan  1"),
+            "CRLF is not in the date"
         );
     }
 

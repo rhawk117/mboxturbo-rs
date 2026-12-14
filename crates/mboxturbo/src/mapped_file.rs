@@ -186,6 +186,12 @@ impl<'file> FileSpan<'file> {
     pub const fn range(&self) -> Range<usize> {
         self.start..self.start.saturating_add(self.bytes.len())
     }
+
+    pub(crate) fn slice(&self, inside: Range<usize>) -> Option<Self> {
+        let start = self.start.checked_add(inside.start)?;
+        let bytes = self.bytes.get(inside).filter(|bytes| !bytes.is_empty())?;
+        Some(Self { bytes, start })
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +253,32 @@ mod tests {
             file.get(span.range()),
             Some(span.bytes()),
             "the range indexes the same bytes in the file"
+        );
+    }
+
+    #[test]
+    fn a_slice_counts_from_the_start_of_its_span() {
+        let file = mapped(b"abcdef");
+        let span = file.span(1..5).expect("the range lies inside the file");
+        let inner = span
+            .slice(1..3)
+            .expect("the inner range lies inside the span");
+        assert_eq!(inner.bytes(), b"cd", "the slice holds the inner bytes");
+        assert_eq!(
+            inner.range(),
+            2..4,
+            "the slice range counts from the file start"
+        );
+    }
+
+    #[test]
+    fn an_empty_or_outside_slice_is_none() {
+        let file = mapped(b"abcdef");
+        let span = file.span(1..5).expect("the range lies inside the file");
+        assert!(span.slice(2..2).is_none(), "an empty slice has no span");
+        assert!(
+            span.slice(2..5).is_none(),
+            "a slice past the span end has no span"
         );
     }
 

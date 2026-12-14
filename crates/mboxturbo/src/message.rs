@@ -2,6 +2,7 @@
 
 mod entry;
 pub(crate) mod fields;
+mod from_line;
 pub(crate) mod layout;
 pub(crate) mod record;
 
@@ -10,6 +11,7 @@ use std::sync::OnceLock;
 
 pub use self::entry::{EntryAttachment, MboxEntry, MessageBody, MessageHeaders};
 use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
+pub use self::from_line::FromLine;
 pub use crate::mapped_file::FileSpan;
 
 /// A mailbox address as written in a header: either part may be missing.
@@ -124,6 +126,23 @@ impl<'mailbox> MboxMessage<'mailbox> {
     /// Every address in `From:`.
     pub fn from(&self) -> impl Iterator<Item = Address<'_>> {
         fields::addresses(self.head().and_then(mail_parser::Message::from))
+    }
+
+    /// The mbox `From ` line this message is stored with, or `None` when the stored bytes do not
+    /// start with `From `. Reading it does not parse the message.
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "the name is the frozen public API; the view borrows the message's stored bytes"
+    )]
+    #[must_use]
+    pub fn from_line(&self) -> Option<FromLine<'mailbox>> {
+        let line_len = self
+            .span
+            .bytes()
+            .len()
+            .saturating_sub(self.stripped().len());
+        let line = self.span.slice(0..line_len)?;
+        FromLine::new(line.bytes(), Some(line))
     }
 
     fn head(&self) -> Option<&Mail<'mailbox>> {
@@ -308,6 +327,29 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
         assert!(
             message.whole.get().is_some(),
             "attachment access filled the full-parse cell"
+        );
+    }
+
+    #[test]
+    fn reading_the_from_line_never_triggers_a_parse() {
+        let (_directory, mailbox) = mailbox();
+        let message = mailbox
+            .message(0)
+            .expect("the fixture holds a first message");
+        let line = message.from_line().expect("the fixture starts with From ");
+        assert_eq!(
+            line.sender(),
+            "a@example.com",
+            "the sender is read from the stored line"
+        );
+        assert_eq!(
+            line.date().as_deref(),
+            Some("Mon Jan  1 00:00:00 2024"),
+            "the date is read from the stored line"
+        );
+        assert!(
+            message.head.get().is_none() && message.whole.get().is_none(),
+            "the From line is read without filling either parse cell"
         );
     }
 
