@@ -4,10 +4,10 @@
 )]
 
 use std::fs::File;
-use std::io;
 use std::ops::{Deref, Range};
 #[cfg(all(test, unix))]
 use std::sync::Mutex;
+use std::{fmt, io};
 
 use memmap2::Mmap;
 
@@ -16,9 +16,20 @@ use crate::sigbus::{self, Registration};
 
 /// A non-empty part of the mbox file: its bytes and where they are stored.
 ///
-/// Offsets count from the first byte of the mbox file. The span borrows from the mailbox and
-/// holds no copy of the bytes.
-#[derive(Clone, Copy, Debug)]
+/// Offsets count from the first byte of the mbox file. The span holds no copy of the bytes: it
+/// borrows them, and what it borrows from depends on where it came from.
+/// [`MboxMessage::span`](crate::MboxMessage::span),
+/// [`MboxMessage::body_span`](crate::MboxMessage::body_span) and
+/// [`MboxMessage::from_line`](crate::MboxMessage::from_line) give spans that live as long as the
+/// mailbox. Every other span, the ones reached through a [`MimePart`](crate::MimePart), a
+/// [`HeaderBlock`](crate::HeaderBlock) or an [`EmbeddedMessage`](crate::EmbeddedMessage), borrows
+/// the [`MboxMessage`](crate::MboxMessage) and ends with it.
+///
+/// A span that must outlive its message cannot be kept as it is: keep [`range`](Self::range),
+/// which is plain numbers, and index the mbox file with it later.
+///
+/// Its `Debug` text is the byte range, never the bytes.
+#[derive(Clone, Copy)]
 pub struct FileSpan<'file> {
     bytes: &'file [u8],
     start: usize,
@@ -169,6 +180,14 @@ impl Deref for MappedFile {
 
     fn deref(&self) -> &[u8] {
         &self.mmap
+    }
+}
+
+impl fmt::Debug for FileSpan<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileSpan")
+            .field("range", &self.range())
+            .finish()
     }
 }
 

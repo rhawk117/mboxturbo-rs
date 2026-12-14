@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::fmt;
 
 use crate::mapped_file::FileSpan;
 use crate::message::fields::strip_line_break;
@@ -12,11 +13,24 @@ type Split<'bytes> = (&'bytes [u8], &'bytes [u8]);
 ///
 /// Both are read as written. The date is not parsed or normalized, and invalid UTF-8 is replaced.
 /// Reading them runs no MIME or header parse.
-#[derive(Debug, Clone, Copy)]
+///
+/// The line from [`MboxMessage::from_line`](crate::MboxMessage::from_line) lives as long as the
+/// mailbox; the one from [`EmbeddedMessage::from_line`](crate::EmbeddedMessage::from_line)
+/// borrows the [`MboxMessage`](crate::MboxMessage) and ends with it. Its `Debug` text is the
+/// span alone, no sender or date.
+#[derive(Clone, Copy)]
 pub struct FromLine<'mail> {
     date: &'mail [u8],
     sender: &'mail [u8],
     span: Option<FileSpan<'mail>>,
+}
+
+impl fmt::Debug for FromLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FromLine")
+            .field("span", &self.span)
+            .finish()
+    }
 }
 
 impl<'mail> FromLine<'mail> {
@@ -50,7 +64,10 @@ impl<'mail> FromLine<'mail> {
     ///
     /// `None` when the line has no place in the file, such as a `>From ` line inside an embedded
     /// message that is stored transfer-encoded. For
-    /// [`MboxMessage::from_line`](crate::MboxMessage::from_line) it is always `Some`.
+    /// [`MboxMessage::from_line`](crate::MboxMessage::from_line) it is always `Some`, and lives
+    /// as long as the mailbox; for an embedded message it borrows the
+    /// [`MboxMessage`](crate::MboxMessage) and ends with it. Keep
+    /// [`FileSpan::range`] to outlive it.
     #[must_use]
     pub const fn span(&self) -> Option<FileSpan<'mail>> {
         self.span

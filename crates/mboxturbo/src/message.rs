@@ -133,7 +133,7 @@ impl<'mailbox> MboxMessage<'mailbox> {
     /// message after its `From ` line, with no gap or overlap.
     ///
     /// `None` when the body is empty or the parser finds no message. Reading it parses the
-    /// header block only.
+    /// header block only. The span lives as long as the mailbox.
     #[must_use]
     pub fn body_span(&self) -> Option<FileSpan<'mailbox>> {
         let (root, placement) = self.root_part()?;
@@ -158,7 +158,8 @@ impl<'mailbox> MboxMessage<'mailbox> {
     }
 
     /// The mbox `From ` line this message is stored with, or `None` when the stored bytes do not
-    /// start with `From `. Reading it does not parse the message.
+    /// start with `From `. Reading it does not parse the message. Its span lives as long
+    /// as the mailbox.
     #[expect(
         clippy::wrong_self_convention,
         reason = "the name is the frozen public API; the view borrows the message's stored bytes"
@@ -189,7 +190,8 @@ impl<'mailbox> MboxMessage<'mailbox> {
     }
 
     /// The header block and its fields, each with its place in the mbox file; `None` when the
-    /// parser finds no message. Reading it parses the header block only.
+    /// parser finds no message. Reading it parses the header block only. The block and the spans
+    /// it gives borrow this message and end with it; keep [`FileSpan::range`] to outlive it.
     #[must_use]
     pub fn header_block(&self) -> Option<HeaderBlock<'_>> {
         let (root, placement) = self.root_part()?;

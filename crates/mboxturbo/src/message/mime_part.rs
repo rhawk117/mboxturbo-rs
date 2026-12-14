@@ -1,8 +1,8 @@
 //! One MIME part of a message: its kind, its place in the part tree, its headers and its contents.
 
 use std::borrow::Cow;
-use std::ptr;
 use std::sync::OnceLock;
+use std::{fmt, ptr};
 
 use mail_parser::{MessagePart, PartKind};
 
@@ -79,7 +79,11 @@ pub enum MimePartKind {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone, Copy, Debug)]
+///
+/// Every span a part gives borrows the message and ends with it; keep
+/// [`FileSpan::range`] to outlive it. Its `Debug` text is the part's id, kind and body span,
+/// however large the message.
+#[derive(Clone, Copy)]
 pub struct MimePart<'mail> {
     numbering: Numbering<'mail>,
     part: MessagePart<'mail>,
@@ -101,7 +105,9 @@ impl<'mail> MimePart<'mail> {
     /// header block, up to the line break before the part's closing boundary line.
     ///
     /// `None` when the body is empty, or has no place in the file (see
-    /// [`header_block`](Self::header_block)).
+    /// [`header_block`](Self::header_block)). The span borrows the
+    /// [`MboxMessage`](crate::MboxMessage) and ends with it; keep [`FileSpan::range`] to
+    /// outlive it.
     #[must_use]
     pub fn body_span(&self) -> Option<FileSpan<'mail>> {
         self.placement
@@ -284,6 +290,16 @@ impl<'mail> MimePart<'mail> {
     #[must_use]
     pub fn text(&self) -> Option<Cow<'mail, str>> {
         self.part.text()
+    }
+}
+
+impl fmt::Debug for MimePart<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MimePart")
+            .field("id", &self.part.id())
+            .field("kind", &self.kind())
+            .field("body_span", &self.body_span())
+            .finish()
     }
 }
 

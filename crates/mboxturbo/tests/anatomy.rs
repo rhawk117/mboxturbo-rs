@@ -594,6 +594,75 @@ Content-Type: text/plain\n\
     }
 
     #[test]
+    fn a_whitespace_only_line_at_the_start_ends_the_block() {
+        let (_directory, mailbox) = mailbox_of(b"From a Mon Jan  1\n  \nSubject: x\n\nbody\n");
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let block = message.header_block().expect("the parser finds a message");
+        assert_eq!(
+            block.span().map(|span| span.bytes()),
+            Some(b"  \n".as_slice()),
+            "the block is the whitespace-only line alone"
+        );
+        assert_eq!(block.fields().count(), 0, "the Subject line is body text");
+    }
+
+    #[test]
+    fn a_whitespace_only_line_after_a_line_without_a_colon_ends_the_block() {
+        let (_directory, mailbox) =
+            mailbox_of(b"From a Mon Jan  1\nSubject: x\nnocolon\n  \nTo: y\n\nbody\n");
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let block = message.header_block().expect("the parser finds a message");
+        assert_eq!(
+            block.span().map(|span| span.bytes()),
+            Some(b"Subject: x\nnocolon\n  \n".as_slice()),
+            "the block stops after the whitespace-only line"
+        );
+        assert!(block.get("to").is_none(), "the To line is body text");
+    }
+
+    #[test]
+    fn an_empty_header_block_has_no_span() {
+        let mbox = b"From a Mon Jan  1\nContent-Type: multipart/mixed; boundary=b\n\n--b\n--b--\n";
+        let (_directory, mailbox) = mailbox_of(mbox);
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let empty = message
+            .mime_parts()
+            .nth(1)
+            .expect("the multipart holds one empty part");
+        assert!(
+            empty.header_block().span().is_none(),
+            "a part with no header lines and no blank line has an empty block"
+        );
+    }
+
+    #[test]
+    fn the_debug_text_of_a_part_holds_no_message_bytes() {
+        let body = "x".repeat(10_000);
+        let mbox = format!("From a Mon Jan  1\nSubject: secret-subject\n\n{body}\n");
+        let (_directory, mailbox) = mailbox_of(mbox.as_bytes());
+        let message = mailbox.message(0).expect("the fixture holds a message");
+        let part = message
+            .mime_parts()
+            .next()
+            .expect("the message has a root part");
+        let text = format!(
+            "{part:?} {:?} {:?} {:?}",
+            part.header_block(),
+            message.from_line(),
+            message.span()
+        );
+        assert!(
+            text.len() < 500,
+            "the debug text stays short: {}",
+            text.len()
+        );
+        assert!(
+            !text.contains("secret-subject") && !text.contains("xxxx") && !text.contains("Mon Jan"),
+            "no header or body bytes appear: {text}"
+        );
+    }
+
+    #[test]
     fn a_message_without_a_body_has_no_body_span() {
         let mbox = b"From a Mon Jan  1\nSubject: x\n\n";
         let (_directory, mailbox) = mailbox_of(mbox);

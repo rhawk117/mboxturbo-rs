@@ -1,6 +1,7 @@
 //! The header block of one message, field by field, with each field's place in the mbox file.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::ops::Range;
 
 use mail_parser::{Header, Headers, MessagePart};
@@ -21,7 +22,10 @@ const QUOTED_MARKER: &[u8] = b">From ";
 /// For the root part of an embedded message that starts with a `>From ` line, as `readpst`
 /// writes, the line is not a field and not part of the block: no lookup or listing shows the
 /// field the parser makes from it, and the span starts at the first real header.
-#[derive(Clone, Copy, Debug)]
+///
+/// The block and every span it gives borrow the [`MboxMessage`](crate::MboxMessage) and end with
+/// it; keep [`FileSpan::range`] to outlive the message. Its `Debug` text holds no header text.
+#[derive(Clone, Copy)]
 pub struct HeaderBlock<'mail> {
     first_field: u32,
     from_line: Option<FromLine<'mail>>,
@@ -77,19 +81,46 @@ impl<'mail> HeaderBlock<'mail> {
 
     /// The header lines and the blank line that ends them, with their place in the mbox file.
     ///
-    /// A line holding only whitespace continues the headers, so it does not end them. `None`
-    /// when the block has no place in the file.
+    /// A line holding only whitespace after a header field continues that field. One at the
+    /// start of the block, or after a line without a colon, ends the block, and the span stops
+    /// after it.
+    ///
+    /// `None` when the block is empty (a MIME part with no header lines and no blank line before
+    /// its boundary) or has no place in the file. The span borrows the
+    /// [`MboxMessage`](crate::MboxMessage) and ends with it; keep [`FileSpan::range`] to
+    /// outlive it.
     #[must_use]
     pub const fn span(&self) -> Option<FileSpan<'mail>> {
         self.span
     }
 }
 
+impl fmt::Debug for HeaderBlock<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeaderBlock")
+            .field("fields", &self.fields().count())
+            .field("from_line", &self.from_line)
+            .field("span", &self.span)
+            .finish()
+    }
+}
+
 /// One header field: its name as stored, its unfolded value and where it is stored.
-#[derive(Clone, Copy, Debug)]
+///
+/// The field and its span borrow the [`MboxMessage`](crate::MboxMessage) and end with it. Its
+/// `Debug` text is the span alone, no header text.
+#[derive(Clone, Copy)]
 pub struct HeaderField<'mail> {
     header: Header<'mail>,
     placement: Placement<'mail>,
+}
+
+impl fmt::Debug for HeaderField<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeaderField")
+            .field("span", &self.span())
+            .finish()
+    }
 }
 
 impl<'mail> HeaderField<'mail> {
@@ -108,6 +139,9 @@ impl<'mail> HeaderField<'mail> {
     ///
     /// For the last field of a MIME part whose header block a boundary line cuts short, the span
     /// ends one line break past the block. `None` when the field has no place in the file.
+    ///
+    /// The span borrows the [`MboxMessage`](crate::MboxMessage) and ends with it; keep
+    /// [`FileSpan::range`] to outlive it.
     #[must_use]
     pub fn span(&self) -> Option<FileSpan<'mail>> {
         self.placement

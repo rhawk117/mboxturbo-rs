@@ -9,7 +9,9 @@ use crate::message::mime_part::MimePart;
 /// A message held by a `message/rfc822` part, read as a message of its own.
 ///
 /// Reach it through [`MimePart::embedded_message`]. It borrows the
-/// [`MboxMessage`](crate::MboxMessage) it came from.
+/// [`MboxMessage`](crate::MboxMessage) it came from, and so does every span reached through it:
+/// the spans end with the message, so keep [`FileSpan::range`](crate::FileSpan::range) to outlive
+/// it. Its `Debug` text is that of its root part.
 #[derive(Clone, Copy, Debug)]
 pub struct EmbeddedMessage<'mail> {
     root: MimePart<'mail>,
