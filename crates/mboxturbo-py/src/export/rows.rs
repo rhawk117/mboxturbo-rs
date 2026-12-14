@@ -205,3 +205,56 @@ pub(super) fn rows_per_batch(columns: &[Column], chosen: usize) -> usize {
     };
     chosen.min(bound)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_part_column_bounds_a_loop_to_sixteen_rows() {
+        assert_eq!(
+            rows_per_batch(&[Column::Subject, Column::Attachments], 100_000),
+            16,
+            "a column holding decoded parts keeps a loop to 16 rows"
+        );
+    }
+
+    #[test]
+    fn a_body_column_bounds_a_loop_to_128_rows() {
+        assert_eq!(
+            rows_per_batch(&[Column::Subject, Column::Body], 100_000),
+            128,
+            "a body column keeps a loop to 128 rows"
+        );
+    }
+
+    #[test]
+    fn a_header_column_bounds_a_loop_to_1024_rows() {
+        assert_eq!(
+            rows_per_batch(&[Column::Subject, Column::MessageId], 100_000),
+            1024,
+            "header columns keep a loop to 1024 rows, not 4096"
+        );
+    }
+
+    #[test]
+    fn a_mix_takes_the_smallest_bound() {
+        assert_eq!(
+            rows_per_batch(
+                &[Column::Subject, Column::Body, Column::InlineParts],
+                100_000
+            ),
+            16,
+            "a whole-part column wins over a body and a header column"
+        );
+    }
+
+    #[test]
+    fn a_smaller_chosen_size_wins_over_the_bound() {
+        assert_eq!(
+            rows_per_batch(&[Column::Subject], 7),
+            7,
+            "a chosen size under the bound is kept"
+        );
+    }
+}
