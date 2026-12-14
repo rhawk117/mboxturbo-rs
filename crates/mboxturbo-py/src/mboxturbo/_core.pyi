@@ -311,7 +311,8 @@ class MboxEntries:
         This object is unchanged and stays lazy. The eager entries keep the decoded bytes
         of every attachment in memory beside the raw mail, so they cost more memory; in
         return, ``EntryAttachment.data`` is the same ``bytes`` object on every read. Both
-        looping and ``batches`` decode ahead, in parallel for batches.
+        looping and ``batches`` decode ahead. Batches of 256 messages or more decode in
+        parallel; shorter ones decode on the calling thread.
         """
 
 class Selector[T]:
