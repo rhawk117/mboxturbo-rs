@@ -223,8 +223,8 @@ pub enum Column {
     Header(String),
     /// The last header called `name` read as `reading`, named `header:<Name>:<reading>` with
     /// `<reading>` one of `text`, `addresses`, `date`, `utc_offset` and `message_id`. Header
-    /// names are matched ignoring ASCII case. It needs only the header block, and is in no
-    /// default.
+    /// names are matched ignoring ASCII case. It needs only the header block, and no default
+    /// includes it.
     HeaderAs {
         /// The header name, without a colon.
         name: String,
