@@ -19,7 +19,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::convert::{email_message, python_repr};
-use crate::shared::Shared;
+use crate::shared::{Shared, lookup_failed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttachmentLoad {
@@ -91,13 +91,16 @@ pub(crate) struct ReadEntry {
 }
 
 impl ReadEntry {
-    pub(crate) fn at(mailbox: &Shared, position: usize, load: AttachmentLoad) -> Option<Self> {
-        let mail = mailbox.message(position)?.to_entry();
+    pub(crate) fn at(mailbox: &Shared, position: usize, load: AttachmentLoad) -> PyResult<Self> {
+        let mail = mailbox
+            .message(position)
+            .ok_or_else(|| lookup_failed(mailbox, position))?
+            .to_entry();
         let ahead = match load {
             AttachmentLoad::Lazy => None,
             AttachmentLoad::Eager => Some(AheadParts::decode(&mail)),
         };
-        Some(Self { ahead, mail })
+        Ok(Self { ahead, mail })
     }
 
     pub(crate) fn into_python(self, py: Python<'_>) -> PyMboxEntry {

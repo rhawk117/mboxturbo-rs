@@ -48,8 +48,7 @@ impl Mailbox {
             .extract::<isize>()
             .map_err(|error| overflow_as_out_of_range(py, error))?;
         let resolved = resolve(position, mailbox.len()).ok_or_else(out_of_range)?;
-        py.detach(|| ReadEntry::at(&mailbox, resolved, AttachmentLoad::Lazy))
-            .ok_or_else(|| lookup_failed(&mailbox, resolved))?
+        py.detach(|| ReadEntry::at(&mailbox, resolved, AttachmentLoad::Lazy))?
             .into_python(py)
             .into_py_any(py)
     }
@@ -189,9 +188,7 @@ impl ReversedIterator {
         else {
             return Ok(None);
         };
-        let read = py
-            .detach(|| ReadEntry::at(&self.mailbox, position, AttachmentLoad::Lazy))
-            .ok_or_else(|| lookup_failed(&self.mailbox, position))?;
+        let read = py.detach(|| ReadEntry::at(&self.mailbox, position, AttachmentLoad::Lazy))?;
         Ok(Some(read.into_python(py)))
     }
 }

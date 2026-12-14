@@ -27,7 +27,7 @@ use crate::errors::{MailboxLockWarning, closed, into_py_err};
 use crate::export::{MboxSelection, select_columns};
 use crate::policy::SelectionOptions;
 use crate::selectors::selected_columns;
-use crate::shared::{Cursor, Shared, lookup_failed};
+use crate::shared::{Cursor, Shared};
 
 static LEAK_WARNINGS: AtomicBool = AtomicBool::new(true);
 
@@ -229,7 +229,7 @@ fn clamp(at: isize, len: usize) -> usize {
     unsafe_code,
     reason = "the Python caller accepts the documented no-write contract for the mapped file"
 )]
-fn open_mapped(
+pub(crate) fn open_mapped(
     path: &Path,
     index: Option<&Path>,
 ) -> Result<mboxturbo::Mailbox, Box<mboxturbo::MboxTurboError>> {
@@ -270,6 +270,7 @@ mod tests {
 
     use super::*;
     use crate::errors::MboxTurboError;
+    use crate::shared::lookup_failed;
 
     #[test]
     fn an_installed_or_unsupported_handler_produces_no_warning() {

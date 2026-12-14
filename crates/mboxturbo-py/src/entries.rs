@@ -13,7 +13,8 @@ use pyo3::prelude::*;
 use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
 
 use crate::entry::{AttachmentLoad, ReadEntry};
-use crate::shared::{Cursor, Shared, lookup_failed};
+use crate::errors::MboxTurboError;
+use crate::shared::{Cursor, Shared};
 
 // Waking the rayon pool costs more than reading a short batch on the calling thread.
 const PARALLEL_ROWS: usize = 256;
@@ -55,10 +56,12 @@ impl Kept {
 
     fn read(&self, row: usize, load: AttachmentLoad) -> PyResult<ReadEntry> {
         let Some(position) = self.position(row) else {
-            return Err(lookup_failed(&self.mailbox, row));
+            return Err(MboxTurboError::new_err(format!(
+                "row {row} is past the {} rows of the selection",
+                self.len()
+            )));
         };
         ReadEntry::at(&self.mailbox, position, load)
-            .ok_or_else(|| lookup_failed(&self.mailbox, position))
     }
 
     fn read_rows(&self, rows: Range<usize>, load: AttachmentLoad) -> PyResult<Vec<ReadEntry>> {
@@ -129,4 +132,45 @@ pub(crate) fn read_positions(mailbox: Shared, positions: Vec<usize>) -> PyResult
         rows: Some(positions.into()),
     };
     kept.read_rows(0..kept.len(), AttachmentLoad::Lazy)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env::temp_dir;
+    use std::fs::{remove_file, write};
+    use std::process::id;
+
+    use super::*;
+    use crate::mailbox::open_mapped;
+
+    #[test]
+    fn a_row_past_the_selection_names_the_row_and_the_selection_length() {
+        let path = temp_dir().join(format!("mboxturbo-py-selection-{}.mbox", id()));
+        let message = "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: s\n\nbody\n\n";
+        write(&path, message.repeat(3)).expect("the fixture mbox is written to the temp dir");
+        let mailbox: Shared =
+            Arc::new(open_mapped(&path, None).expect("the three-message fixture mbox opens"));
+        let kept = Kept {
+            mailbox,
+            rows: Some(Arc::from([2_usize])),
+        };
+
+        Python::initialize();
+        Python::attach(|py| {
+            let error = kept
+                .read(1, AttachmentLoad::Lazy)
+                .expect_err("row 1 is past the one-row selection");
+            assert!(
+                error.is_instance_of::<MboxTurboError>(py),
+                "a row the selection lacks is MboxTurboError"
+            );
+            let text = error.value(py).to_string();
+            assert!(
+                text.contains("row 1") && text.contains("1 rows of the selection"),
+                "the message names the row and the selection length, got {text:?}"
+            );
+        });
+        drop(kept);
+        remove_file(&path).expect("the fixture mbox is removed once the mailbox is closed");
+    }
 }
