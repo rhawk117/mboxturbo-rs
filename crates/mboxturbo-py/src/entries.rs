@@ -43,14 +43,8 @@ impl Kept {
             self.mailbox.prefetch(wanted);
             return;
         };
-        let end = wanted.end.min(rows.len());
-        let Some(next) = rows.get(wanted.start.min(end)..end) else {
-            return;
-        };
-        for run in next.chunk_by(|before, after| before.checked_add(1) == Some(*after)) {
-            if let (Some(first), Some(last)) = (run.first(), run.last()) {
-                self.mailbox.prefetch(*first..last.saturating_add(1));
-            }
+        for run in kept_runs(rows, wanted) {
+            self.mailbox.prefetch(run);
         }
     }
 
@@ -134,6 +128,15 @@ pub(crate) fn read_positions(mailbox: Shared, positions: Vec<usize>) -> PyResult
     kept.read_rows(0..kept.len(), AttachmentLoad::Lazy)
 }
 
+// A gap between kept positions is not asked for, since the messages in it are not wanted.
+fn kept_runs(rows: &[usize], wanted: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let end = wanted.end.min(rows.len());
+    rows.get(wanted.start.min(end)..end)
+        .into_iter()
+        .flat_map(|next| next.chunk_by(|before, after| before.checked_add(1) == Some(*after)))
+        .filter_map(|run| Some(*run.first()?..run.last()?.saturating_add(1)))
+}
+
 #[cfg(test)]
 mod tests {
     use std::env::temp_dir;
@@ -142,6 +145,53 @@ mod tests {
 
     use super::*;
     use crate::mailbox::open_mapped;
+
+    fn runs(rows: &[usize], wanted: Range<usize>) -> Vec<Range<usize>> {
+        kept_runs(rows, wanted).collect()
+    }
+
+    #[test]
+    fn positions_with_gaps_give_one_range_per_run() {
+        assert_eq!(
+            runs(&[1, 2, 3, 7, 9, 10], 0..6),
+            vec![1..4, 7..8, 9..11],
+            "each run covers its last position and no gap is bridged"
+        );
+    }
+
+    #[test]
+    fn one_unbroken_run_gives_one_range_including_its_last_position() {
+        assert_eq!(
+            runs(&[4, 5, 6], 0..3),
+            vec![4..7],
+            "the range ends one past the last position"
+        );
+    }
+
+    #[test]
+    fn a_wanted_range_past_the_selection_is_clamped_to_it() {
+        assert_eq!(
+            runs(&[1, 2, 8, 9], 2..100),
+            vec![8..10],
+            "rows beyond the selection are dropped, the rest still prefetch"
+        );
+    }
+
+    #[test]
+    fn a_wanted_range_starting_past_the_end_gives_nothing() {
+        assert!(
+            runs(&[1, 2, 3], 5..9).is_empty(),
+            "no row of the selection is wanted"
+        );
+    }
+
+    #[test]
+    fn an_empty_selection_gives_nothing() {
+        assert!(
+            runs(&[], 0..4).is_empty(),
+            "an empty selection has no ranges"
+        );
+    }
 
     #[test]
     fn a_row_past_the_selection_names_the_row_and_the_selection_length() {
