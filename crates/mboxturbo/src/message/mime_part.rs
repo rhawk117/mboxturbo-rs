@@ -47,9 +47,9 @@ pub enum MimePartKind {
     /// A `text/html` part.
     Html,
     /// A `message/rfc822` part whose embedded message the parser entered; its only child is the
-    /// root part of that message. An `rfc822` part the parser did not enter (an empty message, or
-    /// one past the depth or part limit) reports [`Text`](Self::Text) or
-    /// [`Binary`](Self::Binary) and has no children.
+    /// root part of that message. An `rfc822` part the parser did not enter (a message without a
+    /// header block, a base64 message that is empty, or one past the depth or part limit)
+    /// reports [`Text`](Self::Text) or [`Binary`](Self::Binary) and has no children.
     Message,
     /// A container whose children are the parts between its boundary lines.
     Multipart,

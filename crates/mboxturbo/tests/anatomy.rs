@@ -895,6 +895,74 @@ break that precedes the next boundary line"
         }
     }
 
+    fn rfc822_holder(encoding: &str, body: &str) -> String {
+        format!(
+            "From a Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"outer\"\n\
+\n\
+--outer\n\
+Content-Type: message/rfc822\n\
+{encoding}\
+\n\
+{body}\n\
+--outer--\n"
+        )
+    }
+
+    #[test]
+    fn an_embedded_message_the_parser_does_not_enter_has_no_children() {
+        let base64 = "Content-Transfer-Encoding: base64\n";
+        for (encoding, body, kind) in [
+            ("", "no header block here", MimePartKind::Text),
+            (base64, "", MimePartKind::Binary),
+            (base64, "bm8gaGVhZGVyIGJsb2NrIGhlcmU=", MimePartKind::Binary),
+        ] {
+            let mbox = rfc822_holder(encoding, body);
+            with_message(mbox.as_bytes(), |message, _| {
+                let parts: Vec<_> = message.mime_parts().collect();
+                assert_eq!(parts.len(), 2, "the root and the part that is not entered");
+                let holder = parts[1];
+                assert_eq!(
+                    holder.kind(),
+                    kind,
+                    "{body:?} sent as {encoding:?} reads as {kind:?}"
+                );
+                assert_eq!(
+                    holder.children().count(),
+                    0,
+                    "a part that is not entered has no children"
+                );
+                assert!(
+                    holder.embedded_message().is_none(),
+                    "a part that is not entered has no embedded message"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn an_empty_plain_embedded_message_is_entered_as_a_root_without_content() {
+        let mbox = rfc822_holder("", "");
+        with_message(mbox.as_bytes(), |message, _| {
+            let parts: Vec<_> = message.mime_parts().collect();
+            assert_eq!(parts.len(), 3, "the root, the holder and the empty root");
+            assert_eq!(
+                parts[1].kind(),
+                MimePartKind::Message,
+                "the parser enters an empty plain message"
+            );
+            assert_eq!(
+                parts[1].children().collect::<Vec<_>>(),
+                [parts[2]],
+                "the empty root is the only child"
+            );
+            assert!(
+                parts[1].embedded_message().is_some(),
+                "an entered part has an embedded message"
+            );
+        });
+    }
+
     fn encoded_parts(read: impl FnOnce(&[MimePart<'_>])) {
         with_message(ENCODED.as_bytes(), |message, _| {
             let parts: Vec<_> = message.mime_parts().collect();
