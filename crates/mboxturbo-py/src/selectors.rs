@@ -20,39 +20,89 @@ use pyo3::types::{PyList, PyString, PyTuple, PyType};
 
 use crate::convert::python_repr;
 
-static FORMS: [Form; 27] = [
-    form(Owner::Message, "position", Column::Position),
-    form(Owner::Message, "offset", Column::Offset),
-    form(Owner::Message, "size", Column::Size),
-    form(Owner::Message, "raw", Column::Raw),
-    form(Owner::Security, "dmarc", Column::VerdictDmarc),
-    form(Owner::Security, "spf", Column::VerdictSpf),
-    form(Owner::Security, "dkim", Column::VerdictDkim),
-    form(Owner::Security, "compauth", Column::VerdictCompauth),
-    form(Owner::Security, "auth_results", Column::AuthResults),
-    form(Owner::Security, "arc_sets", Column::ArcSets),
-    form(Owner::Security, "dkim_signatures", Column::DkimSignatures),
-    form(Owner::Security, "received_hops", Column::ReceivedHops),
-    form(Owner::Security, "received_spf", Column::ReceivedSpfParsed),
-    form(
-        Owner::Security,
-        "microsoft_antispam",
-        Column::MicrosoftAntispam,
-    ),
-    form(Owner::Body, "", Column::Body),
-    form(Owner::Body, "text", Column::Text),
-    form(Owner::Body, "html", Column::Html),
-    form(Owner::Attachment, "", Column::Attachments),
-    form(Owner::Attachment, "names", Column::AttachmentNames),
-    form(Owner::Attachment, "types", Column::AttachmentTypes),
-    form(Owner::Attachment, "sizes", Column::AttachmentSizes),
-    form(Owner::Attachment, "sha256", Column::AttachmentSha256),
-    form(Owner::Inline, "", Column::InlineParts),
-    form(Owner::Inline, "names", Column::InlinePartNames),
-    form(Owner::Inline, "types", Column::InlinePartTypes),
-    form(Owner::Inline, "sizes", Column::InlinePartSizes),
-    form(Owner::Inline, "sha256", Column::InlinePartSha256),
+static ARC_SETS: Form = form(Owner::Security, "arc_sets", Column::ArcSets);
+
+static ATTACHMENT_FORMS: PartForms = PartForms {
+    whole: form(Owner::Attachment, "", Column::Attachments),
+    names: form(Owner::Attachment, "names", Column::AttachmentNames),
+    types: form(Owner::Attachment, "types", Column::AttachmentTypes),
+    sizes: form(Owner::Attachment, "sizes", Column::AttachmentSizes),
+    sha256: form(Owner::Attachment, "sha256", Column::AttachmentSha256),
+};
+
+static AUTH_RESULTS: Form = form(Owner::Security, "auth_results", Column::AuthResults);
+
+static BODY: Form = form(Owner::Body, "", Column::Body);
+
+static COMPAUTH: Form = form(Owner::Security, "compauth", Column::VerdictCompauth);
+
+static DKIM: Form = form(Owner::Security, "dkim", Column::VerdictDkim);
+
+static DKIM_SIGNATURES: Form = form(Owner::Security, "dkim_signatures", Column::DkimSignatures);
+
+static DMARC: Form = form(Owner::Security, "dmarc", Column::VerdictDmarc);
+
+static FORMS: [&Form; 27] = [
+    &POSITION,
+    &OFFSET,
+    &SIZE,
+    &RAW,
+    &DMARC,
+    &SPF,
+    &DKIM,
+    &COMPAUTH,
+    &AUTH_RESULTS,
+    &ARC_SETS,
+    &DKIM_SIGNATURES,
+    &RECEIVED_HOPS,
+    &RECEIVED_SPF,
+    &MICROSOFT_ANTISPAM,
+    &BODY,
+    &TEXT,
+    &HTML,
+    &ATTACHMENT_FORMS.whole,
+    &ATTACHMENT_FORMS.names,
+    &ATTACHMENT_FORMS.types,
+    &ATTACHMENT_FORMS.sizes,
+    &ATTACHMENT_FORMS.sha256,
+    &INLINE_FORMS.whole,
+    &INLINE_FORMS.names,
+    &INLINE_FORMS.types,
+    &INLINE_FORMS.sizes,
+    &INLINE_FORMS.sha256,
 ];
+
+static HTML: Form = form(Owner::Body, "html", Column::Html);
+
+static INLINE_FORMS: PartForms = PartForms {
+    whole: form(Owner::Inline, "", Column::InlineParts),
+    names: form(Owner::Inline, "names", Column::InlinePartNames),
+    types: form(Owner::Inline, "types", Column::InlinePartTypes),
+    sizes: form(Owner::Inline, "sizes", Column::InlinePartSizes),
+    sha256: form(Owner::Inline, "sha256", Column::InlinePartSha256),
+};
+
+static MICROSOFT_ANTISPAM: Form = form(
+    Owner::Security,
+    "microsoft_antispam",
+    Column::MicrosoftAntispam,
+);
+
+static OFFSET: Form = form(Owner::Message, "offset", Column::Offset);
+
+static POSITION: Form = form(Owner::Message, "position", Column::Position);
+
+static RAW: Form = form(Owner::Message, "raw", Column::Raw);
+
+static RECEIVED_HOPS: Form = form(Owner::Security, "received_hops", Column::ReceivedHops);
+
+static RECEIVED_SPF: Form = form(Owner::Security, "received_spf", Column::ReceivedSpfParsed);
+
+static SIZE: Form = form(Owner::Message, "size", Column::Size);
+
+static SPF: Form = form(Owner::Security, "spf", Column::VerdictSpf);
+
+static TEXT: Form = form(Owner::Body, "text", Column::Text);
 
 static HEADER_FORMS: [HeaderForm; 13] = [
     HeaderForm {
@@ -144,7 +194,7 @@ enum Read {
 /// The attachments of a message, or its inline parts.
 #[pyclass(frozen, extends = Selector, name = "Attachment", module = "mboxturbo")]
 pub(crate) struct AttachmentSelector {
-    owner: Owner,
+    forms: &'static PartForms,
 }
 
 /// The whole body, or its plain-text and HTML parts.
@@ -155,6 +205,14 @@ struct Form {
     column: Column,
     method: &'static str,
     owner: Owner,
+}
+
+struct PartForms {
+    names: Form,
+    sha256: Form,
+    sizes: Form,
+    types: Form,
+    whole: Form,
 }
 
 struct HeaderForm {
@@ -189,9 +247,8 @@ pub(crate) struct Selector {
 }
 
 impl AttachmentSelector {
-    fn initializer(owner: Owner) -> PyResult<PyClassInitializer<Self>> {
-        let selector = Selector::of_form(owner, "")?;
-        Ok(PyClassInitializer::from(selector).add_subclass(Self { owner }))
+    fn initializer(forms: &'static PartForms) -> PyClassInitializer<Self> {
+        PyClassInitializer::from(Selector::of_form(&forms.whole)).add_subclass(Self { forms })
     }
 }
 
@@ -202,15 +259,6 @@ impl Form {
             return prefix.to_owned();
         }
         format!("{prefix}.{}()", self.method)
-    }
-
-    fn find(owner: Owner, method: &str) -> PyResult<&'static Self> {
-        FORMS
-            .iter()
-            .find(|row| row.owner == owner && row.method == method)
-            .ok_or_else(|| {
-                PyRuntimeError::new_err(format!("{owner:?} has no selector method {method:?}"))
-            })
     }
 }
 
@@ -283,12 +331,11 @@ impl Selector {
         })
     }
 
-    fn of_form(owner: Owner, method: &str) -> PyResult<Self> {
-        let row = Form::find(owner, method)?;
-        Ok(Self {
-            code: row.code(),
-            column: row.column.clone(),
-        })
+    fn of_form(form: &Form) -> Self {
+        Self {
+            code: form.code(),
+            column: form.column.clone(),
+        }
     }
 
     fn of_header(py: Python<'_>, name: &str, read: Read) -> PyResult<Self> {

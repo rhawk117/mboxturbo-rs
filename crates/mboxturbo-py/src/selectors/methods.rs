@@ -9,8 +9,10 @@ use pyo3::prelude::*;
 use pyo3::types::{PyGenericAlias, PyTuple, PyType};
 
 use super::{
-    AttachmentSelector, BodySelector, HeaderSelector, MessageSelector, Owner, Read,
-    SecuritySelector, Selector, checked_header_name,
+    ARC_SETS, ATTACHMENT_FORMS, AUTH_RESULTS, AttachmentSelector, BODY, BodySelector, COMPAUTH,
+    DKIM, DKIM_SIGNATURES, DMARC, HTML, HeaderSelector, INLINE_FORMS, MICROSOFT_ANTISPAM,
+    MessageSelector, OFFSET, POSITION, RAW, RECEIVED_HOPS, RECEIVED_SPF, Read, SIZE, SPF,
+    SecuritySelector, Selector, TEXT, checked_header_name,
 };
 
 #[pymethods]
@@ -93,13 +95,13 @@ impl BodySelector {
     /// An empty string when the message has no body, ``None`` only when it could not be
     /// parsed. A text-only message gives its text converted to HTML.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn html(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Body, "html")
+    fn html(&self) -> Selector {
+        Selector::of_form(&HTML)
     }
 
     #[new]
-    fn new() -> PyResult<PyClassInitializer<Self>> {
-        Ok(PyClassInitializer::from(Selector::of_form(Owner::Body, "")?).add_subclass(Self))
+    fn new() -> PyClassInitializer<Self> {
+        PyClassInitializer::from(Selector::of_form(&BODY)).add_subclass(Self)
     }
 
     /// The plain-text bodies joined by newlines.
@@ -107,8 +109,8 @@ impl BodySelector {
     /// An empty string when the message has no body, ``None`` only when it could not be
     /// parsed. An HTML-only message gives its HTML converted to text.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn text(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Body, "text")
+    fn text(&self) -> Selector {
+        Selector::of_form(&TEXT)
     }
 }
 
@@ -118,32 +120,32 @@ impl AttachmentSelector {
     /// is the same selection.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
     fn inline(&self, py: Python<'_>) -> PyResult<Py<Self>> {
-        Py::new(py, Self::initializer(Owner::Inline)?)
+        Py::new(py, Self::initializer(&INLINE_FORMS))
     }
 
     /// The file name of each part, ``None`` for an unnamed one.
-    fn names(&self) -> PyResult<Selector> {
-        Selector::of_form(self.owner, "names")
+    fn names(&self) -> Selector {
+        Selector::of_form(&self.forms.names)
     }
 
     #[new]
-    fn new() -> PyResult<PyClassInitializer<Self>> {
-        Self::initializer(Owner::Attachment)
+    fn new() -> PyClassInitializer<Self> {
+        Self::initializer(&ATTACHMENT_FORMS)
     }
 
     /// The lowercase hex SHA-256 of each decoded part.
-    fn sha256(&self) -> PyResult<Selector> {
-        Selector::of_form(self.owner, "sha256")
+    fn sha256(&self) -> Selector {
+        Selector::of_form(&self.forms.sha256)
     }
 
     /// The decoded size of each part in bytes.
-    fn sizes(&self) -> PyResult<Selector> {
-        Selector::of_form(self.owner, "sizes")
+    fn sizes(&self) -> Selector {
+        Selector::of_form(&self.forms.sizes)
     }
 
     /// The media type of each part.
-    fn types(&self) -> PyResult<Selector> {
-        Selector::of_form(self.owner, "types")
+    fn types(&self) -> Selector {
+        Selector::of_form(&self.forms.types)
     }
 }
 
@@ -156,26 +158,26 @@ impl MessageSelector {
 
     /// The byte offset of the message in the mbox file.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn offset(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Message, "offset")
+    fn offset(&self) -> Selector {
+        Selector::of_form(&OFFSET)
     }
 
     /// The message's position in the mailbox.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn position(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Message, "position")
+    fn position(&self) -> Selector {
+        Selector::of_form(&POSITION)
     }
 
     /// The raw bytes of the message, including the mbox ``From`` separator line.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn raw(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Message, "raw")
+    fn raw(&self) -> Selector {
+        Selector::of_form(&RAW)
     }
 
     /// The size of the message in bytes, including the mbox ``From`` separator line.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn size(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Message, "size")
+    fn size(&self) -> Selector {
+        Selector::of_form(&SIZE)
     }
 }
 
@@ -183,44 +185,44 @@ impl MessageSelector {
 impl SecuritySelector {
     /// The ARC sets of the message, parsed.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn arc_sets(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "arc_sets")
+    fn arc_sets(&self) -> Selector {
+        Selector::of_form(&ARC_SETS)
     }
 
     /// Every ``Authentication-Results`` header, parsed.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn auth_results(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "auth_results")
+    fn auth_results(&self) -> Selector {
+        Selector::of_form(&AUTH_RESULTS)
     }
 
     /// The ``compauth`` verdict of the newest trusted ``Authentication-Results``.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn compauth(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "compauth")
+    fn compauth(&self) -> Selector {
+        Selector::of_form(&COMPAUTH)
     }
 
     /// The DKIM verdict of the newest trusted ``Authentication-Results``.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn dkim(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "dkim")
+    fn dkim(&self) -> Selector {
+        Selector::of_form(&DKIM)
     }
 
     /// Every ``DKIM-Signature`` header, parsed.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn dkim_signatures(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "dkim_signatures")
+    fn dkim_signatures(&self) -> Selector {
+        Selector::of_form(&DKIM_SIGNATURES)
     }
 
     /// The DMARC verdict of the newest trusted ``Authentication-Results``.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn dmarc(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "dmarc")
+    fn dmarc(&self) -> Selector {
+        Selector::of_form(&DMARC)
     }
 
     /// Every ``X-Microsoft-Antispam`` and ``X-Forefront-Antispam-Report`` header, parsed.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn microsoft_antispam(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "microsoft_antispam")
+    fn microsoft_antispam(&self) -> Selector {
+        Selector::of_form(&MICROSOFT_ANTISPAM)
     }
 
     #[new]
@@ -231,20 +233,20 @@ impl SecuritySelector {
     /// One struct per message, with the parsed ``hops`` of the ``Received`` headers and their
     /// ``issues``.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn received_hops(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "received_hops")
+    fn received_hops(&self) -> Selector {
+        Selector::of_form(&RECEIVED_HOPS)
     }
 
     /// Every ``Received-SPF`` header, parsed.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn received_spf(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "received_spf")
+    fn received_spf(&self) -> Selector {
+        Selector::of_form(&RECEIVED_SPF)
     }
 
     /// The SPF verdict of the newest trusted ``Authentication-Results``.
     #[expect(clippy::unused_self, reason = "a method of the class, as called")]
-    fn spf(&self) -> PyResult<Selector> {
-        Selector::of_form(Owner::Security, "spf")
+    fn spf(&self) -> Selector {
+        Selector::of_form(&SPF)
     }
 
     /// The selectors for security triage: the default columns plus every structured and verdict
