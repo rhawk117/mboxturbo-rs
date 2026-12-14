@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::ptr;
+use std::sync::OnceLock;
 
 use mail_parser::{MessagePart, PartKind};
 
@@ -10,6 +11,7 @@ use crate::message::embedded_message::EmbeddedMessage;
 use crate::message::fields::{Mail, attachment_bytes, is_inline_part};
 use crate::message::header_block::HeaderBlock;
 use crate::message::layout::Placement;
+use crate::message::mime_section::{MimeSection, Numbering};
 
 /// The value of a part's `Content-Disposition` header, matched in any case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +80,7 @@ pub enum MimePartKind {
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct MimePart<'mail> {
+    numbering: Numbering<'mail>,
     part: MessagePart<'mail>,
     placement: Placement<'mail>,
 }
@@ -86,8 +89,11 @@ impl<'mail> MimePart<'mail> {
     pub(crate) fn all(
         mail: &'mail Mail<'_>,
         placement: Placement<'mail>,
+        positions: &'mail OnceLock<Vec<u32>>,
     ) -> impl Iterator<Item = Self> + use<'mail> {
-        mail.parts().map(move |part| Self::new(part, placement))
+        let numbering = Numbering::new(mail, positions);
+        mail.parts()
+            .map(move |part| Self::new(part, placement, numbering))
     }
 
     /// The body as stored, still transfer-encoded: what follows the blank line that ends the
@@ -104,12 +110,12 @@ impl<'mail> MimePart<'mail> {
     /// The parts directly inside this one, in order: the parts of a multipart, or the root part
     /// of an embedded message. Empty for every other kind.
     pub fn children(&self) -> impl Iterator<Item = MimePart<'mail>> + use<'mail> {
-        let placement = self.placement;
+        let (placement, numbering) = (self.placement, self.numbering);
         let embedded = self.part.nested().map(|inner| inner.root_part());
         self.part
             .children()
             .chain(embedded)
-            .map(move |part| Self::new(part, placement))
+            .map(move |part| Self::new(part, placement, numbering))
     }
 
     /// The `Content-ID` as the parser gives it: the angle brackets are removed, so a field
@@ -187,6 +193,10 @@ impl<'mail> MimePart<'mail> {
         is_inline_part(&self.part)
     }
 
+    fn is_message_root_multipart(&self) -> bool {
+        self.kind() == MimePartKind::Multipart && self.part.parent().is_none()
+    }
+
     /// What the part holds.
     #[must_use]
     pub fn kind(&self) -> MimePartKind {
@@ -214,11 +224,16 @@ impl<'mail> MimePart<'mail> {
             .map(|content_type| content_type.ctype())
     }
 
-    fn new(part: MessagePart<'mail>, placement: Placement<'mail>) -> Self {
+    fn new(
+        part: MessagePart<'mail>,
+        placement: Placement<'mail>,
+        numbering: Numbering<'mail>,
+    ) -> Self {
         // A part decoded from an encoded embedded message indexes its own buffer, not the file.
         Self {
             part,
             placement: placement.with_source(part.message().source()),
+            numbering,
         }
     }
 
@@ -231,7 +246,31 @@ impl<'mail> MimePart<'mail> {
             .part
             .parent()
             .or_else(|| self.part.message().container())?;
-        Some(Self::new(holder, self.placement))
+        Some(Self::new(holder, self.placement, self.numbering))
+    }
+
+    /// The IMAP section number of this part (RFC 3501 section 6.4.5), such as `4.2.2.1`, which
+    /// [`MboxMessage::mime_part`](crate::MboxMessage::mime_part) turns back into the part.
+    ///
+    /// `None` exactly for a multipart that is the root of the outermost message or of an embedded
+    /// one: such a part has no number, and the numbers of its children continue from the part
+    /// holding the message, if there is one. The first call on a message numbers every part of it
+    /// in one pass; each call after that costs the depth of the part.
+    #[must_use]
+    pub fn section(&self) -> Option<MimeSection> {
+        if self.is_message_root_multipart() {
+            return None;
+        }
+        let mut numbers = Vec::new();
+        let mut current = Some(*self);
+        while let Some(part) = current {
+            if !part.is_message_root_multipart() {
+                numbers.push(part.numbering.position(part.part.id())?);
+            }
+            current = part.parent();
+        }
+        numbers.reverse();
+        MimeSection::from_numbers(numbers)
     }
 
     /// The text of a text or HTML part, transfer-decoded and converted from its charset to UTF-8,

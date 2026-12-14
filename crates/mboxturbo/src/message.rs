@@ -7,6 +7,7 @@ mod from_line;
 mod header_block;
 pub(crate) mod layout;
 mod mime_part;
+mod mime_section;
 pub(crate) mod record;
 
 use std::borrow::Cow;
@@ -25,6 +26,7 @@ pub use self::from_line::FromLine;
 pub use self::header_block::{HeaderBlock, HeaderField};
 use self::layout::Placement;
 pub use self::mime_part::{ContentDisposition, MimePart, MimePartKind};
+pub use self::mime_section::{MimeSection, MimeSectionError};
 pub use crate::mapped_file::FileSpan;
 
 /// A mailbox address as written in a header: either part may be missing.
@@ -114,6 +116,7 @@ impl Attachment<'_> {
 pub struct MboxMessage<'mailbox> {
     head: OnceLock<Option<Mail<'mailbox>>>,
     position: usize,
+    positions: OnceLock<Vec<u32>>,
     span: FileSpan<'mailbox>,
     whole: OnceLock<Option<Mail<'mailbox>>>,
 }
@@ -216,19 +219,33 @@ impl<'mailbox> MboxMessage<'mailbox> {
         self.head()?.message_id()
     }
 
+    /// The part with this IMAP section number, or `None` when the message has no such part.
+    /// Reading it parses the whole message.
+    ///
+    /// The lookup walks the parts of each level it passes to reach the number's position, so
+    /// one lookup costs the sum of the widths of those levels; use
+    /// [`MimePart::section`] and a walk when numbering every part.
+    #[must_use]
+    pub fn mime_part(&self, section: &MimeSection) -> Option<MimePart<'_>> {
+        let root = self.mime_parts().next()?;
+        mime_section::find(root, section)
+    }
+
     /// Every MIME part: the root first, then the others in document order, the parts of embedded
     /// messages included, each once. A container comes before its children. Reading it parses
     /// the whole message; it yields nothing when the parser finds no message.
     pub fn mime_parts(&self) -> impl Iterator<Item = MimePart<'_>> {
-        self.whole()
-            .into_iter()
-            .flat_map(|mail| MimePart::all(mail, Placement::new(self.span, mail.root().source())))
+        self.whole().into_iter().flat_map(|mail| {
+            let placement = Placement::new(self.span, mail.root().source());
+            MimePart::all(mail, placement, &self.positions)
+        })
     }
 
     pub(crate) const fn new(position: usize, span: FileSpan<'mailbox>) -> Self {
         Self {
             head: OnceLock::new(),
             position,
+            positions: OnceLock::new(),
             span,
             whole: OnceLock::new(),
         }
@@ -514,6 +531,34 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
             message.subject(),
             before.as_deref(),
             "a successful full parse does not change the subject"
+        );
+    }
+
+    #[test]
+    fn walking_the_parts_builds_no_position_table_until_a_section_is_asked_for() {
+        let (_directory, mailbox) = mailbox();
+        let message = mailbox.message(0).expect("fixture has one message");
+        assert_eq!(
+            message.mime_parts().count(),
+            3,
+            "the fixture has three parts"
+        );
+        assert!(
+            message.positions.get().is_none(),
+            "a walk that never numbers leaves the position table empty"
+        );
+        let first = message
+            .mime_parts()
+            .nth(1)
+            .expect("the fixture has a first child");
+        assert_eq!(
+            first.section().map(|section| section.to_string()),
+            Some("1".to_owned()),
+            "the first child of the root is part 1"
+        );
+        assert!(
+            message.positions.get().is_some(),
+            "the first section() call fills the position table"
         );
     }
 

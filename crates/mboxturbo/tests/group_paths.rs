@@ -3,7 +3,7 @@
 use mboxturbo::message::{
     Address, Attachment, ContentDisposition, EmbeddedMessage, EntryAttachment, FileSpan, FromLine,
     HeaderBlock, HeaderField, MboxEntry, MboxMessage, MessageBody, MessageHeaders, MimePart,
-    MimePartKind, Timestamp,
+    MimePartKind, MimeSection, MimeSectionError, Timestamp,
 };
 use mboxturbo::narrowing::{DateBounds, Narrowed, Narrowing, Selection};
 use mboxturbo::pipeline::{Column, Compression, HeaderReading, OwnedRecordBatchReader, Pipeline};
@@ -68,6 +68,8 @@ mod tests {
             item!(MessageHeaders, ::mboxturbo::MessageHeaders),
             item!(MimePart<'static>, ::mboxturbo::MimePart<'static>),
             item!(MimePartKind, ::mboxturbo::MimePartKind),
+            item!(MimeSection, ::mboxturbo::MimeSection),
+            item!(MimeSectionError, ::mboxturbo::MimeSectionError),
             item!(Timestamp, ::mboxturbo::Timestamp),
         ]
     }
