@@ -33,6 +33,7 @@ disallowed-methods = [
     { path = "core::result::Result::unwrap_or", reason = "a fallback hides the error: propagate it, or #[expect] with why the fallback is correct (rust.md 1)" },
     { path = "core::convert::identity", reason = "unwrap_or_else(identity) swallows the error variant (rust.md 1)" },
     { path = "std::panic::catch_unwind", reason = "containing a panic hides a bug: #[expect] with the upstream bug being contained (rust.md 1)" },
+    { path = "alloc::boxed::Box::leak", reason = "leaking turns borrowed data into 'static for good: borrow it, or let a value own it as long as it is needed, or #[expect] with why the allocation must live to the end of the process (rust.md 7)" },
     { path = "u8::strict_add", reason = "strict_* panics on overflow: use checked_/saturating_ and handle it, or #[expect] with the bound that makes overflow impossible (rust.md 3)" },
     { path = "u8::strict_sub", reason = "strict_* panics on overflow: use checked_/saturating_ and handle it, or #[expect] with the bound that makes overflow impossible (rust.md 3)" },
     { path = "u8::strict_mul", reason = "strict_* panics on overflow: use checked_/saturating_ and handle it, or #[expect] with the bound that makes overflow impossible (rust.md 3)" },
