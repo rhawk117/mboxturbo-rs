@@ -1,11 +1,13 @@
 //! One message: raw bytes borrowed from the mailbox mapping, parsed once on first use.
 
+mod entry;
 pub(crate) mod fields;
 pub(crate) mod record;
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+pub use self::entry::{EntryAttachment, MboxEntry, MessageBody, MessageHeaders};
 use self::fields::{FULL_PARSER, Mail, contain_parser_panic, strip_separator};
 
 /// A mailbox address as written in a header: either part may be missing.
@@ -46,11 +48,7 @@ impl Attachment<'_> {
     /// The full media type, such as `application/pdf`.
     #[must_use]
     pub fn content_type(&self) -> Option<String> {
-        let media_type = self.media_type?;
-        Some(self.media_subtype.map_or_else(
-            || media_type.to_owned(),
-            |subtype| format!("{media_type}/{subtype}"),
-        ))
+        full_media_type(self.media_type, self.media_subtype)
     }
 }
 
@@ -98,6 +96,7 @@ impl Attachment<'_> {
 )]
 pub struct MboxMessage<'mailbox> {
     head: OnceLock<Option<Mail<'mailbox>>>,
+    position: usize,
     raw: &'mailbox [u8],
     whole: OnceLock<Option<Mail<'mailbox>>>,
 }
@@ -164,9 +163,10 @@ impl<'mailbox> MboxMessage<'mailbox> {
         self.head()?.message_id()
     }
 
-    pub(crate) const fn new(raw: &'mailbox [u8]) -> Self {
+    pub(crate) const fn new(position: usize, raw: &'mailbox [u8]) -> Self {
         Self {
             head: OnceLock::new(),
+            position,
             raw,
             whole: OnceLock::new(),
         }
@@ -177,6 +177,12 @@ impl<'mailbox> MboxMessage<'mailbox> {
     /// was contained.
     pub fn parse(&self) -> bool {
         self.whole().is_some()
+    }
+
+    /// The zero-based position of this message in its mailbox, the one it was looked up at.
+    #[must_use]
+    pub const fn position(&self) -> usize {
+        self.position
     }
 
     /// Raw bytes exactly as stored, including the mbox `From ` separator line.
@@ -201,11 +207,26 @@ impl<'mailbox> MboxMessage<'mailbox> {
         fields::addresses(self.head().and_then(mail_parser::Message::to))
     }
 
+    /// Copies the raw bytes and decodes the headers, the bodies and the attachment names into an
+    /// entry that outlives the mailbox. Attachment data stays encoded in the copy until it is read.
+    #[must_use]
+    pub fn to_entry(&self) -> MboxEntry {
+        MboxEntry::new(self)
+    }
+
     fn whole(&self) -> Option<&Mail<'mailbox>> {
         self.whole
             .get_or_init(|| contain_parser_panic(|| FULL_PARSER.parse(strip_separator(self.raw))))
             .as_ref()
     }
+}
+
+fn full_media_type(top: Option<&str>, subtype: Option<&str>) -> Option<String> {
+    let top_level = top?;
+    Some(subtype.map_or_else(
+        || top_level.to_owned(),
+        |second| format!("{top_level}/{second}"),
+    ))
 }
 
 #[cfg(test)]
@@ -214,7 +235,7 @@ mod tests {
     use std::fs;
 
     use crate::message::fields::unfold;
-    use crate::{Mailbox, test_open};
+    use crate::{Mailbox, MboxMessage, test_open};
 
     const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
 From: A <a@example.com>\nSubject: lazy\nMessage-ID: <m@example.com>\n\
@@ -312,6 +333,22 @@ Content-Type: multipart/mixed; boundary=\"B\"\n\n--B\nContent-Type: text/plain\n
             Some("m@example.com"),
             "the message id also falls back to the header-only parse"
         );
+    }
+
+    #[test]
+    fn an_entry_of_a_failed_parse_keeps_the_date_and_reports_no_bodies() {
+        let with_date =
+            MboxMessage::new(0, b"From a\nDate: Mon, 01 Jan 2024 12:00:00 +0000\n\nx\n");
+        assert!(with_date.whole.set(None).is_ok(), "the cell was empty");
+        let entry = with_date.to_entry();
+        assert_eq!(
+            entry.headers().date(),
+            with_date.date(),
+            "the date survives a failed parse"
+        );
+        assert!(with_date.date().is_some(), "the fixture has a valid date");
+        assert!(!entry.body().is_parsed(), "the parse flag is false");
+        assert_eq!(entry.body().text_bodies().count(), 0, "no bodies");
     }
 
     #[test]

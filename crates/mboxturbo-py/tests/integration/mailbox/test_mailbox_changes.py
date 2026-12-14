@@ -17,6 +17,7 @@ from mboxturbo import (
     MailboxExporterOptions,
     MailboxLockedError,
     MboxTurboError,
+    Message,
     ParquetExporter,
     Positions,
 )
@@ -64,7 +65,7 @@ def rewrite_in_place(path: Path) -> None:
 
 
 def export_positions(mailbox: Mailbox, target: Path) -> int:
-    return mailbox.select(['position']).use_exporter(
+    return mailbox.select(Message().position()).use_exporter(
         ParquetExporter, MailboxExporterOptions(target)
     )
 
@@ -108,7 +109,7 @@ def test_filter_messages_after_a_rewrite_narrows_and_leaves_the_check_to_the_exp
 ) -> None:
     with Mailbox(mbox_path) as mailbox:
         rewrite_in_place(mbox_path)
-        narrowed = mailbox.select(['position']).filter_messages(narrowing)
+        narrowed = mailbox.select(Message().position()).filter_messages(narrowing)
         assert narrowed.messages == messages, (
             'the filter keeps its rows after the rewrite'
         )

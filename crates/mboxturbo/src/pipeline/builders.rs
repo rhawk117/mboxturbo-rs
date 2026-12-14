@@ -1,18 +1,19 @@
 use std::borrow::Cow;
 use std::fmt::Debug;
 
-use arrow_array::ArrayRef;
 use arrow_array::builder::{
-    ArrayBuilder, Int32Builder, LargeBinaryBuilder, ListBuilder, StringBuilder,
-    TimestampMicrosecondBuilder, UInt64Builder,
+    ArrayBuilder, BooleanBuilder, Int32Builder, LargeBinaryBuilder, ListBuilder, NullBuilder,
+    StringBuilder, TimestampMicrosecondBuilder, UInt64Builder,
 };
-use arrow_schema::ArrowError;
-use mail_parser::AddressList;
+use arrow_array::{ArrayRef, ListArray, StructArray};
+use arrow_schema::{ArrowError, DataType, Field};
+use mail_parser::{AddressList, HeaderForm, MessagePart};
 use mboxturbo_headers::AuthMethod;
 use sha2::{Digest as _, Sha256};
 
-use crate::columns::Column;
-use crate::message::Attachment;
+use crate::arrow_handle;
+use crate::columns::{Column, HeaderReading, body_fields, part_fields};
+use crate::message::Timestamp;
 use crate::message::fields::{self, Mail};
 use crate::message::record::{ColumnBuilder, Record};
 use crate::structured::{
@@ -55,31 +56,73 @@ impl ColumnBuilder for RawBuilder {
 }
 
 #[derive(Debug)]
+enum AddressSource {
+    Reparsed(String),
+    Standard(AddressHeader),
+}
+
+#[derive(Debug)]
 struct AddressesBuilder {
     builder: ListBuilder<StringBuilder>,
-    header: AddressHeader,
+    source: AddressSource,
 }
 
 impl ColumnBuilder for AddressesBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        append_addresses(&mut self.builder, self.header, record.mail());
+        match &self.source {
+            AddressSource::Standard(header) => {
+                append_addresses(&mut self.builder, *header, record.mail());
+            },
+            AddressSource::Reparsed(name) => {
+                let parsed = record
+                    .mail()
+                    .and_then(|mail| fields::reparsed(mail, name, HeaderForm::Addresses));
+                let list = parsed.as_ref().and_then(|found| found.value().as_address());
+                self.builder
+                    .values()
+                    .extend(fields::addresses(list).map(|address| address.email));
+                self.builder.append(true);
+            },
+        }
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
     }
+}
+
+#[derive(Debug)]
+enum TextSource {
+    FirstHeader(String),
+    Mail(MailText),
+    Reparsed { form: HeaderForm, name: String },
 }
 
 #[derive(Debug)]
 struct TextBuilder {
     builder: StringBuilder,
-    read: MailText,
+    source: TextSource,
 }
 
 impl ColumnBuilder for TextBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        self.builder
-            .append_option(record.mail().and_then(|mail| (self.read)(mail)));
+        match &self.source {
+            TextSource::Mail(read) => {
+                self.builder
+                    .append_option(record.mail().and_then(|mail| read(mail)));
+            },
+            TextSource::FirstHeader(name) => {
+                self.builder
+                    .append_option(first_header_value(name, record.mail()));
+            },
+            TextSource::Reparsed { form, name } => {
+                let parsed = record
+                    .mail()
+                    .and_then(|mail| fields::reparsed(mail, name, *form));
+                self.builder
+                    .append_option(parsed.as_ref().and_then(|found| found.value().as_text()));
+            },
+        }
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
@@ -88,30 +131,54 @@ impl ColumnBuilder for TextBuilder {
 }
 
 #[derive(Debug)]
-struct DateBuilder(TimestampMicrosecondBuilder);
+enum DateSource {
+    Named(String),
+    Standard,
+}
 
-impl ColumnBuilder for DateBuilder {
-    fn append(&mut self, record: &Record<'_>) {
-        self.0
-            .append_option(record.date().map(|found| micros(found.unix_seconds)));
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        finished(&mut self.0)
+impl DateSource {
+    fn read(&self, record: &Record<'_>) -> Option<Timestamp> {
+        match self {
+            Self::Standard => record.date(),
+            Self::Named(name) => fields::header_date(record.raw(), name),
+        }
     }
 }
 
 #[derive(Debug)]
-struct DateOffsetBuilder(Int32Builder);
+struct DateBuilder {
+    builder: TimestampMicrosecondBuilder,
+    source: DateSource,
+}
 
-impl ColumnBuilder for DateOffsetBuilder {
+impl ColumnBuilder for DateBuilder {
     fn append(&mut self, record: &Record<'_>) {
-        self.0
-            .append_option(record.date().map(|found| found.offset_minutes));
+        self.builder.append_option(
+            self.source
+                .read(record)
+                .map(|found| micros(found.unix_seconds)),
+        );
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        finished(&mut self.0)
+        finished(&mut self.builder)
+    }
+}
+
+#[derive(Debug)]
+struct DateOffsetBuilder {
+    builder: Int32Builder,
+    source: DateSource,
+}
+
+impl ColumnBuilder for DateOffsetBuilder {
+    fn append(&mut self, record: &Record<'_>) {
+        self.builder
+            .append_option(self.source.read(record).map(|found| found.offset_minutes));
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        finished(&mut self.builder)
     }
 }
 
@@ -131,42 +198,156 @@ impl ColumnBuilder for HeaderValuesBuilder {
     }
 }
 
-#[derive(Debug)]
-struct FirstHeaderValueBuilder {
-    builder: StringBuilder,
-    name: String,
+type PartReader<B> = fn(&mut B, &MessagePart<'_>);
+
+#[derive(Debug, Clone, Copy)]
+enum PartSet {
+    Attachments,
+    Inline,
 }
 
-impl ColumnBuilder for FirstHeaderValueBuilder {
-    fn append(&mut self, record: &Record<'_>) {
-        self.builder
-            .append_option(first_header_value(&self.name, record.mail()));
-    }
-
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        finished(&mut self.builder)
+impl PartSet {
+    fn of<'mail>(
+        self,
+        mail: &'mail Mail<'mail>,
+    ) -> Box<dyn Iterator<Item = MessagePart<'mail>> + 'mail> {
+        match self {
+            Self::Attachments => Box::new(fields::attachment_parts(mail)),
+            Self::Inline => Box::new(fields::inline_parts(mail)),
+        }
     }
 }
 
-type AttachmentReader<B> = fn(&mut B, &Attachment<'_>);
-
 #[derive(Debug)]
-struct AttachmentsBuilder<B: ArrayBuilder> {
+struct PartsBuilder<B: ArrayBuilder> {
     builder: ListBuilder<B>,
-    read: AttachmentReader<B>,
+    read: PartReader<B>,
+    set: PartSet,
 }
 
-impl<B: ArrayBuilder + Debug> ColumnBuilder for AttachmentsBuilder<B> {
+impl<B: ArrayBuilder + Debug> ColumnBuilder for PartsBuilder<B> {
     fn append(&mut self, record: &Record<'_>) {
-        let attachments = record.mail().into_iter().flat_map(fields::attachments);
-        for attachment in attachments {
-            (self.read)(self.builder.values(), &attachment);
+        let parts = record.mail().into_iter().flat_map(|mail| self.set.of(mail));
+        for part in parts {
+            (self.read)(self.builder.values(), &part);
         }
         self.builder.append(true);
     }
 
     fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
+    }
+}
+
+#[derive(Debug)]
+struct WholePartsBuilder {
+    content_id: StringBuilder,
+    content_type: StringBuilder,
+    data: LargeBinaryBuilder,
+    filename: StringBuilder,
+    is_inline: BooleanBuilder,
+    set: PartSet,
+    shape: ListBuilder<NullBuilder>,
+}
+
+impl WholePartsBuilder {
+    fn new(set: PartSet) -> Self {
+        Self {
+            content_id: StringBuilder::new(),
+            content_type: StringBuilder::new(),
+            data: LargeBinaryBuilder::new(),
+            filename: StringBuilder::new(),
+            is_inline: BooleanBuilder::new(),
+            set,
+            shape: ListBuilder::new(NullBuilder::new()),
+        }
+    }
+
+    fn push(&mut self, part: &MessagePart<'_>) {
+        self.filename.append_option(part.attachment_name());
+        self.content_type
+            .append_option(fields::part_content_type(part));
+        self.content_id.append_option(part.content_id());
+        self.is_inline.append_value(part.is_inline());
+        self.data.append_value(fields::attachment_bytes(part));
+    }
+}
+
+impl ColumnBuilder for WholePartsBuilder {
+    fn append(&mut self, record: &Record<'_>) {
+        let before = self.filename.len();
+        let set = self.set;
+        for part in record.mail().into_iter().flat_map(|mail| set.of(mail)) {
+            self.push(&part);
+        }
+        self.shape
+            .values()
+            .append_nulls(self.filename.len().saturating_sub(before));
+        self.shape.append(true);
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        let values = StructArray::try_new(
+            part_fields(),
+            vec![
+                arrow_handle::array(self.filename.finish()),
+                arrow_handle::array(self.content_type.finish()),
+                arrow_handle::array(self.content_id.finish()),
+                arrow_handle::array(self.is_inline.finish()),
+                arrow_handle::array(self.data.finish()),
+            ],
+            None,
+        )?;
+        let item = arrow_handle::field(Field::new("item", DataType::Struct(part_fields()), true));
+        let (_, offsets, _, nulls) = self.shape.finish().into_parts();
+        Ok(arrow_handle::array(ListArray::try_new(
+            item,
+            offsets,
+            arrow_handle::array(values),
+            nulls,
+        )?))
+    }
+}
+
+#[derive(Debug)]
+struct BodyBuilder {
+    html: ListBuilder<StringBuilder>,
+    is_parsed: BooleanBuilder,
+    plain_text: ListBuilder<StringBuilder>,
+}
+
+impl BodyBuilder {
+    fn new() -> Self {
+        Self {
+            html: text_list(),
+            is_parsed: BooleanBuilder::new(),
+            plain_text: text_list(),
+        }
+    }
+}
+
+impl ColumnBuilder for BodyBuilder {
+    fn append(&mut self, record: &Record<'_>) {
+        let mail = record.mail();
+        let plain_text = mail.into_iter().flat_map(fields::text_bodies);
+        self.plain_text.values().extend(plain_text.map(Some));
+        self.plain_text.append(true);
+        let html = mail.into_iter().flat_map(fields::html_bodies);
+        self.html.values().extend(html.map(Some));
+        self.html.append(true);
+        self.is_parsed.append_value(mail.is_some());
+    }
+
+    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+        Ok(arrow_handle::array(StructArray::try_new(
+            body_fields(),
+            vec![
+                arrow_handle::array(self.plain_text.finish()),
+                arrow_handle::array(self.html.finish()),
+                arrow_handle::array(self.is_parsed.finish()),
+            ],
+            None,
+        )?))
     }
 }
 
@@ -201,11 +382,39 @@ fn boxed(builder: impl ColumnBuilder + 'static) -> Box<dyn ColumnBuilder> {
     Box::new(builder)
 }
 
-fn attachments<B>(builder: ListBuilder<B>, read: AttachmentReader<B>) -> Box<dyn ColumnBuilder>
+fn parts<B>(builder: ListBuilder<B>, set: PartSet, read: PartReader<B>) -> Box<dyn ColumnBuilder>
 where
     B: ArrayBuilder + Debug,
 {
-    boxed(AttachmentsBuilder { builder, read })
+    boxed(PartsBuilder { builder, read, set })
+}
+
+fn names(set: PartSet) -> Box<dyn ColumnBuilder> {
+    parts(text_list(), set, |values, part| {
+        values.append_option(part.attachment_name());
+    })
+}
+
+fn types(set: PartSet) -> Box<dyn ColumnBuilder> {
+    parts(text_list(), set, |values, part| {
+        values.append_option(fields::part_content_type(part));
+    })
+}
+
+fn sizes(set: PartSet) -> Box<dyn ColumnBuilder> {
+    parts(
+        ListBuilder::new(UInt64Builder::new()),
+        set,
+        |values, part| {
+            values.append_value(widen(fields::attachment_bytes(part).len()));
+        },
+    )
+}
+
+fn digests(set: PartSet) -> Box<dyn ColumnBuilder> {
+    parts(text_list(), set, |values, part| {
+        values.append_value(sha256_hex(&fields::attachment_bytes(part)));
+    })
 }
 
 #[expect(
@@ -222,13 +431,13 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
     let addresses = |header| {
         boxed(AddressesBuilder {
             builder: text_list(),
-            header,
+            source: AddressSource::Standard(header),
         })
     };
     let text = |read| {
         boxed(TextBuilder {
             builder: StringBuilder::new(),
-            read,
+            source: TextSource::Mail(read),
         })
     };
     let header_values = |name: &str| {
@@ -247,33 +456,38 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
         Column::Cc => addresses(AddressHeader::Cc),
         Column::ReplyTo => addresses(AddressHeader::ReplyTo),
         Column::Subject => text(|mail| mail.subject().map(Cow::Borrowed)),
-        Column::Date => boxed(DateBuilder(utc_timestamps(rows))),
-        Column::DateOffsetMinutes => boxed(DateOffsetBuilder(Int32Builder::with_capacity(rows))),
+        Column::Date => boxed(DateBuilder {
+            builder: utc_timestamps(rows),
+            source: DateSource::Standard,
+        }),
+        Column::DateOffsetMinutes => boxed(DateOffsetBuilder {
+            builder: Int32Builder::with_capacity(rows),
+            source: DateSource::Standard,
+        }),
         Column::MessageId => text(|mail| mail.message_id().map(Cow::Borrowed)),
         Column::Received => header_values("received"),
         Column::AuthenticationResults => header_values("authentication-results"),
         Column::ReceivedSpf => header_values("received-spf"),
         Column::DkimSignature => header_values("dkim-signature"),
-        Column::ReturnPath => boxed(FirstHeaderValueBuilder {
+        Column::ReturnPath => boxed(TextBuilder {
             builder: StringBuilder::new(),
-            name: "return-path".to_owned(),
+            source: TextSource::FirstHeader("return-path".to_owned()),
         }),
         Column::Text => text(|mail| Some(Cow::Owned(text_body(mail)))),
         Column::Html => text(|mail| Some(Cow::Owned(html_body(mail)))),
-        Column::AttachmentNames => attachments(text_list(), |values, attachment| {
-            values.append_option(attachment.filename);
-        }),
-        Column::AttachmentTypes => attachments(text_list(), |values, attachment| {
-            values.append_option(attachment.content_type());
-        }),
-        Column::AttachmentSizes => attachments(
-            ListBuilder::new(UInt64Builder::new()),
-            |values, attachment| values.append_value(widen(attachment.data.len())),
-        ),
-        Column::AttachmentSha256 => attachments(text_list(), |values, attachment| {
-            values.append_value(sha256_hex(&attachment.data));
-        }),
+        Column::Body => boxed(BodyBuilder::new()),
+        Column::AttachmentNames => names(PartSet::Attachments),
+        Column::AttachmentTypes => types(PartSet::Attachments),
+        Column::AttachmentSizes => sizes(PartSet::Attachments),
+        Column::AttachmentSha256 => digests(PartSet::Attachments),
+        Column::Attachments => boxed(WholePartsBuilder::new(PartSet::Attachments)),
+        Column::InlinePartNames => names(PartSet::Inline),
+        Column::InlinePartTypes => types(PartSet::Inline),
+        Column::InlinePartSizes => sizes(PartSet::Inline),
+        Column::InlinePartSha256 => digests(PartSet::Inline),
+        Column::InlineParts => boxed(WholePartsBuilder::new(PartSet::Inline)),
         Column::Header(name) => header_values(name),
+        Column::HeaderAs { name, reading } => reading_builder(name, *reading, rows),
         Column::AuthResults => boxed(AuthResultsColumn::new()),
         Column::ArcSets => boxed(ArcSetsColumn::new()),
         Column::DkimSignatures => boxed(DkimSignaturesColumn::new()),
@@ -285,6 +499,33 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
         Column::VerdictDkim => boxed(VerdictColumn::new(AuthMethod::Dkim)),
         Column::VerdictCompauth => boxed(VerdictColumn::new(AuthMethod::CompAuth)),
     }
+}
+
+fn reading_builder(header: &str, reading: HeaderReading, rows: usize) -> Box<dyn ColumnBuilder> {
+    let name = header.to_owned();
+    match reading {
+        HeaderReading::Addresses => boxed(AddressesBuilder {
+            builder: text_list(),
+            source: AddressSource::Reparsed(name),
+        }),
+        HeaderReading::Date => boxed(DateBuilder {
+            builder: utc_timestamps(rows),
+            source: DateSource::Named(name),
+        }),
+        HeaderReading::MessageId => reparsed_text(name, HeaderForm::MessageIds),
+        HeaderReading::Text => reparsed_text(name, HeaderForm::Text),
+        HeaderReading::UtcOffset => boxed(DateOffsetBuilder {
+            builder: Int32Builder::with_capacity(rows),
+            source: DateSource::Named(name),
+        }),
+    }
+}
+
+fn reparsed_text(name: String, form: HeaderForm) -> Box<dyn ColumnBuilder> {
+    boxed(TextBuilder {
+        builder: StringBuilder::new(),
+        source: TextSource::Reparsed { form, name },
+    })
 }
 
 fn text_list() -> ListBuilder<StringBuilder> {

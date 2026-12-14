@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use arrow_schema::{DataType, Field, TimeUnit};
+use arrow_schema::{DataType, Field, Fields, TimeUnit};
 use mail_parser::{HeaderForm, HeaderName};
 
 use crate::structured;
@@ -13,13 +13,29 @@ const OPT_IN: u8 = 1;
 
 const UNPARSED: u8 = 4;
 
+const WHOLE: u8 = 8;
+
 static HEADER_SPEC: ColumnSpec = ColumnSpec::new("", Column::Header(String::new()), text_list);
 
-static NAMED: [ColumnSpec; 33] = [
+static ADDRESSES_SPEC: ColumnSpec =
+    ColumnSpec::new("", reading_column(HeaderReading::Addresses), text_list);
+
+static DATE_SPEC: ColumnSpec =
+    ColumnSpec::new("", reading_column(HeaderReading::Date), utc_micros).with_flags(UNPARSED);
+
+static MESSAGE_ID_SPEC: ColumnSpec =
+    ColumnSpec::new("", reading_column(HeaderReading::MessageId), utf8);
+
+static TEXT_SPEC: ColumnSpec = ColumnSpec::new("", reading_column(HeaderReading::Text), utf8);
+
+static UTC_OFFSET_SPEC: ColumnSpec =
+    ColumnSpec::new("", reading_column(HeaderReading::UtcOffset), int32).with_flags(UNPARSED);
+
+static NAMED: [ColumnSpec; 40] = [
     ColumnSpec::new("position", Column::Position, uint64).with_flags(UNPARSED),
     ColumnSpec::new("offset", Column::Offset, uint64).with_flags(UNPARSED),
     ColumnSpec::new("size", Column::Size, uint64).with_flags(UNPARSED),
-    ColumnSpec::new("raw", Column::Raw, binary).with_flags(OPT_IN | UNPARSED),
+    ColumnSpec::new("raw", Column::Raw, binary).with_flags(OPT_IN | UNPARSED | WHOLE),
     ColumnSpec {
         column: Column::From,
         data_type: text_list,
@@ -75,10 +91,17 @@ static NAMED: [ColumnSpec; 33] = [
     ColumnSpec::new("return_path", Column::ReturnPath, utf8),
     ColumnSpec::new("text", Column::Text, utf8).with_flags(BODY),
     ColumnSpec::new("html", Column::Html, utf8).with_flags(BODY),
+    ColumnSpec::new("body", Column::Body, body_type).with_flags(BODY),
     ColumnSpec::new("attachment_names", Column::AttachmentNames, text_list).with_flags(BODY),
     ColumnSpec::new("attachment_types", Column::AttachmentTypes, text_list).with_flags(BODY),
     ColumnSpec::new("attachment_sizes", Column::AttachmentSizes, size_list).with_flags(BODY),
     ColumnSpec::new("attachment_sha256", Column::AttachmentSha256, text_list).with_flags(BODY),
+    ColumnSpec::new("attachments", Column::Attachments, parts_type).with_flags(BODY | WHOLE),
+    ColumnSpec::new("inline_parts", Column::InlineParts, parts_type).with_flags(BODY | WHOLE),
+    ColumnSpec::new("inline_part_names", Column::InlinePartNames, text_list).with_flags(BODY),
+    ColumnSpec::new("inline_part_types", Column::InlinePartTypes, text_list).with_flags(BODY),
+    ColumnSpec::new("inline_part_sizes", Column::InlinePartSizes, size_list).with_flags(BODY),
+    ColumnSpec::new("inline_part_sha256", Column::InlinePartSha256, text_list).with_flags(BODY),
     ColumnSpec::new(
         "auth_results",
         Column::AuthResults,
@@ -150,6 +173,13 @@ pub enum Column {
     AttachmentSizes,
     /// Attachment media types such as `application/pdf`.
     AttachmentTypes,
+    /// Every attachment whole, in message order: a list of structs, empty when there are none.
+    ///
+    /// `filename`, `content_type` and `content_id` are `Utf8` and null when the part has none,
+    /// `is_inline` is `Boolean` and `data` is `LargeBinary`, the decoded bytes as
+    /// [`MboxEntry::attachments`](crate::MboxEntry::attachments) reads them. It needs the full
+    /// parse and is never a default.
+    Attachments,
     /// Every `Authentication-Results:` header parsed from its raw bytes, in header order;
     /// opt-in, never a default.
     ///
@@ -164,6 +194,12 @@ pub enum Column {
     AuthResults,
     /// Every raw `Authentication-Results:` value.
     AuthenticationResults,
+    /// The whole body of a message as one struct, as [`MboxEntry::body`](crate::MboxEntry::body)
+    /// reads it: `plain_text: List<Utf8>`, the plain-text bodies in order, `html: List<Utf8>`, the
+    /// HTML bodies in order, and `is_parsed: Boolean`, whether the MIME parse worked. A message
+    /// the parser cannot read has two empty lists and `false`; the struct, the lists and the flag
+    /// are never null. It needs the full parse and is never a default.
+    Body,
     /// Addresses in `Cc:`.
     Cc,
     /// `Date:` as a UTC timestamp, microsecond precision so Parquet keeps the type.
@@ -185,8 +221,31 @@ pub enum Column {
     From,
     /// Every raw value of any header, named `header:<Name>`.
     Header(String),
+    /// The last header called `name` read as `reading`, named `header:<Name>:<reading>` with
+    /// `<reading>` one of `text`, `addresses`, `date`, `utc_offset` and `message_id`. Header
+    /// names are matched ignoring ASCII case. It needs only the header block, and no default
+    /// includes it.
+    HeaderAs {
+        /// The header name, without a colon.
+        name: String,
+        /// How the header is read.
+        reading: HeaderReading,
+    },
     /// HTML bodies joined by newlines.
     Html,
+    /// File names of the inline parts, null for an unnamed part. See [`Column::InlineParts`].
+    InlinePartNames,
+    /// Lowercase hex SHA-256 of each decoded inline part.
+    InlinePartSha256,
+    /// Decoded sizes of the inline parts in bytes.
+    InlinePartSizes,
+    /// Media types of the inline parts such as `image/png`.
+    InlinePartTypes,
+    /// Every inline part whole, in message order, with the same struct as
+    /// [`Column::Attachments`]: the parts that are neither containers, text bodies nor
+    /// attachments, as [`MboxEntry::inline_parts`](crate::MboxEntry::inline_parts) lists them.
+    /// It needs the full parse and is never a default.
+    InlineParts,
     /// `Message-ID:` without angle brackets.
     MessageId,
     /// Every `X-Forefront-Antispam-Report:` and `X-Microsoft-Antispam:` header parsed from its
@@ -272,15 +331,76 @@ pub enum Column {
     VerdictSpf,
 }
 
+/// How [`Column::HeaderAs`] reads the last header of a name.
+///
+/// Each reading decodes from the header's raw value, so it never depends on, or conflicts with,
+/// how the shared parse reads that header for another column. Readings of `From`, `To`, `Cc`,
+/// `Reply-To`, `Subject`, `Message-ID` and `Date` equal the columns of those headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HeaderReading {
+    /// The addresses of the header, `List<Utf8>`, empty and never null when the header is
+    /// absent or holds none.
+    Addresses,
+    /// The header as a date, `Timestamp(Microsecond, "UTC")`, null when absent or unreadable;
+    /// like [`Column::Date`] it reads the message bytes without a parse.
+    Date,
+    /// The message id without angle brackets, nullable `Utf8`; the last id when the
+    /// header holds several.
+    MessageId,
+    /// The decoded text with RFC 2047 encoded words resolved, nullable `Utf8`.
+    Text,
+    /// The UTC offset of the date in minutes, nullable `Int32`, null when the date is
+    /// absent or unreadable.
+    UtcOffset,
+}
+
 /// A column name [`Column::from_name`] does not recognise.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "unknown column '{0}'; expected one of {known}, or header:<Name>",
+    "unknown column '{0}'; expected one of {known}, header:<Name> or header:<Name>:<reading>",
     known = Column::names().collect::<Vec<_>>().join(", ")
 )]
 pub struct UnknownColumn(String);
 
+impl HeaderReading {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "addresses" => Some(Self::Addresses),
+            "date" => Some(Self::Date),
+            "message_id" => Some(Self::MessageId),
+            "text" => Some(Self::Text),
+            "utc_offset" => Some(Self::UtcOffset),
+            _ => None,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Addresses => "addresses",
+            Self::Date => "date",
+            Self::MessageId => "message_id",
+            Self::Text => "text",
+            Self::UtcOffset => "utc_offset",
+        }
+    }
+
+    const fn spec(self) -> &'static ColumnSpec {
+        match self {
+            Self::Addresses => &ADDRESSES_SPEC,
+            Self::Date => &DATE_SPEC,
+            Self::MessageId => &MESSAGE_ID_SPEC,
+            Self::Text => &TEXT_SPEC,
+            Self::UtcOffset => &UTC_OFFSET_SPEC,
+        }
+    }
+}
+
 impl ColumnSpec {
+    const fn holds_bytes(&self) -> bool {
+        self.flags & WHOLE != 0
+    }
+
     const fn needs_body(&self) -> bool {
         self.flags & BODY != 0
     }
@@ -321,9 +441,12 @@ impl Column {
     }
 
     /// The columns selected when none are named: everything that needs only the header block,
-    /// except the opt-in [`Column::Raw`] and the structured columns [`Column::AuthResults`],
+    /// except the opt-in [`Column::Raw`], the structured columns [`Column::AuthResults`],
     /// [`Column::ArcSets`], [`Column::DkimSignatures`], [`Column::ReceivedHops`],
-    /// [`Column::ReceivedSpfParsed`] and [`Column::MicrosoftAntispam`].
+    /// [`Column::ReceivedSpfParsed`] and [`Column::MicrosoftAntispam`], and the verdict columns
+    /// ([`Column::VerdictDmarc`], [`Column::VerdictSpf`], [`Column::VerdictDkim`] and
+    /// [`Column::VerdictCompauth`]). [`Column::Header`] and [`Column::HeaderAs`] are in no
+    /// default either, though [`Column::is_opt_in`] is false for them.
     #[must_use]
     pub fn defaults() -> Vec<Self> {
         NAMED
@@ -337,11 +460,25 @@ impl Column {
         Field::new(self.name(), self.data_type(), true)
     }
 
-    /// The column called `name`: one of [`Column::names`], or `header:<Name>` for any header.
+    fn from_header_spec(spec: &str) -> Option<Self> {
+        let Some((header, reading)) = spec.split_once(':') else {
+            return (!spec.is_empty()).then(|| Self::Header(spec.to_owned()));
+        };
+        if header.is_empty() {
+            return None;
+        }
+        Some(Self::HeaderAs {
+            name: header.to_owned(),
+            reading: HeaderReading::from_name(reading)?,
+        })
+    }
+
+    /// The column called `name`: one of [`Column::names`], `header:<Name>` for any header, or
+    /// `header:<Name>:<reading>` for the last header called `<Name>` read as `<reading>`.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         if let Some(header) = name.strip_prefix(HEADER_PREFIX) {
-            return (!header.is_empty()).then(|| Self::Header(header.to_owned()));
+            return Self::from_header_spec(header);
         }
         NAMED
             .iter()
@@ -353,8 +490,16 @@ impl Column {
         self.spec().header_form.clone()
     }
 
-    /// Whether this column is left out of [`Column::defaults`]: raw bytes and the structured
-    /// header columns.
+    /// Whether one value of this column can hold a whole message or whole decoded parts (raw
+    /// bytes, attachments, inline parts), so a batch of them should stay small.
+    #[must_use]
+    pub fn holds_bytes(&self) -> bool {
+        self.spec().holds_bytes()
+    }
+
+    /// Whether this column is opt-in: true for [`Column::Raw`], the structured columns and the
+    /// verdict columns. The columns that need the full parse (see [`Column::needs_body`]) and
+    /// [`Column::Header`] and [`Column::HeaderAs`] are in no default too, yet return false.
     #[must_use]
     pub fn is_opt_in(&self) -> bool {
         self.spec().opt_in()
@@ -365,6 +510,9 @@ impl Column {
     pub fn name(&self) -> Cow<'static, str> {
         if let Self::Header(header) = self {
             return Cow::Owned(format!("{HEADER_PREFIX}{header}"));
+        }
+        if let Self::HeaderAs { name, reading } = self {
+            return Cow::Owned(format!("{HEADER_PREFIX}{name}:{}", reading.name()));
         }
         Cow::Borrowed(self.spec().name)
     }
@@ -411,6 +559,9 @@ impl Column {
         if matches!(self, Self::Header(_)) {
             return &HEADER_SPEC;
         }
+        if let Self::HeaderAs { reading, .. } = self {
+            return reading.spec();
+        }
         NAMED
             .iter()
             .find(|spec| spec.column == *self)
@@ -426,12 +577,46 @@ impl UnknownColumn {
     }
 }
 
+const fn reading_column(reading: HeaderReading) -> Column {
+    Column::HeaderAs {
+        name: String::new(),
+        reading,
+    }
+}
+
 const fn binary() -> DataType {
     DataType::LargeBinary
 }
 
 const fn int32() -> DataType {
     DataType::Int32
+}
+
+pub(crate) fn part_fields() -> Fields {
+    Fields::from(vec![
+        Field::new("filename", DataType::Utf8, true),
+        Field::new("content_type", DataType::Utf8, true),
+        Field::new("content_id", DataType::Utf8, true),
+        Field::new("is_inline", DataType::Boolean, true),
+        Field::new("data", DataType::LargeBinary, true),
+    ])
+}
+
+fn parts_type() -> DataType {
+    DataType::new_list(DataType::Struct(part_fields()), true)
+}
+
+pub(crate) fn body_fields() -> Fields {
+    let bodies = || DataType::new_list(DataType::Utf8, true);
+    Fields::from(vec![
+        Field::new("plain_text", bodies(), false),
+        Field::new("html", bodies(), false),
+        Field::new("is_parsed", DataType::Boolean, false),
+    ])
+}
+
+fn body_type() -> DataType {
+    DataType::Struct(body_fields())
 }
 
 fn size_list() -> DataType {
@@ -458,14 +643,16 @@ const fn utf8() -> DataType {
 mod tests {
     use super::{Column, NAMED};
 
-    static NON_HEADER: [Column; 33] = [
+    static NON_HEADER: [Column; 40] = [
         Column::ArcSets,
         Column::AttachmentNames,
         Column::AttachmentSha256,
         Column::AttachmentSizes,
         Column::AttachmentTypes,
+        Column::Attachments,
         Column::AuthResults,
         Column::AuthenticationResults,
+        Column::Body,
         Column::Cc,
         Column::Date,
         Column::DateOffsetMinutes,
@@ -473,6 +660,11 @@ mod tests {
         Column::DkimSignatures,
         Column::From,
         Column::Html,
+        Column::InlinePartNames,
+        Column::InlinePartSha256,
+        Column::InlinePartSizes,
+        Column::InlinePartTypes,
+        Column::InlineParts,
         Column::MessageId,
         Column::MicrosoftAntispam,
         Column::Offset,
@@ -507,7 +699,10 @@ mod tests {
                 "{column:?} has a NAMED row, so spec() never falls back to the header row"
             );
             assert!(
-                !matches!(column.spec().column, Column::Header(_)),
+                !matches!(
+                    column.spec().column,
+                    Column::Header(_) | Column::HeaderAs { .. }
+                ),
                 "{column:?} resolves to its own row, not the header row"
             );
         }
@@ -515,7 +710,11 @@ mod tests {
 
     #[test]
     fn every_name_round_trips() {
-        for name in Column::names().chain(["header:X-Mailer"]) {
+        for name in Column::names().chain([
+            "header:X-Mailer",
+            "header:X-Mailer:addresses",
+            "header:X-Mailer:utc_offset",
+        ]) {
             let column = Column::from_name(name)
                 .expect("every catalogued name and a header name parse back to a column");
             assert_eq!(column.name(), name, "name of {column:?}");
@@ -594,6 +793,18 @@ mod tests {
                 "{name} is opt-in, not a default"
             );
         }
+    }
+
+    #[test]
+    fn exactly_raw_attachments_and_inline_parts_hold_whole_bytes() {
+        let whole: Vec<&str> = Column::names()
+            .filter(|name| Column::from_name(name).is_some_and(|column| column.holds_bytes()))
+            .collect();
+        assert_eq!(
+            whole,
+            ["raw", "attachments", "inline_parts"],
+            "only these columns hold whole message or part bytes"
+        );
     }
 
     #[test]

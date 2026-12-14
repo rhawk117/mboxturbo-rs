@@ -1,8 +1,11 @@
 //! Every public item is importable by its group path as well as from the crate root.
 
-use mboxturbo::message::{Address, Attachment, MboxMessage, Timestamp};
+use mboxturbo::message::{
+    Address, Attachment, EntryAttachment, MboxEntry, MboxMessage, MessageBody, MessageHeaders,
+    Timestamp,
+};
 use mboxturbo::narrowing::{DateBounds, Narrowed, Narrowing, Selection};
-use mboxturbo::pipeline::{Compression, OwnedRecordBatchReader, Pipeline};
+use mboxturbo::pipeline::{Column, Compression, HeaderReading, OwnedRecordBatchReader, Pipeline};
 use mboxturbo::sink::{
     CsvExporter, Destination, DestinationKind, DestinationSink, EmlExporter, ExportSummary,
     FormulaEscaping, IpcExporter, JsonlExporter, MboxExporter, Overwrite, ParquetExporter, Staged,
@@ -42,7 +45,14 @@ mod tests {
         vec![
             item!(Address<'static>, ::mboxturbo::Address<'static>),
             item!(Attachment<'static>, ::mboxturbo::Attachment<'static>),
+            item!(
+                EntryAttachment<'static>,
+                ::mboxturbo::EntryAttachment<'static>
+            ),
+            item!(MboxEntry, ::mboxturbo::MboxEntry),
             item!(MboxMessage<'static>, ::mboxturbo::MboxMessage<'static>),
+            item!(MessageBody, ::mboxturbo::MessageBody),
+            item!(MessageHeaders, ::mboxturbo::MessageHeaders),
             item!(Timestamp, ::mboxturbo::Timestamp),
         ]
     }
@@ -50,7 +60,9 @@ mod tests {
     fn pipeline_items() -> Vec<(&'static str, &'static str, &'static str)> {
         vec![
             item!(OwnedRecordBatchReader, ::mboxturbo::OwnedRecordBatchReader),
+            item!(Column, ::mboxturbo::Column),
             item!(Compression, ::mboxturbo::Compression),
+            item!(HeaderReading, ::mboxturbo::HeaderReading),
             item!(Pipeline, ::mboxturbo::Pipeline),
         ]
     }

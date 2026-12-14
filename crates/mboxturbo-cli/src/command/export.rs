@@ -26,8 +26,9 @@ const STDOUT: &str = "-";
 /// The arguments of `mboxturbo export`.
 #[derive(Debug, Args)]
 pub(crate) struct ExportArgs {
-    /// Columns to write, comma-separated; `header:<Name>` selects any header [default: every
-    /// column that needs no body parsing].
+    /// Columns to write, comma-separated; `header:<Name>` selects any header and
+    /// `header:<Name>:<reading>` reads one as text, addresses, a date, a UTC offset or a message
+    /// id [default: every column that needs no body parsing].
     #[arg(long, value_delimiter = ',', value_name = "NAME,...")]
     columns: Option<Vec<String>>,
     /// The output format.

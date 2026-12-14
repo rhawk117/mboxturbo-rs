@@ -14,9 +14,10 @@ from mboxturbo import (
     ByteSink,
     ColumnSelectionOptions,
     Mailbox,
-    MailboxColumnSelection,
     MailboxExporter,
     MailboxExporterOptions,
+    MboxSelection,
+    Message,
     ParquetOptions,
 )
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
@@ -60,9 +61,9 @@ class ConformanceProbe(NullExporter):
 
 
 @pytest.fixture
-def selection(mailbox_writer: MailboxWriter) -> MailboxColumnSelection:
+def selection(mailbox_writer: MailboxWriter) -> MboxSelection:
     drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
-    return Mailbox(mailbox_writer.write(drafts)).select(['position'])
+    return Mailbox(mailbox_writer.write(drafts)).select(Message().position())
 
 
 class TestNamespace:
@@ -86,7 +87,7 @@ class TestProtocols:
         assert not isinstance(NoFinish(), MailboxExporter)
 
     def test_the_driver_hands_the_exporter_protocol_conforming_objects(
-        self, selection: MailboxColumnSelection, tmp_path: Path
+        self, selection: MboxSelection, tmp_path: Path
     ) -> None:
         probe = ConformanceProbe()
         selection.use_exporter(probe, MailboxExporterOptions(tmp_path / 'out'))
@@ -114,3 +115,9 @@ class TestOptionKeys:
             ColumnSelectionOptions.__optional_keys__,
             ColumnSelectionOptions.__readonly_keys__,
         ) == (frozenset(), keys, keys)
+
+
+class TestSelectors:
+    def test_the_selector_classes_are_exported(self) -> None:
+        names = {'Attachment', 'Body', 'Header', 'Message', 'Security', 'Selector'}
+        assert names <= set(mboxturbo.__all__)

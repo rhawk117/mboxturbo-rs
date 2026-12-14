@@ -171,6 +171,11 @@ mod plan_allocation {
     const BATCH_SIZE: usize = 1_000;
     const WINDOW_SLACK_BATCHES: usize = 8;
     const RANGE_BYTES: usize = 16;
+    // 76 base64 characters a line decode to 57 bytes.
+    const LARGE_PART_LINES: usize = 55_000;
+    const LARGE_PART_DECODED: usize = LARGE_PART_LINES * 57;
+    // A third of one decoded part: far above the column overhead, far below a decode.
+    const LAZY_PEAK_LIMIT: usize = 1 << 20;
     const THREAD_COUNTS: [usize; 2] = [1, 4];
     // The smaller is twice the largest window (4 threads, 8 batches of 1000), the larger 50 times.
     const EXPORT_SIZES: [usize; 2] = [16_000, 400_000];
@@ -356,6 +361,81 @@ mod plan_allocation {
             };
             sample.assert_within();
         }
+    }
+
+    // Two parts of about 3 MB decoded each, one attachment and one inline image.
+    fn large_parts_mailbox(directory: &TempDir) -> Arc<Mailbox> {
+        let line = "QUFB".repeat(19);
+        let mut body =
+            String::with_capacity(LARGE_PART_LINES.saturating_mul(line.len().saturating_add(1)));
+        for _ in 0..LARGE_PART_LINES {
+            writeln!(body, "{line}").expect("writing to a String cannot fail");
+        }
+        let text = format!(
+            "From a@example.com Mon Jan  1 00:00:00 2024\n\
+             Content-Type: multipart/mixed; boundary=\"B\"\n\n\
+             --B\nContent-Type: application/pdf\nContent-Transfer-Encoding: base64\n\
+             Content-Disposition: attachment; filename=\"a.pdf\"\n\n{body}\
+             --B\nContent-Type: image/png\nContent-ID: <pic@example.com>\n\
+             Content-Transfer-Encoding: base64\n\
+             Content-Disposition: inline; filename=\"p.png\"\n\n{body}--B--\n"
+        );
+        let path = directory.path().join("large-parts.mbox");
+        fs::write(&path, text).expect("fixture mbox is written");
+        Arc::new(open_mailbox(&path).expect("fixture mbox opens"))
+    }
+
+    fn peak_of_extracting(
+        metered: &MeteredPool,
+        mailbox: &Arc<Mailbox>,
+        columns: Vec<Column>,
+    ) -> usize {
+        let pipeline = Arc::new(Pipeline::new(columns, BATCH_SIZE));
+        let shared = Arc::clone(mailbox);
+        let (rows, peak) = metered.peak_of(move || {
+            let mut reader =
+                OwnedRecordBatchReader::new(shared, pipeline, Selection::Positions(vec![0]))
+                    .expect("position 0 is inside the mailbox");
+            reader
+                .next()
+                .expect("the selection has a first batch")
+                .expect("the first batch extracts")
+                .num_rows()
+        });
+        assert_eq!(rows, 1, "the fixture holds one message");
+        peak
+    }
+
+    #[test]
+    fn part_name_and_type_columns_do_not_decode_part_bytes() {
+        let directory = TempDir::new().expect("temp dir is created");
+        let mailbox = large_parts_mailbox(&directory);
+        let metered = MeteredPool::new(1);
+        let decoded = peak_of_extracting(
+            &metered,
+            &mailbox,
+            vec![Column::Attachments, Column::InlineParts],
+        );
+        assert!(
+            decoded >= LARGE_PART_DECODED,
+            "the whole-part columns peaked at {decoded} bytes, under the {LARGE_PART_DECODED} \
+             decoded bytes of one part: the meter must see a decode for this test to mean anything"
+        );
+        let lazy = peak_of_extracting(
+            &metered,
+            &mailbox,
+            vec![
+                Column::AttachmentNames,
+                Column::AttachmentTypes,
+                Column::InlinePartNames,
+                Column::InlinePartTypes,
+            ],
+        );
+        assert!(
+            lazy < LAZY_PEAK_LIMIT,
+            "the name and type columns peaked at {lazy} bytes, near the {LARGE_PART_DECODED} \
+             decoded bytes of one part: they must not decode part bytes (plan invariant I6)"
+        );
     }
 
     #[expect(

@@ -10,7 +10,7 @@ use super::*;
 #[pymethods]
 impl Mailbox {
     /// Whether a message with ``item``'s raw bytes is in the mailbox; ``False`` for anything
-    /// that is not a ``MboxMessage``, ``ValueError`` once closed.
+    /// that is not an ``MboxEntry``, ``ValueError`` once closed.
     fn __contains__(&self, item: &Bound<'_, PyAny>) -> PyResult<bool> {
         let len = self.__len__()?;
         Ok(self.find(item, 0..len)?.is_some())
@@ -27,28 +27,37 @@ impl Mailbox {
         self.slot.clear();
     }
 
-    /// The message at an integer position (negative counts from the end) or a list for a slice;
-    /// ``IndexError`` when the position is out of range, ``ValueError`` once closed.
+    /// The ``MboxEntry`` at an integer position (negative counts from the end) or a list of
+    /// entries for a slice of any step. Each entry is a full copy of its mail and a slice holds
+    /// full copies of every mail in it, so loop or use ``select()`` on large files. The entries
+    /// stay readable after ``close()``. ``IndexError`` when the position is out of range,
+    /// ``MboxTurboError`` naming a position whose message cannot be read, ``ValueError``
+    /// once closed. The interpreter is released while the mail is copied.
     fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let mailbox = self.slot.get()?;
         if let Ok(slice) = key.cast::<PySlice>() {
-            return select(&mailbox, slice)?.into_py_any(py);
+            let positions = slice_positions(&mailbox, slice)?;
+            let read = py.detach(|| read_positions(mailbox, positions))?;
+            let entries: Vec<PyMboxEntry> = read
+                .into_iter()
+                .map(|entry| entry.into_python(py))
+                .collect();
+            return entries.into_py_any(py);
         }
         let position = key
             .extract::<isize>()
             .map_err(|error| overflow_as_out_of_range(py, error))?;
-        resolve(position, mailbox.len())
-            .and_then(|resolved| PyMboxMessage::at(mailbox, resolved))
-            .ok_or_else(out_of_range)?
+        let resolved = resolve(position, mailbox.len()).ok_or_else(out_of_range)?;
+        py.detach(|| ReadEntry::at(&mailbox, resolved, AttachmentLoad::Lazy))?
+            .into_python(py)
             .into_py_any(py)
     }
 
-    /// A fresh iterator over every message; ``ValueError`` once closed.
-    fn __iter__(&self) -> PyResult<MessageIterator> {
-        Ok(MessageIterator {
-            mailbox: self.slot.get()?,
-            cursor: Cursor::new(),
-        })
+    /// A fresh iterator over every message as an ``MboxEntry``, in file order, each holding a
+    /// full copy of its mail; ``ValueError`` once closed. ``select()`` is the fast way to read a
+    /// few fields.
+    fn __iter__(&self) -> PyResult<EntryIterator> {
+        Ok(MboxEntries::new(self.slot.get()?).fresh_iterator())
     }
 
     /// The number of messages; ``ValueError`` once closed.
@@ -64,7 +73,8 @@ impl Mailbox {
         )
     }
 
-    /// A fresh iterator over every message, last first; ``ValueError`` once closed.
+    /// A fresh iterator over every message as an ``MboxEntry``, last first; ``ValueError``
+    /// once closed.
     fn __reversed__(&self) -> PyResult<ReversedIterator> {
         let mailbox = self.slot.get()?;
         Ok(ReversedIterator {
@@ -74,22 +84,9 @@ impl Mailbox {
         })
     }
 
-    /// Yields lists of up to ``size`` messages whose bodies and attachments are already decoded,
-    /// in parallel in Rust, while the next batch is read ahead. For passes that read only
-    /// header fields, plain iteration is faster: it never decodes bodies.
-    fn batches(&self, size: usize) -> PyResult<BatchIterator> {
-        if size == 0 {
-            return Err(PyValueError::new_err("batch size must be positive"));
-        }
-        Ok(BatchIterator {
-            mailbox: self.slot.get()?,
-            size,
-            cursor: Cursor::new(),
-        })
-    }
-
-    /// Releases this handle. Messages, iterators, selections and Arrow streams already taken keep
-    /// the mapping, and with it the lock, alive until they are dropped.
+    /// Releases this handle. Iterators, ``entries()`` objects, selections and Arrow streams
+    /// already taken keep the mapping, and with it the lock, alive until they are dropped; an
+    /// ``MboxEntry`` does not, and stays readable.
     fn close(&self) {
         self.slot.clear();
     }
@@ -97,13 +94,20 @@ impl Mailbox {
     /// The number of messages whose raw bytes are ``item``'s; ``ValueError`` once closed.
     fn count(&self, item: &Bound<'_, PyAny>) -> PyResult<usize> {
         let mailbox = self.slot.get()?;
-        let Ok(message) = item.cast::<PyMboxMessage>() else {
+        let Some(raw) = raw_of(item) else {
             return Ok(0);
         };
-        let raw = message.get().raw_bytes();
         Ok((0..mailbox.len())
             .filter(|&position| mailbox.raw(position) == Some(raw))
             .count())
+    }
+
+    /// Every message as an ``MboxEntry``, in mailbox order. An entry holds a full copy of its
+    /// mail, so a list of entries holds full copies. The result can be looped over more than once
+    /// and keeps working after ``close()``, and so do the entries; ``ValueError`` if the mailbox is
+    /// already closed.
+    fn entries(&self) -> PyResult<MboxEntries> {
+        Ok(MboxEntries::new(self.slot.get()?))
     }
 
     /// The first position in ``start:stop`` (slice rules, negative counting from the end) of a
@@ -119,8 +123,9 @@ impl Mailbox {
 
     /// Opens ``path`` with its index, kept where the class documentation says.
     ///
-    /// Neither ``path`` nor the index file may be written or truncated while the mailbox, or
-    /// any message taken from it, is alive; a violation is undefined behaviour (a crash), not
+    /// Neither ``path`` nor the index file may be written or truncated while the mailbox, an
+    /// iterator, an ``entries()`` object, a selection or an Arrow stream taken from it is alive
+    /// (an ``MboxEntry`` does not count); a violation is undefined behaviour (a crash), not
     /// an exception.
     #[new]
     #[pyo3(signature = (path, *, index = None))]
@@ -143,78 +148,20 @@ impl Mailbox {
             .map_err(|error| into_py_err(py, *error))
     }
 
-    /// Selects columns over every message, read as ``options`` (a ``ColumnSelectionOptions``
-    /// mapping) says; ``None`` columns selects every column that needs only headers. Name columns
-    /// with ``Column`` members, catalogue names (``subject``, ``received``…) or ``header:<Name>``
-    /// for any header's raw values; ``ValueError`` for an unknown column or option key,
-    /// ``TypeError`` for a column that is neither a member nor a string. Narrow the rows with
-    /// ``filter_messages``.
-    #[pyo3(signature = (columns = None, *, options = None))]
+    /// Selects what to read from every message, in the order given, as ``options`` (a
+    /// ``ColumnSelectionOptions`` mapping) says: ``select(Header('Subject'), Body().text())``.
+    /// Without selectors it reads the default columns. ``ValueError`` for an unknown option
+    /// key, ``TypeError`` for an argument that is not a selector, such as a list or a string.
+    /// Narrow the rows with ``filter_messages``.
+    #[pyo3(signature = (*selectors, options = None))]
     fn select(
         &self,
-        columns: Option<Vec<Bound<'_, PyAny>>>,
+        selectors: &Bound<'_, PyTuple>,
         options: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<MailboxColumnSelection> {
+    ) -> PyResult<MboxSelection> {
         let chosen = SelectionOptions::from_python(options)?;
-        let names = columns
-            .map(|requested| {
-                requested
-                    .iter()
-                    .map(requested_name)
-                    .collect::<PyResult<Vec<_>>>()
-            })
-            .transpose()?;
-        select_columns(self.slot.get()?, names, chosen)
-    }
-}
-
-#[pymethods]
-impl MessageIterator {
-    /// Returns the iterator itself.
-    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    /// The messages not yet claimed; a hint only, since other threads may claim concurrently.
-    fn __length_hint__(&self) -> usize {
-        self.mailbox.len().saturating_sub(self.cursor.position())
-    }
-
-    /// The next unclaimed message, or ``None`` (ending iteration) after the last.
-    fn __next__(&self) -> PyResult<Option<PyMboxMessage>> {
-        let position = self.cursor.advance(1);
-        if position >= self.mailbox.len() {
-            return Ok(None);
-        }
-        PyMboxMessage::at(Arc::clone(&self.mailbox), position)
-            .map(Some)
-            .ok_or_else(|| lookup_failed(&self.mailbox, position))
-    }
-}
-
-#[pymethods]
-impl BatchIterator {
-    /// Returns the iterator itself.
-    const fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    /// The next unclaimed batch, shorter at the end of the file, or ``None`` (ending iteration)
-    /// once all are claimed. The interpreter is released while the batch is parsed.
-    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Vec<PyMboxMessage>>> {
-        let start = self.cursor.advance(self.size);
-        if start >= self.mailbox.len() {
-            return Ok(None);
-        }
-        let end = start.saturating_add(self.size);
-        let batch: PyResult<Vec<PyMboxMessage>> = py.detach(|| {
-            self.mailbox.prefetch(end..end.saturating_add(self.size));
-            (start..end.min(self.mailbox.len()))
-                .into_par_iter()
-                .map(|position| parsed(&self.mailbox, position))
-                .collect()
-        });
-        batch.map(Some)
+        let columns = selected_columns(selectors)?;
+        Ok(select_columns(self.slot.get()?, columns, chosen))
     }
 }
 
@@ -225,8 +172,14 @@ impl ReversedIterator {
         slf
     }
 
-    /// The previous message, or ``StopIteration`` past the first.
-    fn __next__(&self) -> PyResult<Option<PyMboxMessage>> {
+    /// The entries not yet claimed; a hint only, since other threads may claim concurrently.
+    fn __length_hint__(&self) -> usize {
+        self.remaining.saturating_sub(self.cursor.position())
+    }
+
+    /// The previous entry, or ``None`` (ending iteration) past the first. The interpreter is
+    /// released while the entry is made.
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<PyMboxEntry>> {
         let claimed = self.cursor.advance(1);
         let Some(position) = self
             .remaining
@@ -235,9 +188,8 @@ impl ReversedIterator {
         else {
             return Ok(None);
         };
-        PyMboxMessage::at(Arc::clone(&self.mailbox), position)
-            .map(Some)
-            .ok_or_else(|| lookup_failed(&self.mailbox, position))
+        let read = py.detach(|| ReadEntry::at(&self.mailbox, position, AttachmentLoad::Lazy))?;
+        Ok(Some(read.into_python(py)))
     }
 }
 

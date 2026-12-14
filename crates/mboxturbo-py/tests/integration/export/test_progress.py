@@ -14,10 +14,12 @@ from mboxturbo import (
     Cancelled,
     CancelToken,
     DatetimeRange,
+    Header,
     Mailbox,
-    MailboxColumnSelection,
     MailboxExporterOptions,
+    MboxSelection,
     MboxTurboError,
+    Message,
     ParquetExporter,
 )
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
@@ -47,13 +49,13 @@ class Recorder:
 
 class TestProgress:
     @pytest.fixture
-    def selection(self, mailbox_writer: MailboxWriter) -> MailboxColumnSelection:
+    def selection(self, mailbox_writer: MailboxWriter) -> MboxSelection:
         drafts = [
             MessageDraft(sender='a@example.com', subject=f's{index}', body=['b'])
             for index in range(MESSAGES)
         ]
         return Mailbox(mailbox_writer.write(drafts)).select(
-            ['position', 'subject'], options={'batch_size': 2}
+            Message().position(), Header('Subject'), options={'batch_size': 2}
         )
 
     @pytest.fixture
@@ -61,7 +63,7 @@ class TestProgress:
         return tmp_path / 'out.parquet'
 
     def test_progress_reports_each_batch_up_to_the_total(
-        self, selection: MailboxColumnSelection, target: Path
+        self, selection: MboxSelection, target: Path
     ) -> None:
         recorder = Recorder()
         written = selection.use_exporter(
@@ -75,7 +77,7 @@ class TestProgress:
         assert {total for _, total in recorder.calls} == {MESSAGES}
 
     def test_a_cancelled_token_stops_the_export_and_leaves_no_file(
-        self, selection: MailboxColumnSelection, target: Path
+        self, selection: MboxSelection, target: Path
     ) -> None:
         token = CancelToken()
         assert not token.is_cancelled
@@ -90,7 +92,7 @@ class TestProgress:
         assert not target.exists()
 
     def test_a_token_cancelled_from_another_thread_stops_the_export(
-        self, selection: MailboxColumnSelection, target: Path
+        self, selection: MboxSelection, target: Path
     ) -> None:
         token = CancelToken()
         recorder = Recorder(delay=SLOW_CALLBACK_SECONDS)
@@ -108,7 +110,7 @@ class TestProgress:
         assert not target.exists()
 
     def test_a_raising_callback_cancels_with_its_exception_as_the_cause(
-        self, selection: MailboxColumnSelection, target: Path
+        self, selection: MboxSelection, target: Path
     ) -> None:
         failure = CallbackError('boom')
 
@@ -124,7 +126,7 @@ class TestProgress:
         assert not target.exists()
 
     def test_ctrl_c_cancels_with_the_keyboard_interrupt_as_the_cause(
-        self, selection: MailboxColumnSelection, target: Path
+        self, selection: MboxSelection, target: Path
     ) -> None:
         recorder = Recorder(delay=SLOW_CALLBACK_SECONDS)
         sender = threading.Thread(
@@ -145,7 +147,7 @@ class TestProgress:
 
     @pytest.mark.parametrize('stop', ['token', 'callback'])
     def test_a_stop_leaves_an_existing_target_byte_identical(
-        self, selection: MailboxColumnSelection, target: Path, stop: str
+        self, selection: MboxSelection, target: Path, stop: str
     ) -> None:
         selection.use_exporter(ParquetExporter, MailboxExporterOptions(target))
         before = target.read_bytes()
@@ -181,7 +183,7 @@ class TestZeroBatchExport:
         drafts = [MessageDraft(sender='a@example.com', subject='s', body=['b'])]
         empty = (
             Mailbox(mailbox_writer.write(drafts))
-            .select(['position'])
+            .select(Message().position())
             .filter_messages(DatetimeRange(until=datetime(1971, 1, 1, tzinfo=UTC)))
         )
         recorder = Recorder()

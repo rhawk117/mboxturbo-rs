@@ -5,6 +5,8 @@
 )]
 
 mod exporter;
+mod rows;
+mod values;
 mod worker;
 
 mod methods;
@@ -21,6 +23,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyCapsule, PyDict, PyMapping, PyTuple, PyType};
 
 use self::exporter::PythonExporter;
+use self::rows::{RowBatchIterator, RowIterator, rows_per_batch};
 use self::worker::run_export;
 use crate::errors::into_py_err;
 use crate::policy::{
@@ -36,10 +39,11 @@ pub(crate) struct CancelToken {
 
 /// Chosen columns over a mailbox, narrowed by ``filter_messages``. Any Arrow consumer reads it
 /// directly (``pyarrow.table``, ``polars.DataFrame``, ``DuckDB``), and ``use_exporter`` writes it.
-/// Each read extracts afresh, in parallel, parsing only what the columns need.
+/// Looping over it gives one tuple of Python values per message. Each read extracts afresh, in
+/// parallel, parsing only what the columns need.
 #[pyclass(frozen, module = "mboxturbo")]
 #[derive(Clone, Debug)]
-pub(crate) struct MailboxColumnSelection {
+pub(crate) struct MboxSelection {
     columns: Arc<[Column]>,
     excluded_undated: usize,
     mailbox: Arc<mboxturbo::Mailbox>,
@@ -81,7 +85,7 @@ impl Wanted {
     }
 }
 
-impl MailboxColumnSelection {
+impl MboxSelection {
     fn core_rows(&self) -> mboxturbo::Selection {
         // Core Selection owns its positions, and a selection can be read more than once.
         self.rows
@@ -123,6 +127,19 @@ impl MailboxColumnSelection {
             .overwrite(options.overwrite_policy())
             .selection(self.core_rows())
     }
+
+    fn row_iterator(&self, py: Python<'_>) -> PyResult<RowIterator> {
+        let rows = rows_per_batch(&self.columns, self.options.rows_per_batch());
+        // with_batch_size consumes its receiver, and the selection keeps its own options.
+        let options = self.options.clone().with_batch_size(rows)?;
+        let reader = OwnedRecordBatchReader::new(
+            Arc::clone(&self.mailbox),
+            Arc::new(pipeline_for(&self.columns, &options)),
+            self.core_rows(),
+        )
+        .map_err(|error| into_py_err(py, error))?;
+        Ok(RowIterator::new(Arc::clone(&self.columns), reader))
+    }
 }
 
 /// Writes a selection to one Parquet file. ``MailboxExporterOptions.extra`` may hold
@@ -156,12 +173,12 @@ fn parquet_compression(extra: &Bound<'_, PyAny>) -> PyResult<Compression> {
 
 pub(crate) fn select_columns(
     mailbox: Arc<mboxturbo::Mailbox>,
-    requested: Option<Vec<String>>,
+    requested: Vec<Column>,
     options: SelectionOptions,
-) -> PyResult<MailboxColumnSelection> {
+) -> MboxSelection {
     // Derived selections share this one slice instead of each copying the columns.
-    let columns: Arc<[Column]> = Arc::from(checked_columns(requested)?);
-    Ok(MailboxColumnSelection {
+    let columns: Arc<[Column]> = Arc::from(requested);
+    MboxSelection {
         excluded_undated: 0,
         messages: mailbox.len(),
         mailbox,
@@ -169,7 +186,7 @@ pub(crate) fn select_columns(
         columns,
         options,
         rows: None,
-    })
+    }
 }
 
 fn pipeline_for(columns: &[Column], options: &SelectionOptions) -> Pipeline {
@@ -177,13 +194,6 @@ fn pipeline_for(columns: &[Column], options: &SelectionOptions) -> Pipeline {
         // Core Pipeline::new takes ownership of its columns, so the shared slice is copied.
         Pipeline::new(columns.to_vec(), options.rows_per_batch()),
         Pipeline::trust,
-    )
-}
-
-fn checked_columns(requested: Option<Vec<String>>) -> PyResult<Vec<Column>> {
-    requested.map_or_else(
-        || Ok(Column::defaults()),
-        |names| Column::parse_all(&names).map_err(|error| PyValueError::new_err(error.to_string())),
     )
 }
 

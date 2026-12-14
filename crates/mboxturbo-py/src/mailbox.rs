@@ -5,12 +5,11 @@
 )]
 mod methods;
 
-use std::convert::identity;
 use std::ffi::{CStr, CString};
 use std::iter::successors;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use mboxturbo::{IndexPolicy, MailboxBuilder};
@@ -20,14 +19,15 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::types::{PySlice, PyTuple};
-use rayon::prelude::*;
 
 pub(crate) use self::methods::{disable_memory_leak_warnings, index_mbox_file};
-use crate::columns::requested_name;
-use crate::errors::{MailboxLockWarning, MboxTurboError, closed, into_py_err};
-use crate::export::{MailboxColumnSelection, select_columns};
-use crate::message::PyMboxMessage;
+use crate::entries::{EntryIterator, MboxEntries, read_positions};
+use crate::entry::{AttachmentLoad, PyMboxEntry, ReadEntry};
+use crate::errors::{MailboxLockWarning, closed, into_py_err};
+use crate::export::{MboxSelection, select_columns};
 use crate::policy::SelectionOptions;
+use crate::selectors::selected_columns;
+use crate::shared::{Cursor, Shared};
 
 static LEAK_WARNINGS: AtomicBool = AtomicBool::new(true);
 
@@ -38,8 +38,6 @@ const LEAK_ADVICE: &str = concat!(
 
 const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)` or call close(); \
     mboxturbo.disable_memory_leak_warnings() silences this";
-
-pub(crate) type Shared = Arc<mboxturbo::Mailbox>;
 
 #[derive(Debug)]
 struct Slot(RwLock<Option<Shared>>);
@@ -66,32 +64,6 @@ impl Slot {
     }
 }
 
-#[derive(Debug)]
-struct Cursor(AtomicUsize);
-
-impl Cursor {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the update closure always returns Some, so try_update never returns Err and \
-                  both arms of the Result carry the previous position"
-    )]
-    fn advance(&self, step: usize) -> usize {
-        self.0
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |at| {
-                Some(at.saturating_add(step))
-            })
-            .unwrap_or_else(identity)
-    }
-
-    const fn new() -> Self {
-        Self(AtomicUsize::new(0))
-    }
-
-    fn position(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
 /// An mbox file mapped read-only and indexed in parallel.
 ///
 /// Without ``index``, the index is saved beside the mailbox as ``<path>.mbxidx`` and reused
@@ -99,12 +71,16 @@ impl Cursor {
 /// in memory. ``index`` names a cache file instead: it is reused while it matches the mailbox
 /// and rebuilt and rewritten when it is missing or stale. Neither the mbox file nor its index
 /// file (the ``<path>.mbxidx`` sidecar, or ``index``) may be written or truncated while the
-/// mailbox, or any message taken from it, is alive. Python cannot enforce this: a violation is
-/// undefined behaviour, typically a crash of the process, not an exception. Parallel work uses a
-/// thread pool that does not survive ``os.fork()``; use the ``forkserver`` or ``spawn`` start
-/// method for multiprocessing. An open mailbox that is garbage-collected, including by the final
-/// collection when the interpreter exits, raises ``ResourceWarning`` naming its path (as an
-/// unclosed file does) unless ``disable_memory_leak_warnings()`` was called.
+/// mailbox, an iterator, an ``entries()`` object, a selection or an Arrow stream taken from it is
+/// alive; an ``MboxEntry`` does not keep the file mapped. Python cannot enforce this: a violation
+/// is undefined behaviour, typically a crash of the process, not an exception. Looping over a
+/// mailbox, or over ``reversed(mailbox)``, gives ``MboxEntry`` objects; each one holds a full copy
+/// of its mail, and a slice holds full copies of every mail in it, so loop or use ``select()`` on
+/// large files. Parallel work uses a thread pool that does not survive ``os.fork()``; use the
+/// ``forkserver`` or ``spawn`` start method for multiprocessing. An open mailbox that is
+/// garbage-collected, including by the final collection when the interpreter exits, raises
+/// ``ResourceWarning`` naming its path (as an unclosed file does) unless
+/// ``disable_memory_leak_warnings()`` was called.
 #[pyclass(frozen, sequence, module = "mboxturbo")]
 #[derive(Debug)]
 pub(crate) struct Mailbox {
@@ -131,36 +107,16 @@ impl Drop for Mailbox {
 impl Mailbox {
     fn find(&self, item: &Bound<'_, PyAny>, range: Range<usize>) -> PyResult<Option<usize>> {
         let mailbox = self.slot.get()?;
-        let Ok(message) = item.cast::<PyMboxMessage>() else {
+        let Some(raw) = raw_of(item) else {
             return Ok(None);
         };
-        let raw = message.get().raw_bytes();
         Ok(range
             .into_iter()
             .find(|&position| mailbox.raw(position) == Some(raw)))
     }
 }
 
-/// Iterates messages in file order; safe to share between threads, each ``next`` claiming a
-/// distinct message.
-#[pyclass(frozen, module = "mboxturbo")]
-#[derive(Debug)]
-pub(crate) struct MessageIterator {
-    cursor: Cursor,
-    mailbox: Shared,
-}
-
-/// Iterates lists of parsed messages; safe to share between threads, each ``next`` claiming a
-/// distinct batch.
-#[pyclass(frozen, module = "mboxturbo")]
-#[derive(Debug)]
-pub(crate) struct BatchIterator {
-    cursor: Cursor,
-    mailbox: Shared,
-    size: usize,
-}
-
-/// Iterates messages from last to first; safe to share between threads, each ``next`` claiming a
+/// Iterates entries from last to first; safe to share between threads, each ``next`` claiming a
 /// distinct message.
 #[pyclass(frozen, module = "mboxturbo")]
 pub(crate) struct ReversedIterator {
@@ -174,28 +130,19 @@ pub(crate) struct ReversedIterator {
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
               index, so every index is non-negative and below len and none is dropped"
 )]
-fn select(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<PyMboxMessage>> {
+fn slice_positions(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<usize>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
-    successors(Some(selection.start), |at| at.checked_add(selection.step))
-        .take(selection.slicelength)
-        .filter_map(|at| usize::try_from(at).ok())
-        .map(|at| {
-            PyMboxMessage::at(Arc::clone(mailbox), at).ok_or_else(|| lookup_failed(mailbox, at))
-        })
-        .collect()
+    Ok(
+        successors(Some(selection.start), |at| at.checked_add(selection.step))
+            .take(selection.slicelength)
+            .filter_map(|at| usize::try_from(at).ok())
+            .collect(),
+    )
 }
 
-fn parsed(mailbox: &Shared, position: usize) -> PyResult<PyMboxMessage> {
-    PyMboxMessage::parsed_at(Arc::clone(mailbox), position)
-        .ok_or_else(|| lookup_failed(mailbox, position))
-}
-
-/// A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
-fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
-    MboxTurboError::new_err(format!(
-        "message {position} of {} could not be read from the mailbox",
-        mailbox.len()
-    ))
+fn raw_of<'item>(item: &'item Bound<'_, PyAny>) -> Option<&'item [u8]> {
+    item.cast::<PyMboxEntry>()
+        .map_or(None, |entry| Some(entry.get().raw()))
 }
 
 fn unlocked_warning(path: &Path, state: mboxturbo::LockState) -> Option<String> {
@@ -282,7 +229,7 @@ fn clamp(at: isize, len: usize) -> usize {
     unsafe_code,
     reason = "the Python caller accepts the documented no-write contract for the mapped file"
 )]
-fn open_mapped(
+pub(crate) fn open_mapped(
     path: &Path,
     index: Option<&Path>,
 ) -> Result<mboxturbo::Mailbox, Box<mboxturbo::MboxTurboError>> {
@@ -322,6 +269,8 @@ mod tests {
     use std::process::id;
 
     use super::*;
+    use crate::errors::MboxTurboError;
+    use crate::shared::lookup_failed;
 
     #[test]
     fn an_installed_or_unsupported_handler_produces_no_warning() {

@@ -117,18 +117,6 @@ pub struct Mailbox {
     source: IndexSource,
 }
 
-/// The result of [`Mailbox::parse_batch`]: the parsed messages and the positions that failed.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct ParsedBatch<'mailbox> {
-    /// Every existing message in the requested range, in position order, failed parses included.
-    pub messages: Vec<MboxMessage<'mailbox>>,
-    /// Mailbox positions, ascending, whose full parse produced nothing. This includes a message
-    /// whose parser panicked, which is contained and reported the same way as a message with no
-    /// MIME part.
-    pub unparsed: Vec<usize>,
-}
-
 /// The result of [`Mailbox::date_range`]: the selected positions and the undated count.
 ///
 /// Converts into [`Selection::Positions`](crate::Selection::Positions) with `Selection::from`.
@@ -414,7 +402,8 @@ impl Mailbox {
     /// The message at `position`, parsed lazily on first field access.
     #[must_use]
     pub fn message(&self, position: usize) -> Option<MboxMessage<'_>> {
-        self.raw(position).map(MboxMessage::new)
+        self.raw(position)
+            .map(|raw| MboxMessage::new(position, raw))
     }
 
     /// The index this mailbox serves lookups from, rebuilt in place when a block fails its checks.
@@ -515,35 +504,6 @@ impl Mailbox {
         )
     }
 
-    /// The messages at `positions` (clamped to those that exist), all parsed in parallel.
-    ///
-    /// `messages` holds every message in the clamped range in position order, including those
-    /// that failed to parse; `unparsed` lists the positions among them whose full parse
-    /// produced nothing.
-    #[must_use]
-    pub fn parse_batch(&self, positions: Range<usize>) -> ParsedBatch<'_> {
-        let parsed: Vec<(usize, bool, MboxMessage<'_>)> = self
-            .clamped(positions)
-            .into_par_iter()
-            .map(|position| {
-                let (_span, raw) = self.row(position);
-                let message = MboxMessage::new(raw);
-                (position, message.parse(), message)
-            })
-            .collect();
-        let mut batch = ParsedBatch {
-            messages: Vec::with_capacity(parsed.len()),
-            unparsed: Vec::new(),
-        };
-        for (position, complete, message) in parsed {
-            if !complete {
-                batch.unparsed.push(position);
-            }
-            batch.messages.push(message);
-        }
-        batch
-    }
-
     /// Asks the kernel to start reading the messages at `positions` in the background.
     pub fn prefetch(&self, positions: Range<usize>) {
         if let Some(range) = self.message_index().span_of(positions) {
@@ -580,10 +540,6 @@ impl Mailbox {
         let index = self.message_index();
         index.force_rebuild();
         index.span(position)
-    }
-
-    fn row(&self, position: usize) -> (Range<usize>, &[u8]) {
-        self.bounded(self.checked_span(position))
     }
 
     pub(crate) fn rows(&self, positions: Range<usize>) -> impl Iterator<Item = Row<'_>> {

@@ -7,9 +7,11 @@
 
 #[cfg(test)]
 mod pipeline {
+    use std::borrow::Cow;
     use std::fs::{self, File};
     use std::ops::Range;
     use std::path::{Path, PathBuf};
+    use std::slice;
     use std::sync::Arc;
 
     use arrow_array::cast::AsArray as _;
@@ -17,7 +19,9 @@ mod pipeline {
         Int8Type, Int32Type, TimestampMicrosecondType, UInt8Type, UInt64Type,
     };
     use arrow_array::{Array as _, RecordBatch, StructArray};
+    use arrow_schema::DataType;
     use mail_parser::MessageParser;
+    use mboxturbo::message::EntryAttachment;
     use mboxturbo::{
         Column, Compression, Destination, Export, Mailbox, MboxTurboError, OwnedRecordBatchReader,
         ParquetExporter, Pipeline, Selection, TrustSet,
@@ -51,6 +55,38 @@ Content-Transfer-Encoding: base64\n\
 \n\
 AAEC\n\
 --B--\n";
+
+    const INLINE_IMAGE: &str = "From a@example.com Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\
+\n\
+--B\n\
+Content-Type: text/plain\n\
+\n\
+hi\n\
+--B\n\
+Content-Type: image/png\n\
+Content-ID: <p@x>\n\
+Content-Transfer-Encoding: base64\n\
+Content-Disposition: inline; filename=\"p.png\"\n\
+\n\
+AAEC\n\
+--B\n\
+Content-Type: application/pdf\n\
+Content-Disposition: attachment; filename=\"a.pdf\"\n\
+\n\
+raw\n\
+--B--\n";
+
+    const READING_PAIRS: [(&str, &str, &str); 8] = [
+        ("from", "addresses", "from"),
+        ("to", "addresses", "to"),
+        ("cc", "addresses", "cc"),
+        ("reply-to", "addresses", "reply_to"),
+        ("subject", "text", "subject"),
+        ("message-id", "message_id", "message_id"),
+        ("date", "date", "date"),
+        ("date", "utc_offset", "date_offset_minutes"),
+    ];
 
     const DATE_MIX: [&str; 10] = [
         "Date: Mon, 01 Jan 2024 12:00:00 +0000\n",
@@ -201,6 +237,22 @@ Subject: none of these headers\n\
 \n\
 body\n";
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct BodyCell {
+        html: Vec<String>,
+        is_parsed: bool,
+        plain_text: Vec<String>,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct PartCell {
+        content_id: Option<String>,
+        content_type: Option<String>,
+        data: Vec<u8>,
+        filename: Option<String>,
+        is_inline: bool,
+    }
+
     struct Fixture {
         directory: TempDir,
         mailbox: Arc<Mailbox>,
@@ -235,6 +287,10 @@ body\n";
         }
 
         fn with(contents: &str) -> Self {
+            Self::with_bytes(contents.as_bytes())
+        }
+
+        fn with_bytes(contents: &[u8]) -> Self {
             let directory = tempfile::tempdir().expect("temporary directory is created");
             let path = directory.path().join("inbox.mbox");
             fs::write(&path, contents).expect("fixture mbox is written");
@@ -313,7 +369,7 @@ body\n";
         let (fixture, batch) = header_batch(&[Column::Raw]);
         assert_eq!(
             batch.schema().field(0).data_type(),
-            &arrow_schema::DataType::LargeBinary,
+            &DataType::LargeBinary,
             "raw uses 64-bit offsets"
         );
         let cells = batch.column(0).as_binary::<i64>();
@@ -1549,6 +1605,608 @@ body\n",
                 0,
                 "column {column} is empty for a bare message"
             );
+        }
+    }
+
+    fn header_as(name: &str, reading: &str) -> Column {
+        Column::from_name(&format!("header:{name}:{reading}"))
+            .expect("a header reading name parses")
+    }
+
+    fn header_line() -> impl Strategy<Value = Vec<u8>> {
+        let names = prop::sample::select(vec![
+            "From",
+            "to",
+            "CC",
+            "Reply-To",
+            "SUBJECT",
+            "Message-ID",
+            "date",
+            "X-Other",
+        ]);
+        let values = prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..30),
+            "[ -~]{0,30}".prop_map(String::into_bytes),
+            Just(b" =?UTF-8?Q?caf=C3=A9?= <a@b.example>".to_vec()),
+            Just(b" Mon, 01 Jan 2024 12:00:00 -0500".to_vec()),
+            Just(b" <id1@x> <id2@y>".to_vec()),
+            Just(b" A <a@x.org>, \"B, C\" <b@y.org>,\n c@z.org".to_vec()),
+            Just(b" =?UTF-8?B?w6k=?=\n =?UTF-8?Q?x?=".to_vec()),
+        ];
+        (names, values).prop_map(|(name, value)| {
+            let mut line = format!("{name}:").into_bytes();
+            line.extend(value);
+            line.push(b'\n');
+            line
+        })
+    }
+
+    fn arbitrary_mbox() -> impl Strategy<Value = Vec<u8>> {
+        let structured = prop::collection::vec(header_line(), 0..9).prop_map(|lines| {
+            let mut message = b"From x Mon Jan  1 00:00:00 2024\n".to_vec();
+            message.extend(lines.concat());
+            message.extend_from_slice(b"\nbody\n\n");
+            message
+        });
+        let raw = prop::collection::vec(any::<u8>(), 0..200).prop_map(|bytes| {
+            let mut message = b"From x Mon Jan  1 00:00:00 2024\n".to_vec();
+            message.extend(bytes);
+            message.extend_from_slice(b"\n\n");
+            message
+        });
+        prop::collection::vec(prop_oneof![structured, raw], 1..4)
+            .prop_map(|messages| messages.concat())
+    }
+
+    fn first_batch(fixture: &Fixture, columns: &[Column]) -> RecordBatch {
+        fixture
+            .batches(columns, 8)
+            .into_iter()
+            .next()
+            .expect("at most three messages fit one batch of eight")
+    }
+
+    #[test]
+    fn a_header_reading_has_its_own_arrow_name_and_type() {
+        let columns = [
+            (
+                header_as("X-Tag", "text"),
+                "header:X-Tag:text",
+                DataType::Utf8,
+            ),
+            (
+                header_as("X-Tag", "utc_offset"),
+                "header:X-Tag:utc_offset",
+                DataType::Int32,
+            ),
+        ];
+        let pipeline = Pipeline::new(columns.iter().map(|entry| entry.0.clone()).collect(), 1);
+        let schema = pipeline.schema();
+        for (position, (column, name, data_type)) in columns.iter().enumerate() {
+            assert_eq!(
+                column.name(),
+                *name,
+                "the column name is header:<Name>:<reading>"
+            );
+            assert_eq!(
+                schema.field(position).data_type(),
+                data_type,
+                "{name} has its reading's Arrow type"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_header_reading_is_an_unknown_column() {
+        assert_eq!(
+            Column::from_name("header:X-Tag:colour"),
+            None,
+            "an unknown reading after the colon is an unknown column"
+        );
+    }
+
+    #[test]
+    fn header_readings_are_in_no_default_and_need_no_body() {
+        let column = header_as("X-Tag", "addresses");
+        assert!(!column.needs_body(), "a reading parses headers only");
+        assert!(
+            !Column::defaults().contains(&column),
+            "a reading is in none of the defaults"
+        );
+    }
+
+    #[test]
+    fn two_readings_of_a_custom_header_do_not_disturb_each_other() {
+        let fixture = Fixture::with(
+            "From x Mon Jan  1 00:00:00 2024\nX-Tag: Jane <jane@example.com>\n\
+             X-Tag: <id@x.example>\n\nbody\n",
+        );
+        let alone_addresses = first_batch(&fixture, &[header_as("x-tag", "addresses")]);
+        let alone_ids = first_batch(&fixture, &[header_as("x-tag", "message_id")]);
+        let together = first_batch(
+            &fixture,
+            &[
+                header_as("x-tag", "addresses"),
+                header_as("x-tag", "message_id"),
+                header_as("x-tag", "text"),
+            ],
+        );
+        assert_eq!(
+            together.column(0).as_ref(),
+            alone_addresses.column(0).as_ref(),
+            "the address reading is the same beside a message-id reading"
+        );
+        assert_eq!(
+            together.column(1).as_ref(),
+            alone_ids.column(0).as_ref(),
+            "the message-id reading is the same beside an address reading"
+        );
+        assert_eq!(
+            together.column(1).as_string::<i32>().value(0),
+            "id@x.example",
+            "the last X-Tag header supplies the message id"
+        );
+    }
+
+    fn whole_part_cells(batch: &RecordBatch, column: usize) -> Vec<Vec<PartCell>> {
+        let lists = batch.column(column).as_list::<i32>();
+        assert_eq!(
+            lists.null_count(),
+            0,
+            "a message without parts has an empty list"
+        );
+        (0..lists.len())
+            .map(|row| part_cells_of(lists.value(row).as_struct()))
+            .collect()
+    }
+
+    fn part_cells_of(parts: &StructArray) -> Vec<PartCell> {
+        let texts = |index: usize| -> Vec<Option<String>> {
+            parts
+                .column(index)
+                .as_string::<i32>()
+                .iter()
+                .map(|value| value.map(str::to_owned))
+                .collect()
+        };
+        let (filenames, types, ids) = (texts(0), texts(1), texts(2));
+        let flags = parts.column(3).as_boolean();
+        let data = parts.column(4).as_binary::<i64>();
+        (0..parts.len())
+            .map(|part| PartCell {
+                content_id: ids[part].clone(),
+                content_type: types[part].clone(),
+                data: data.value(part).to_vec(),
+                filename: filenames[part].clone(),
+                is_inline: flags.value(part),
+            })
+            .collect()
+    }
+
+    fn entry_part_cells<'entry>(
+        parts: impl Iterator<Item = EntryAttachment<'entry>>,
+    ) -> Vec<PartCell> {
+        parts
+            .map(|part| PartCell {
+                content_id: part.content_id().map(str::to_owned),
+                content_type: part.content_type().map(str::to_owned),
+                data: part.data().into_owned(),
+                filename: part.filename().map(str::to_owned),
+                is_inline: part.is_inline(),
+            })
+            .collect()
+    }
+
+    fn sha256_text(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
+    fn attached_part() -> impl Strategy<Value = Vec<u8>> {
+        (0_u8..5, prop::collection::vec(any::<u8>(), 0..40)).prop_map(|(kind, payload)| {
+            let head: &[u8] = match kind {
+                0 => {
+                    b"Content-Type: application/octet-stream; name=\"a.bin\"\n\
+Content-Transfer-Encoding: base64\nContent-Disposition: attachment\n\n"
+                },
+                1 => {
+                    b"Content-Type: application/pdf\n\
+Content-Disposition: attachment; filename=\"b.pdf\"\n\n"
+                },
+                2 => {
+                    b"Content-Type: image/png\nContent-ID: <i@x>\nContent-Disposition: inline\n\
+Content-Transfer-Encoding: quoted-printable\n\n"
+                },
+                3 => b"Content-Type: message/rfc822\n\nSubject: nested\n\n",
+                _ => b"Content-Type: text/plain\n\n",
+            };
+            [b"--B\n", head, payload.as_slice(), b"\n"].concat()
+        })
+    }
+
+    fn attached_mbox() -> impl Strategy<Value = Vec<u8>> {
+        const HEAD: &[u8] = b"From x Mon Jan  1 00:00:00 2024\n\
+Content-Type: multipart/mixed; boundary=\"B\"\n\n";
+        let message = prop::collection::vec(attached_part(), 0..5)
+            .prop_map(|parts| [HEAD, parts.concat().as_slice(), b"--B--\n\n"].concat());
+        prop::collection::vec(message, 1..3).prop_map(|messages| messages.concat())
+    }
+
+    #[test]
+    fn the_whole_part_columns_are_in_no_default_and_are_not_opt_in() {
+        let wholes = [
+            "attachments",
+            "inline_parts",
+            "inline_part_names",
+            "inline_part_types",
+            "inline_part_sizes",
+            "inline_part_sha256",
+        ];
+        for name in wholes {
+            let column = Column::from_name(name).expect("the new column name parses");
+            assert!(column.needs_body(), "{name} needs the full parse");
+            assert!(!column.is_opt_in(), "{name} is not opt-in");
+            assert!(
+                !Column::defaults().contains(&column),
+                "{name} is in no default"
+            );
+        }
+    }
+
+    #[test]
+    fn the_attachments_column_is_a_list_of_part_structs_with_the_named_fields() {
+        let (_fixture, batch) = header_batch(&[Column::Attachments]);
+        let DataType::List(item) = batch.schema().field(0).data_type().clone() else {
+            panic!("attachments is a list column");
+        };
+        let DataType::Struct(fields) = item.data_type() else {
+            panic!("the list holds structs");
+        };
+        let described: Vec<_> = fields
+            .iter()
+            .map(|field| (field.name().as_str(), field.data_type().clone()))
+            .collect();
+        assert_eq!(
+            described,
+            vec![
+                ("filename", DataType::Utf8),
+                ("content_type", DataType::Utf8),
+                ("content_id", DataType::Utf8),
+                ("is_inline", DataType::Boolean),
+                ("data", DataType::LargeBinary),
+            ],
+            "the struct fields of a whole part"
+        );
+    }
+
+    #[test]
+    fn the_attachments_column_holds_each_whole_attachment_and_an_empty_list_when_none() {
+        let (_fixture, batch) = header_batch(&[Column::Attachments]);
+        assert_eq!(
+            whole_part_cells(&batch, 0),
+            vec![
+                Vec::new(),
+                vec![PartCell {
+                    content_id: None,
+                    content_type: Some("application/octet-stream".to_owned()),
+                    data: vec![0, 1, 2],
+                    filename: Some("x.bin".to_owned()),
+                    is_inline: false,
+                }]
+            ],
+            "the base64 attachment is decoded and the message without one gets an empty list"
+        );
+    }
+
+    #[test]
+    fn the_inline_parts_column_holds_the_whole_inline_image() {
+        let fixture = Fixture::with(INLINE_IMAGE);
+        let batch = first_batch(&fixture, &[Column::InlineParts]);
+        assert_eq!(
+            whole_part_cells(&batch, 0),
+            vec![vec![PartCell {
+                content_id: Some("p@x".to_owned()),
+                content_type: Some("image/png".to_owned()),
+                data: vec![0, 1, 2],
+                filename: Some("p.png".to_owned()),
+                is_inline: true,
+            }]],
+            "the inline image is one whole part with its content id and flag"
+        );
+    }
+
+    #[test]
+    fn the_inline_part_name_and_type_columns_list_each_part() {
+        let fixture = Fixture::with(INLINE_IMAGE);
+        let batch = first_batch(
+            &fixture,
+            &[Column::InlinePartNames, Column::InlinePartTypes],
+        );
+        assert_eq!(
+            text_lists(&batch, 0),
+            vec![vec!["p.png".to_owned()]],
+            "inline part names"
+        );
+        assert_eq!(
+            text_lists(&batch, 1),
+            vec![vec!["image/png".to_owned()]],
+            "inline part types"
+        );
+    }
+
+    #[test]
+    fn the_inline_part_size_and_hash_columns_describe_the_decoded_bytes() {
+        let fixture = Fixture::with(INLINE_IMAGE);
+        let batch = first_batch(
+            &fixture,
+            &[Column::InlinePartSizes, Column::InlinePartSha256],
+        );
+        assert_eq!(
+            batch
+                .column(0)
+                .as_list::<i32>()
+                .value(0)
+                .as_primitive::<UInt64Type>()
+                .values()
+                .to_vec(),
+            vec![3],
+            "inline part sizes are decoded sizes"
+        );
+        assert_eq!(
+            text_lists(&batch, 1),
+            vec![vec![sha256_text(&[0, 1, 2])]],
+            "inline part hashes are of the decoded bytes"
+        );
+    }
+
+    #[test]
+    fn an_inline_image_is_not_an_attachment() {
+        let fixture = Fixture::with(INLINE_IMAGE);
+        let batch = first_batch(&fixture, &[Column::Attachments]);
+        assert_eq!(
+            whole_part_cells(&batch, 0),
+            vec![vec![PartCell {
+                content_id: None,
+                content_type: Some("application/pdf".to_owned()),
+                data: b"raw".to_vec(),
+                filename: Some("a.pdf".to_owned()),
+                is_inline: false,
+            }]],
+            "the inline image is not an attachment, only the pdf is"
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_whole_part_columns_equal_the_entry_parts_on_arbitrary_bytes(
+            mbox in prop_oneof![arbitrary_mbox(), attached_mbox()],
+        ) {
+            let fixture = Fixture::with_bytes(&mbox);
+            let batch = first_batch(&fixture, &[Column::Attachments, Column::InlineParts]);
+            let entries: Vec<_> = (0..fixture.mailbox.len())
+                .map(|position| {
+                    fixture
+                        .mailbox
+                        .message(position)
+                        .expect("every position below len holds a message")
+                        .to_entry()
+                })
+                .collect();
+            prop_assert_eq!(
+                whole_part_cells(&batch, 0),
+                entries
+                    .iter()
+                    .map(|entry| entry_part_cells(entry.attachments()))
+                    .collect::<Vec<_>>(),
+                "attachments equal MboxEntry::attachments in order and value"
+            );
+            prop_assert_eq!(
+                whole_part_cells(&batch, 1),
+                entries
+                    .iter()
+                    .map(|entry| entry_part_cells(entry.inline_parts()))
+                    .collect::<Vec<_>>(),
+                "inline_parts equal MboxEntry::inline_parts in order and value"
+            );
+        }
+    }
+
+    fn body_cells(batch: &RecordBatch, column: usize) -> Vec<BodyCell> {
+        let body = batch.column(column).as_struct();
+        assert_eq!(body.null_count(), 0, "the body struct is never null");
+        let lists = |index: usize| -> Vec<Vec<String>> {
+            let list = body.column(index).as_list::<i32>();
+            assert_eq!(list.null_count(), 0, "a body list is never null");
+            (0..list.len())
+                .map(|row| {
+                    list.value(row)
+                        .as_string::<i32>()
+                        .iter()
+                        .map(|value| value.expect("a body is never null").to_owned())
+                        .collect()
+                })
+                .collect()
+        };
+        let flags = body.column(2).as_boolean();
+        assert_eq!(flags.null_count(), 0, "the parse flag is never null");
+        lists(0)
+            .into_iter()
+            .zip(lists(1))
+            .zip(flags.iter())
+            .map(|((plain_text, html), flag)| BodyCell {
+                html,
+                is_parsed: flag.expect("flag was checked non-null"),
+                plain_text,
+            })
+            .collect()
+    }
+
+    fn body_part(kind: u8, text: &str) -> Vec<u8> {
+        let head: &[u8] = match kind {
+            0 => b"Content-Type: text/plain\n\n",
+            1 => b"Content-Type: text/html\n\n",
+            _ => b"Content-Type: application/octet-stream\nContent-Disposition: attachment\n\n",
+        };
+        [b"--B\n", head, text.as_bytes(), b"\n"].concat()
+    }
+
+    fn bodied_mbox() -> impl Strategy<Value = Vec<u8>> {
+        const HEAD: &[u8] = b"From x Mon Jan  1 00:00:00 2024\n";
+        let part = (0_u8..3, "[a-z<>&]{0,12}").prop_map(|(kind, text)| body_part(kind, &text));
+        let multipart = prop::collection::vec(part, 0..5).prop_map(|parts| {
+            [
+                HEAD,
+                b"Content-Type: multipart/alternative; boundary=\"B\"\n\n",
+                parts.concat().as_slice(),
+                b"--B--\n\n",
+            ]
+            .concat()
+        });
+        let single = (prop::bool::ANY, "[a-z<>&]{0,12}").prop_map(|(html, text)| {
+            let kind = if html { "html" } else { "plain" };
+            format!("From x Mon Jan  1 00:00:00 2024\nContent-Type: text/{kind}\n\n{text}\n\n")
+                .into_bytes()
+        });
+        prop::collection::vec(prop_oneof![multipart, single], 1..4)
+            .prop_map(|messages| messages.concat())
+    }
+
+    #[test]
+    fn the_body_column_is_in_no_default_and_is_not_opt_in() {
+        let column = Column::from_name("body").expect("the body column name parses");
+        assert!(column.needs_body(), "body needs the full parse");
+        assert!(!column.is_opt_in(), "body is not opt-in");
+        assert!(
+            !Column::defaults().contains(&column),
+            "body is in no default"
+        );
+    }
+
+    #[test]
+    fn the_body_column_is_a_struct_of_two_lists_and_a_flag() {
+        let (_fixture, batch) = header_batch(&[Column::Body]);
+        let DataType::Struct(fields) = batch.schema().field(0).data_type().clone() else {
+            panic!("body is a struct column");
+        };
+        let described: Vec<_> = fields
+            .iter()
+            .map(|field| (field.name().as_str(), field.is_nullable()))
+            .collect();
+        assert_eq!(
+            described,
+            vec![("plain_text", false), ("html", false), ("is_parsed", false)],
+            "the fields of the body struct and that none is nullable"
+        );
+    }
+
+    #[test]
+    fn the_body_column_holds_both_versions_of_each_body() {
+        let fixture = Fixture::with_bytes(
+            b"From x Mon Jan  1 00:00:00 2024\nContent-Type: text/plain\n\nhello\n\n\
+              From y Mon Jan  1 00:00:00 2024\nContent-Type: text/html\n\n<b>hi</b>\n\n",
+        );
+        let batch = first_batch(&fixture, &[Column::Body]);
+        let cells = body_cells(&batch, 0);
+        assert_eq!(
+            cells.iter().map(|cell| cell.is_parsed).collect::<Vec<_>>(),
+            vec![true, true],
+            "both messages parsed"
+        );
+        assert_eq!(
+            cells[0].plain_text,
+            vec!["hello\n\n".to_owned()],
+            "the text body"
+        );
+        assert_eq!(cells[0].html.len(), 1, "a text body is also an HTML body");
+        assert_eq!(
+            cells[1].html,
+            vec!["<b>hi</b>\n\n".to_owned()],
+            "the HTML body"
+        );
+        assert_eq!(
+            cells[1].plain_text.len(),
+            1,
+            "an HTML body is also a text body"
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_body_column_equals_the_entry_body_on_arbitrary_bytes(
+            mbox in prop_oneof![arbitrary_mbox(), attached_mbox(), bodied_mbox()],
+        ) {
+            let fixture = Fixture::with_bytes(&mbox);
+            let batch = first_batch(&fixture, &[Column::Body]);
+            let expected: Vec<_> = (0..fixture.mailbox.len())
+                .map(|position| {
+                    let entry = fixture
+                        .mailbox
+                        .message(position)
+                        .expect("every position below len holds a message")
+                        .to_entry();
+                    let body = entry.body();
+                    BodyCell {
+                        html: body.html_bodies().map(Cow::into_owned).collect(),
+                        is_parsed: body.is_parsed(),
+                        plain_text: body.text_bodies().map(Cow::into_owned).collect(),
+                    }
+                })
+                .collect();
+            prop_assert_eq!(
+                body_cells(&batch, 0),
+                expected,
+                "body equals MboxEntry::body in order and value"
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn header_readings_equal_the_standard_columns(mbox in arbitrary_mbox()) {
+            let fixture = Fixture::with_bytes(&mbox);
+            for (name, reading, existing) in READING_PAIRS {
+                let column = Column::from_name(existing).expect("a standard column name parses");
+                let batch = first_batch(&fixture, &[column, header_as(name, reading)]);
+                prop_assert_eq!(
+                    batch.column(0).as_ref(),
+                    batch.column(1).as_ref(),
+                    "header:{}:{} equals {}", name, reading, existing
+                );
+            }
+        }
+
+        #[test]
+        fn header_readings_beside_other_columns_equal_each_alone(mbox in arbitrary_mbox()) {
+            let fixture = Fixture::with_bytes(&mbox);
+            let selection = [
+                header_as("from", "addresses"),
+                header_as("from", "text"),
+                header_as("subject", "text"),
+                header_as("subject", "message_id"),
+                Column::From,
+                Column::Subject,
+                Column::Text,
+                header_as("date", "date"),
+                header_as("date", "utc_offset"),
+            ];
+            let together = first_batch(&fixture, &selection);
+            for (position, column) in selection.iter().enumerate() {
+                let alone = first_batch(&fixture, slice::from_ref(column));
+                prop_assert_eq!(
+                    together.column(position).as_ref(),
+                    alone.column(0).as_ref(),
+                    "{} is the same in a shared selection", column.name()
+                );
+            }
         }
     }
 

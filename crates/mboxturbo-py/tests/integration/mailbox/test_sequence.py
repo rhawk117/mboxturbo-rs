@@ -2,6 +2,7 @@
 and has a functional index builder."""
 
 import gc
+import operator
 import re
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from mboxturbo import Mailbox, MboxMessage, index_mbox_file
+from mboxturbo import Mailbox, MboxEntry, index_mbox_file
 from mboxturbo.tests.drafts import MailboxWriter, MessageDraft
 
 pytestmark = pytest.mark.integration
@@ -47,7 +48,7 @@ def mailbox(mailbox_writer: MailboxWriter) -> Iterator[Mailbox]:
 
 
 @pytest.fixture
-def stranger(mailbox_writer: MailboxWriter) -> Iterator[MboxMessage]:
+def stranger(mailbox_writer: MailboxWriter) -> Iterator[MboxEntry]:
     other = MessageDraft(sender='c@example.com', subject='absent', body=['x'])
     with Mailbox(mailbox_writer.write([other])) as opened:
         yield opened[0]
@@ -58,11 +59,26 @@ class TestSequence:
         assert isinstance(mailbox, Sequence)
 
     def test_reversed_yields_the_last_message_first(self, mailbox: Mailbox) -> None:
-        subjects = [message.subject for message in reversed(mailbox)]
-        assert subjects == ['first', 'second', 'first']
-        assert [message.raw for message in reversed(mailbox)] == [
-            message.raw for message in list(mailbox)[::-1]
+        backwards = list(reversed(mailbox))
+        assert [entry.headers.subject for entry in backwards] == [
+            'first',
+            'second',
+            'first',
         ]
+        assert [entry.position for entry in backwards] == [2, 1, 0]
+        assert [entry.raw_bytes for entry in backwards] == [
+            entry.raw_bytes for entry in list(mailbox)[::-1]
+        ]
+
+    def test_looping_yields_entries_in_file_order_like_entries(
+        self, mailbox: Mailbox
+    ) -> None:
+        looped = list(mailbox)
+        assert [entry.position for entry in looped] == [0, 1, 2]
+        assert [entry.raw_bytes for entry in looped] == [
+            entry.raw_bytes for entry in mailbox.entries()
+        ]
+        assert all(isinstance(entry, MboxEntry) for entry in looped)
 
     def test_messages_with_equal_bytes_are_equal_and_hash_alike(
         self, mailbox: Mailbox
@@ -72,7 +88,7 @@ class TestSequence:
         assert mailbox[0] != mailbox[1]
 
     def test_in_finds_a_message_by_its_bytes(
-        self, mailbox: Mailbox, stranger: MboxMessage
+        self, mailbox: Mailbox, stranger: MboxEntry
     ) -> None:
         assert mailbox[1] in mailbox
         assert stranger not in mailbox
@@ -86,7 +102,7 @@ class TestSequence:
         assert mailbox.index(mailbox[0], -1) == len(DRAFTS) - 1
 
     def test_index_of_an_absent_message_raises_value_error(
-        self, mailbox: Mailbox, stranger: MboxMessage
+        self, mailbox: Mailbox, stranger: MboxEntry
     ) -> None:
         with pytest.raises(ValueError, match='not in the mailbox'):
             mailbox.index(stranger)
@@ -94,10 +110,69 @@ class TestSequence:
             mailbox.index(mailbox[0], 1, 2)
 
     def test_count_counts_byte_identical_messages(
-        self, mailbox: Mailbox, stranger: MboxMessage
+        self, mailbox: Mailbox, stranger: MboxEntry
     ) -> None:
         assert mailbox.count(mailbox[0]) == DRAFTS.count(FIRST)
         assert mailbox.count(stranger) == 0
+
+
+class TestEntrySearch:
+    def test_in_finds_an_entry_by_its_bytes(self, mailbox: Mailbox) -> None:
+        entries = list(mailbox.entries())
+        assert all(entry in mailbox for entry in entries)
+
+    def test_an_entry_of_another_mailbox_is_found_by_its_bytes(
+        self, mailbox: Mailbox, mailbox_writer: MailboxWriter
+    ) -> None:
+        with Mailbox(mailbox_writer.write([SECOND, FIRST])) as other:
+            entries = list(other.entries())
+        assert entries[0] in mailbox
+        assert mailbox.index(entries[0]) == 1
+        assert mailbox.index(entries[1]) == 0
+        assert mailbox.count(entries[1]) == DRAFTS.count(FIRST)
+
+    def test_index_honours_the_bounds_for_an_entry(self, mailbox: Mailbox) -> None:
+        entry = next(iter(mailbox.entries()))
+        assert mailbox.index(entry) == 0
+        assert mailbox.index(entry, 1) == len(DRAFTS) - 1
+        assert mailbox.index(entry, -1) == len(DRAFTS) - 1
+        with pytest.raises(ValueError, match='not in the mailbox'):
+            mailbox.index(entry, 1, 2)
+
+    def test_count_counts_byte_identical_entries(self, mailbox: Mailbox) -> None:
+        entries = list(mailbox.entries())
+        assert mailbox.count(entries[0]) == DRAFTS.count(FIRST)
+        assert mailbox.count(entries[1]) == DRAFTS.count(SECOND)
+
+    def test_an_entry_with_other_bytes_is_absent(
+        self, mailbox: Mailbox, mailbox_writer: MailboxWriter
+    ) -> None:
+        other = MessageDraft(sender='c@example.com', subject='absent', body=['x'])
+        with Mailbox(mailbox_writer.write([other])) as stranger:
+            entry = next(iter(stranger.entries()))
+        assert entry not in mailbox
+        assert mailbox.count(entry) == 0
+        with pytest.raises(ValueError, match='not in the mailbox'):
+            mailbox.index(entry)
+
+    def test_anything_else_is_absent_and_a_closed_mailbox_raises(
+        self, mailbox_writer: MailboxWriter
+    ) -> None:
+        closed = Mailbox(mailbox_writer.write(DRAFTS))
+        entry = next(iter(closed.entries()))
+        assert 'first' not in closed
+        assert closed.count(3) == 0
+        with pytest.raises(ValueError, match='not in the mailbox'):
+            closed.index('first')
+        closed.close()
+        with pytest.raises(ValueError, match='closed'):
+            operator.contains(closed, entry)
+        with pytest.raises(ValueError, match='closed'):
+            closed.index(entry)
+        with pytest.raises(ValueError, match='closed'):
+            closed.count(entry)
+        with pytest.raises(ValueError, match='closed'):
+            closed.count('first')
 
 
 class TestLeakWarning:
@@ -196,7 +271,7 @@ class TestIndexMboxFile:
         target = mailbox_writer.index_path()
         assert index_mbox_file(path, target) == target
         with Mailbox(path, index=target) as reopened:
-            assert [message.subject for message in reopened] == [
+            assert [entry.headers.subject for entry in reopened] == [
                 'first',
                 'second',
                 'first',

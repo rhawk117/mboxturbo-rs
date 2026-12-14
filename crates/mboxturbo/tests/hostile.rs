@@ -1,15 +1,19 @@
 //! Hostile and malformed messages: every accessor must answer without panicking.
 
+mod fragments;
+
 #[cfg(test)]
 mod hostile {
     use std::fs;
     use std::hint::black_box;
     use std::path::Path;
 
-    use mboxturbo::{Mailbox, MboxMessage, MboxTurboError};
-    use proptest::collection;
+    use mboxturbo::{Mailbox, MboxEntry, MboxMessage, MboxTurboError};
     use proptest::prelude::*;
+    use rayon::prelude::*;
     use tempfile::TempDir;
+
+    use crate::fragments::hostile_fragments;
 
     fn open(contents: &[u8]) -> (TempDir, Mailbox) {
         let directory =
@@ -109,30 +113,6 @@ mod hostile {
         );
     }
 
-    fn hostile_fragments() -> impl Strategy<Value = Vec<u8>> {
-        let fragment = prop_oneof![
-            Just(b"From a@example.com Mon Jan  1 00:00:00 2024\n".to_vec()),
-            Just(b"Received:\n\t".to_vec()),
-            Just(b"Received: from x;\n\t".to_vec()),
-            Just(b"Received: from a by b; Mon, 1 Jan 2024 00:00:00 +0000\n".to_vec()),
-            Just(b"Content-Type: message/rfc822\n".to_vec()),
-            Just(b"Content-Type: multipart/mixed; boundary=\"B\"\n".to_vec()),
-            Just(b"Content-Transfer-Encoding: base64\n".to_vec()),
-            Just(b"Content-Disposition: attachment; filename=\"a.bin\"\n".to_vec()),
-            Just(b"--B\n".to_vec()),
-            Just(b"--B--\n".to_vec()),
-            Just(b"Subject: =?utf-8?b?Y2Fmw6k=?=\n".to_vec()),
-            Just(b"Date: Mon, 01 Jan 2024 12:00:00 +1400\n".to_vec()),
-            Just(b"From: \"A\" <a@example.com>, group: b@x, c@y;\n".to_vec()),
-            Just(b"X.Trace: route\n".to_vec()),
-            Just(b"\n".to_vec()),
-            Just(b"\t".to_vec()),
-            Just(b"AAEC\n".to_vec()),
-            collection::vec(any::<u8>(), 0..12),
-        ];
-        collection::vec(fragment, 0..32).prop_map(|parts| parts.concat())
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -155,29 +135,64 @@ mod hostile {
         }
 
         #[test]
-        fn a_whole_mailbox_batch_reports_exactly_the_unparsed_positions(
+        fn entries_made_in_parallel_flag_exactly_the_unparsed_positions(
             contents in hostile_fragments()
         ) {
             let (_directory, mailbox) = open(&contents);
-            let batch = mailbox.parse_batch(0..mailbox.len());
+            let entries: Vec<MboxEntry> = (0..mailbox.len())
+                .into_par_iter()
+                .map(|position| {
+                    mailbox
+                        .message(position)
+                        .expect("a position below len() is indexed")
+                        .to_entry()
+                })
+                .collect();
+            let positions: Vec<usize> = entries.iter().map(MboxEntry::position).collect();
             prop_assert_eq!(
-                batch.messages.len(),
-                mailbox.len(),
-                "a batch over the whole mailbox keeps every message"
+                positions,
+                (0..mailbox.len()).collect::<Vec<_>>(),
+                "entries come back in position order"
             );
+            let unparsed: Vec<usize> = entries
+                .iter()
+                .filter(|entry| !entry.body().is_parsed())
+                .map(MboxEntry::position)
+                .collect();
             let failed: Vec<usize> = (0..mailbox.len())
                 .filter(|&position| {
-                    !mailbox.message(position)
-                        .expect("position below len() is indexed")
+                    !mailbox
+                        .message(position)
+                        .expect("a position below len() is indexed")
                         .parse()
                 })
                 .collect();
             prop_assert_eq!(
-                batch.unparsed,
+                unparsed,
                 failed,
-                "unparsed lists exactly the positions whose parse is false"
+                "the unparsed entries are exactly the messages whose parse is false"
             );
         }
+    }
+
+    #[test]
+    fn a_bare_separator_line_makes_an_unparsed_entry() {
+        let (_directory, mailbox) = open(b"From a\nSubject: s\n\nbody\nFrom b\n");
+        let parsed: Vec<bool> = (0..mailbox.len())
+            .map(|position| {
+                mailbox
+                    .message(position)
+                    .expect("a position below len() is indexed")
+                    .to_entry()
+                    .body()
+                    .is_parsed()
+            })
+            .collect();
+        assert_eq!(
+            parsed,
+            [true, false],
+            "a headed message parses and a bare separator line does not, so the flag is not vacuous"
+        );
     }
 
     #[expect(

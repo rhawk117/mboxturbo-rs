@@ -2,17 +2,17 @@ use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
 
-use mail_parser::{AddressList, HeaderForm, HeaderName, MessageParser, MessagePart};
+use mail_parser::{AddressList, HeaderForm, HeaderName, MessageParser, MessagePart, ParsedValue};
 use mboxturbo_headers::parse_date;
 
-use crate::message::{Address, Attachment, Timestamp};
+use crate::message::{Address, Attachment, Timestamp, full_media_type};
 
 pub(crate) static FULL_PARSER: LazyLock<MessageParser> =
     LazyLock::new(|| builtin_table_with_raw_received(MessageParser::new()));
 
 const SEPARATOR: &[u8] = b"From ";
 
-const DATE_NAME: &[u8; 5] = b"date:";
+const DATE_NAME: &str = "date";
 
 pub(crate) type Mail<'text> = mail_parser::Message<'text>;
 
@@ -28,9 +28,9 @@ pub(crate) fn builtin_table_with_raw_received(parser: MessageParser) -> MessageP
               that input making the parser panic reads as empty fields, so a contained panic \
               maps to None"
 )]
-pub(crate) fn contain_parser_panic<'text>(
-    parse: impl FnOnce() -> Option<Mail<'text>>,
-) -> Option<Mail<'text>> {
+pub(crate) fn contain_parser_panic<Parsed>(
+    parse: impl FnOnce() -> Option<Parsed>,
+) -> Option<Parsed> {
     catch_unwind(AssertUnwindSafe(parse)).ok().flatten()
 }
 
@@ -79,10 +79,14 @@ pub(crate) fn strip_line_break(raw: &[u8]) -> &[u8] {
 }
 
 pub(crate) fn date(message: &[u8]) -> Option<Timestamp> {
+    header_date(message, DATE_NAME)
+}
+
+pub(crate) fn header_date(message: &[u8], name: &str) -> Option<Timestamp> {
     let mut rest = message;
     let mut last = None;
     while let Some((header, remainder)) = next_header(rest) {
-        if let Some(value) = date_value(header) {
+        if let Some(value) = named_value(header, name) {
             last = Some(value);
         }
         rest = remainder;
@@ -96,10 +100,19 @@ pub(crate) fn date(message: &[u8]) -> Option<Timestamp> {
     })
 }
 
-fn date_value(header: &[u8]) -> Option<Cow<'_, str>> {
-    let (name, value) = header.split_at_checked(DATE_NAME.len())?;
-    name.eq_ignore_ascii_case(DATE_NAME)
+fn named_value<'header>(header: &'header [u8], name: &str) -> Option<Cow<'header, str>> {
+    let (found, value) = header.split_at_checked(name.len().checked_add(1)?)?;
+    let (colon, found_name) = found.split_last()?;
+    (*colon == b':' && found_name.eq_ignore_ascii_case(name.as_bytes()))
         .then(|| unfold(String::from_utf8_lossy(value)))
+}
+
+pub(crate) fn reparsed<'mail>(
+    mail: &'mail Mail<'mail>,
+    name: &str,
+    form: HeaderForm,
+) -> Option<ParsedValue<'mail>> {
+    contain_parser_panic(|| mail.headers().get(name).map(|header| header.parse_as(form)))
 }
 
 fn line_end(bytes: &[u8]) -> usize {
@@ -149,7 +162,7 @@ pub(crate) fn html_bodies<'mail>(
 pub(crate) fn attachments<'mail>(
     mail: &'mail Mail<'mail>,
 ) -> impl Iterator<Item = Attachment<'mail>> {
-    mail.attachments().map(|part| {
+    attachment_parts(mail).map(|part| {
         let content_type = part.content_type();
         Attachment {
             filename: part.attachment_name(),
@@ -157,12 +170,36 @@ pub(crate) fn attachments<'mail>(
             media_subtype: content_type
                 .as_ref()
                 .and_then(mail_parser::ContentType::subtype),
-            data: attachment_bytes(part),
+            data: attachment_bytes(&part),
         }
     })
 }
 
-fn attachment_bytes(part: MessagePart<'_>) -> Cow<'_, [u8]> {
+pub(crate) fn attachment_parts<'mail>(
+    mail: &'mail Mail<'mail>,
+) -> impl Iterator<Item = MessagePart<'mail>> {
+    mail.attachments()
+}
+
+pub(crate) fn inline_parts<'mail>(
+    mail: &'mail Mail<'mail>,
+) -> impl Iterator<Item = MessagePart<'mail>> {
+    mail.root()
+        .parts()
+        .filter(|part| !part.is_multipart() && !part.is_text() && !part.is_attachment())
+}
+
+pub(crate) fn part_content_type(part: &MessagePart<'_>) -> Option<String> {
+    let content_type = part.content_type();
+    full_media_type(
+        content_type.as_ref().map(mail_parser::ContentType::ctype),
+        content_type
+            .as_ref()
+            .and_then(mail_parser::ContentType::subtype),
+    )
+}
+
+pub(crate) fn attachment_bytes<'mail>(part: &MessagePart<'mail>) -> Cow<'mail, [u8]> {
     part.nested()
         .map_or_else(|| part.decoded(), |nested| Cow::Borrowed(nested.raw()))
 }

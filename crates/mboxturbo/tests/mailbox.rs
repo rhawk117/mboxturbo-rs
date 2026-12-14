@@ -165,6 +165,18 @@ X-Bad: bad\xe9\n\nbody\n";
     }
 
     #[test]
+    fn a_message_reports_the_position_it_was_looked_up_at() {
+        let mailbox = Fixture::new().mailbox();
+        for position in [0, 1, mailbox.len() - 1] {
+            assert_eq!(
+                message_at(&mailbox, position).position(),
+                position,
+                "the first, middle and last messages report their lookup position"
+            );
+        }
+    }
+
+    #[test]
     fn the_first_message_is_returned_byte_exact() {
         let mailbox = Fixture::new().mailbox();
         assert_eq!(
@@ -522,18 +534,18 @@ body\n\n";
     }
 
     #[test]
-    fn a_parsed_batch_is_clamped_to_the_mailbox_and_kept_in_order() {
+    fn entries_made_in_parallel_keep_mailbox_order() {
         let mailbox = Fixture::new().mailbox();
-        let batch = mailbox.parse_batch(1..99);
-        let subjects: Vec<_> = batch
-            .messages
-            .par_iter()
-            .map(|message| message.subject())
+        let subjects: Vec<_> = (0..mailbox.len())
+            .into_par_iter()
+            .map(|position| message_at(&mailbox, position).to_entry())
+            .map(|entry| entry.headers().subject().map(str::to_owned))
             .collect();
+        assert_eq!(subjects.len(), 3, "one entry per message");
         assert_eq!(
-            subjects,
-            vec![Some("report"), Some("third")],
-            "clamped and ordered"
+            subjects[1..],
+            [Some("report".to_owned()), Some("third".to_owned())],
+            "entries follow mailbox order"
         );
     }
 

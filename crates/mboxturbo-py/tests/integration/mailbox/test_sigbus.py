@@ -31,9 +31,9 @@ if order == 'before':
 mailbox = Mailbox(path)
 if order == 'after':
     faulthandler.enable()
-message = mailbox[len(mailbox) - 1]
+last = len(mailbox) - 1
 os.truncate(path, 0)
-message.raw
+hash(mailbox[last])
 """
 
 RAISED = """
