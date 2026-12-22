@@ -225,7 +225,7 @@ mod tests {
             .expect("the bytes are only held");
         let error = console
             .flush_both_streams()
-            .expect_err("a closed stdout fails the flush_both_streams");
+            .expect_err("a closed stdout fails the flush");
         assert_eq!(error.stream, Stream::Stdout, "the failure names stdout");
         assert_eq!(console.err.get_ref(), b"failure", "stderr is still drained");
     }
