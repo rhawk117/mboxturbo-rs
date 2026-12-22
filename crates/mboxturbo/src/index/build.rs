@@ -100,7 +100,7 @@ impl<'map> IndexBuild<'map> {
         for window in windows {
             stream.feed(window)?;
         }
-        stream.flush_final_block()?;
+        stream.seal_index()?;
         Ok(sink.into_inner())
     }
 }
@@ -132,19 +132,6 @@ impl IndexedMessageStream<'_> {
         self.flush_full()
     }
 
-    fn flush_final_block(mut self) -> io::Result<()> {
-        if let Some(last) = self.carry.take() {
-            self.dates
-                .push(message_date(self.contents, last, self.contents.len())?);
-            self.starts.push(widen(last));
-        }
-        self.flush_full()?;
-        if !self.starts.is_empty() {
-            self.writer.push(&self.starts, &self.dates)?;
-        }
-        self.writer.seal().map(|_count| ())
-    }
-
     fn flush_full(&mut self) -> io::Result<()> {
         let starts = self.starts.chunks_exact(self.per_block);
         let dates = self.dates.chunks_exact(self.per_block);
@@ -155,6 +142,19 @@ impl IndexedMessageStream<'_> {
         self.starts.drain(..full).for_each(drop);
         self.dates.drain(..full).for_each(drop);
         Ok(())
+    }
+
+    fn seal_index(mut self) -> io::Result<()> {
+        if let Some(last) = self.carry.take() {
+            self.dates
+                .push(message_date(self.contents, last, self.contents.len())?);
+            self.starts.push(widen(last));
+        }
+        self.flush_full()?;
+        if !self.starts.is_empty() {
+            self.writer.push(&self.starts, &self.dates)?;
+        }
+        self.writer.seal().map(|_count| ())
     }
 }
 
