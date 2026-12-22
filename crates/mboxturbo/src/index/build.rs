@@ -15,7 +15,6 @@ pub(crate) struct IndexBuild<'map> {
     source: &'map Mapped,
 }
 
-// Resets to normal advice rather than restoring an earlier policy: the mapping has no other policy.
 struct AdviseNormalOnDrop<'map>(&'map Mapped);
 
 struct IndexedMessageStream<'sink> {

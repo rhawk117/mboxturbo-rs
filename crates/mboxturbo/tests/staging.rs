@@ -133,7 +133,6 @@ mod staging {
             .expect("staging a target succeeds");
         let staging = staged_directory(&mut staged);
         fs::write(staging.join("new.eml"), b"new").expect("fills staging directory");
-        // FC-1: removing the staged directory makes the second rename fail.
         fs::remove_dir_all(staging).expect("staging directory is removed");
         let error = staged.commit().expect_err("the rename cannot succeed");
         assert!(

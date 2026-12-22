@@ -29,7 +29,6 @@ mod stability {
         fs::write(&path, MESSAGE).expect("fixture mbox is written");
         // SAFETY: no test reads mapped bytes after changing the file, and none shrinks it.
         let mailbox = unsafe { Mailbox::open(&path) }.expect("fixture mbox opens");
-        // Coarse filesystem clocks would otherwise stamp the change in the same tick as the open.
         thread::sleep(Duration::from_millis(50));
         Fixture {
             _directory: directory,

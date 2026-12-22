@@ -72,7 +72,6 @@ mod console_signals {
             )
             .expect("a message is written");
         }
-        // The CLI opens the mailbox with a read-only share mode, which a live write handle refuses.
         drop(
             file.into_inner()
                 .expect("the mailbox is flushed and closed"),

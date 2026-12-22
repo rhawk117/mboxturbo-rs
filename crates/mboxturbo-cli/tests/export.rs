@@ -243,8 +243,6 @@ mod export {
 
     #[test]
     fn header_only_columns_export_without_body_columns() {
-        // The core proves a header-only column list parses no body: pipeline.rs's
-        // `depth_for` tests assert `Nothing` or `Headers`, never `Whole`, for such lists.
         let fixture = Fixture::new();
         let target = fixture.target("out.csv");
         let output = fixture.export(&[

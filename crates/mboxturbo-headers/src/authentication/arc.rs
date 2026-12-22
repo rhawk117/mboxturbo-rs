@@ -152,7 +152,6 @@ fn read_tags<'src>(value: &'src [u8], issues: &mut Vec<Issue>) -> Option<(u8, Ta
 }
 
 fn skip_space(value: &[u8], at: usize) -> usize {
-    // An offset past the end has no bytes to skip, so the empty rest is the right answer.
     let rest = value.get(at..).unwrap_or(&[]);
     at.saturating_add(
         rest.iter()

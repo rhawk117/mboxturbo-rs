@@ -311,8 +311,6 @@ fn date_layout(values: &[Option<i64>]) -> Option<Frame> {
             width: bit_width(range),
         });
     }
-    // The all-ones code of a width-w block is 2^w - 1, so it sits above every real delta (at most
-    // `range`) once w holds `range + 1`.
     let width = range.checked_add(1).map(bit_width)?;
     Some(Frame {
         base: bits_of(min),

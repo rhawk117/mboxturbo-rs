@@ -636,7 +636,6 @@ mod export {
             .iter()
             .map(RowGroupMetaData::num_rows)
             .collect();
-        // mboxturbo-py's Selection.to_parquet sizes its row groups through this rule
         assert_eq!(
             rows,
             [32, 32, 6],

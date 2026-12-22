@@ -249,7 +249,6 @@ impl<'mail> MimePart<'mail> {
         placement: Placement<'mail>,
         numbering: Numbering<'mail>,
     ) -> Self {
-        // A part decoded from an encoded embedded message indexes its own buffer, not the file.
         Self {
             part,
             placement: placement.replace_source(part.message().source()),

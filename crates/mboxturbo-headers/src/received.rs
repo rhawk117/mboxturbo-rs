@@ -483,8 +483,6 @@ fn read_date(value: &[u8], semicolon: Option<usize>) -> (Option<Instant>, Vec<Is
         );
     };
     let base = offset.saturating_add(1);
-    // `base` is at most the value length, so the empty date text the `;` ends on is a real
-    // slice; any other miss would mean no text after the `;`, which reads as no date.
     let (date, issues) = parse_date(value.get(base..).unwrap_or(&[])).into_parts();
     let shifted = issues
         .into_iter()

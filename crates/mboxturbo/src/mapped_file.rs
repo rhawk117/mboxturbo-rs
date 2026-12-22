@@ -35,9 +35,6 @@ pub struct FileSpan<'file> {
     start: usize,
 }
 
-// On Unix the first MappedFile installs a process-wide SIGBUS handler: a fault on a mapping whose
-// file was truncated prints one line naming the file and kills the process by SIGBUS, and every
-// other SIGBUS goes to the action that was installed before it.
 #[derive(Debug)]
 pub(crate) struct MappedFile {
     #[cfg(unix)]
@@ -48,7 +45,6 @@ pub(crate) struct MappedFile {
     mmap: Mmap,
 }
 
-// The value handed to the OS call, so a test sees what the mapping from `Advice` produced.
 #[cfg(all(test, unix))]
 type IssuedAdvice = (memmap2::Advice, Range<usize>);
 

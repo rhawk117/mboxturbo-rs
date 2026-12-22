@@ -586,8 +586,6 @@ fn html_body(mail: &Mail<'_>) -> String {
     joined(fields::html_bodies(mail))
 }
 
-// `fields::date` only yields years up to 9999 (`parse_date` reads at most four digits), so
-// `unix_seconds` stays below 3e11 and the product below 3e17: the saturation is unreachable.
 const fn micros(unix_seconds: i64) -> i64 {
     unix_seconds.saturating_mul(1_000_000)
 }

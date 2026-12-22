@@ -195,15 +195,11 @@ pub(crate) fn section_of(part: &MimePart<'_>) -> Option<MimeSection> {
     let mut current = Some(*part);
     while let Some(step) = current {
         if !is_message_root_multipart(&step) {
-            // The position table has one slot per part, so a part of a parsed message always has a
-            // position.
             numbers.push(step.position()?);
         }
         current = step.parent();
     }
     numbers.reverse();
-    // A part that is not a message-root multipart pushes its own number, so `numbers` is never
-    // empty for a parsed message.
     MimeSection::from_numbers(numbers)
 }
 

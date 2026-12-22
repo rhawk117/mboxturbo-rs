@@ -228,7 +228,6 @@ mod tests {
             Some(0),
             "the job before cancellation is delivered"
         );
-        // the state a drop leaves behind, reached here without dropping so next can still run
         stream.cancelled.store(true, Ordering::Relaxed);
         pool.install(|| stream.submit(|| 1));
         let payload = catch_unwind(AssertUnwindSafe(|| stream.next()))

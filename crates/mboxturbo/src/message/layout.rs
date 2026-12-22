@@ -7,7 +7,6 @@ use mail_parser::Source;
 use crate::mapped_file::FileSpan;
 use crate::message::fields::separator_len;
 
-// The parser saw the message's bytes after the separator line, but the message keeps the line.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
     len: usize,
