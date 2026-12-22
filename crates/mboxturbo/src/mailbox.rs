@@ -161,6 +161,34 @@ impl Mapped {
         self.fingerprint
     }
 
+    pub(crate) const fn into_mailbox_from_loaded_index(
+        self,
+        index: MessageIndex,
+        source: IndexSource,
+    ) -> Mailbox {
+        Mailbox {
+            contents: self,
+            index,
+            source,
+            origin: IndexOrigin::Loaded,
+            check: BoundaryCheck::Verified,
+        }
+    }
+
+    pub(crate) const fn into_mailbox_from_rebuilt_index(
+        self,
+        index: MessageIndex,
+        source: IndexSource,
+    ) -> Mailbox {
+        Mailbox {
+            contents: self,
+            index,
+            source,
+            origin: IndexOrigin::Rebuilt,
+            check: BoundaryCheck::Verified,
+        }
+    }
+
     pub(crate) fn load(&self, index_path: &Path) -> Result<MessageIndex, MboxTurboError> {
         MessageIndex::load(index_path, self.fingerprint)
     }
@@ -223,26 +251,6 @@ impl Mapped {
 
     pub(crate) fn verify_unchanged(&self) -> Result<(), MboxTurboError> {
         self.stability.verify(self.contents.file())
-    }
-
-    pub(crate) const fn with_loaded(self, index: MessageIndex, source: IndexSource) -> Mailbox {
-        Mailbox {
-            contents: self,
-            index,
-            source,
-            origin: IndexOrigin::Loaded,
-            check: BoundaryCheck::Verified,
-        }
-    }
-
-    pub(crate) const fn with_rebuilt(self, index: MessageIndex, source: IndexSource) -> Mailbox {
-        Mailbox {
-            contents: self,
-            index,
-            source,
-            origin: IndexOrigin::Rebuilt,
-            check: BoundaryCheck::Verified,
-        }
     }
 }
 

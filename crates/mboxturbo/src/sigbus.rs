@@ -256,9 +256,9 @@ fn die(origin: Origin) {
     match origin {
         // Returning re-executes the faulting load under the previous action, so faulthandler
         // still prints its traceback and, with no other handler, the default kills the process.
-        Origin::Fault(_) => restore_or_terminate(&previous()),
+        Origin::Fault(_) => ensure_action_restored(&previous()),
         Origin::Sent => {
-            restore_or_terminate(&default_action());
+            ensure_action_restored(&default_action());
             raise_pending();
         },
     }
@@ -273,7 +273,7 @@ unsafe fn chain(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
     let sent = origin(info) == Origin::Sent;
     match previous.sa_sigaction {
         SIG_DFL => {
-            restore_or_terminate(&previous);
+            ensure_action_restored(&previous);
             if sent {
                 raise_pending();
             }
@@ -281,7 +281,7 @@ unsafe fn chain(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
         // A sent signal stays ignored; a fault re-executes under SIG_IGN and the kernel kills.
         SIG_IGN => {
             if !sent {
-                restore_or_terminate(&previous);
+                ensure_action_restored(&previous);
             }
         },
         address if previous.sa_flags & SA_SIGINFO != 0_i32 => {
@@ -342,7 +342,7 @@ fn restore(action: &libc::sigaction) -> bool {
     unsafe_code,
     reason = "abort is async-signal-safe and ends a process whose signal action cannot be set"
 )]
-fn restore_or_terminate(action: &libc::sigaction) {
+fn ensure_action_restored(action: &libc::sigaction) {
     if restore(action) || restore(&default_action()) {
         return;
     }
