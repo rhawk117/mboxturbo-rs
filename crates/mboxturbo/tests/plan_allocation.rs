@@ -32,11 +32,6 @@ mod plan_allocation {
         #[derive(Debug)]
         struct Counting;
 
-        // Counts every thread enrolled in it, because a run plans on the caller but spawns its
-        // jobs on pool workers, and a caller inside `install` may run stolen jobs itself. A block
-        // freed on an enrolled thread lowers the count wherever it was allocated, so the count
-        // is signed: input built before the run and dropped during it takes the count below its
-        // start, never above.
         #[derive(Debug, Default)]
         pub(super) struct Meter {
             current: AtomicIsize,
@@ -94,10 +89,6 @@ mod plan_allocation {
             }
 
             unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-                // A block allocated on a pool thread and freed on the measuring thread lowers this
-                // thread's count (saturating at zero). That cannot hide a selection-sized
-                // allocation made on the caller: it is allocated and still live
-                // here when the peak is read.
                 shrink(layout.size());
                 // SAFETY: `ptr` and `layout` match the caller's allocation.
                 unsafe { System.dealloc(ptr, layout) }
@@ -107,7 +98,6 @@ mod plan_allocation {
                 // SAFETY: `ptr` and `layout` come from the caller's matching allocation through
                 // this allocator, and `new_size` is the caller's own.
                 let moved = unsafe { System.realloc(ptr, layout, new_size) };
-                // Cross-thread frees lower the count as in `dealloc`.
                 shrink_if_moved(moved, layout.size());
                 tracked(moved, new_size)
             }
@@ -171,25 +161,17 @@ mod plan_allocation {
     const BATCH_SIZE: usize = 1_000;
     const WINDOW_SLACK_BATCHES: usize = 8;
     const RANGE_BYTES: usize = 16;
-    // 76 base64 characters a line decode to 57 bytes.
     const LARGE_PART_LINES: usize = 55_000;
     const LARGE_PART_DECODED: usize = LARGE_PART_LINES * 57;
-    // A third of one decoded part: far above the column overhead, far below a decode.
     const LAZY_PEAK_LIMIT: usize = 1 << 20;
     const THREAD_COUNTS: [usize; 2] = [1, 4];
-    // The smaller is twice the largest window (4 threads, 8 batches of 1000), the larger 50 times.
     const EXPORT_SIZES: [usize; 2] = [16_000, 400_000];
-    // A batch job holds its ranges (16 bytes a row), its position column (8), and the CSV text
-    // the exporter encodes for it (up to 16 with the Vec's doubling).
     const EXPORT_BUDGET: Budget = Budget {
         chunk: BATCH_SIZE,
         per_range: 40,
         slack: 256 * 1024,
     };
 
-    // What a run may hold beyond its input and output: `2 * threads` chunks in flight, each of
-    // `chunk` ranges at `per_range` bytes, plus `slack` for the fixed overhead of one run (the
-    // prefetch peek of one more chunk, the scope's jobs and channels, the exporter's header).
     #[derive(Debug, Clone, Copy)]
     struct Budget {
         chunk: usize,
@@ -231,9 +213,6 @@ mod plan_allocation {
         }
     }
 
-    // A pool whose every worker is enrolled in its own meter, so the caller's part of a run
-    // (planning, range taking, delivery) and the jobs it spawns are counted together, whichever
-    // worker runs them, and allocations by other tests' threads are not.
     struct MeteredPool {
         meter: &'static Meter,
         pool: ThreadPool,
@@ -254,9 +233,6 @@ mod plan_allocation {
             Self { meter, pool }
         }
 
-        // Runs `work` inside the pool and returns its result with the peak of temporary bytes
-        // during it. Anything `work` captures is built before the baseline is read, and the
-        // peak is read before the result is dropped.
         fn peak_of<Out, Work>(&self, work: Work) -> (Out, usize)
         where
             Out: Send,
@@ -268,7 +244,6 @@ mod plan_allocation {
         }
     }
 
-    // Every pool size paired with every selection size, as (threads, selected).
     fn cases() -> impl Iterator<Item = (usize, usize)> {
         THREAD_COUNTS.into_iter().flat_map(|threads| {
             EXPORT_SIZES
@@ -317,11 +292,6 @@ mod plan_allocation {
         let mailbox = minimal_mailbox(&directory);
         let positions: Vec<usize> = (0..MESSAGES).step_by(2).collect();
         let selected = positions.len();
-        // Only the calling thread is counted: plan construction and range taking run here and are
-        // deterministic, while batch extraction runs on pool threads whose timing is not. The
-        // reader takes `current_num_threads() * 2` batches of ranges ahead (`fill` in
-        // owned_reader.rs), so the bound follows that window; the slack covers the reader's fixed
-        // overhead (about 60 KB, under 4 batches).
         let window = rayon::current_num_threads().saturating_mul(2);
         let bound_batches = window.saturating_add(WINDOW_SLACK_BATCHES);
         let bound = bound_batches
@@ -343,8 +313,6 @@ mod plan_allocation {
         let pipeline = Pipeline::new(vec![Column::Position], BATCH_SIZE);
         for (threads, selected) in cases() {
             let metered = MeteredPool::new(threads);
-            // The CSV goes to a sink that keeps nothing, so the peak holds no output; the
-            // selection and the export are input, built before the baseline.
             let destination = Destination::Stream(Box::new(io::sink()));
             let export = Export::new(&mailbox, &pipeline, destination)
                 .selection(Selection::Positions(scattered(selected)));
@@ -367,7 +335,6 @@ mod plan_allocation {
         }
     }
 
-    // Two parts of about 3 MB decoded each, one attachment and one inline image.
     fn large_parts_mailbox(directory: &TempDir) -> Arc<Mailbox> {
         let line = "QUFB".repeat(19);
         let mut body =

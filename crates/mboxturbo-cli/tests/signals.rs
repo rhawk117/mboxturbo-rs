@@ -14,11 +14,8 @@ mod signals {
     use serde_json::Value;
     use tempfile::TempDir;
 
-    // Enough messages for an export to span many batches of 4096 and run for a while.
     const LONG_MAILBOX: usize = 200_000;
-    // Enough csv text that standard output fills the pipe buffer when nobody reads it.
     const WIDE_MAILBOX: usize = 20_000;
-    // Every position of the mailbox, so the date step outlasts the signal watcher's 20 ms poll.
     const SELECT_ALL: &str = "0..200000\n";
     const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -278,8 +275,6 @@ mod signals {
         stdout
             .read_exact(&mut first)
             .expect("the export starts writing");
-        // Nobody reads on: the pipe fills and the export blocks inside a write, so it cannot
-        // notice the cancellation the first signal asks for.
         send(&child, "INT");
         thread::sleep(Duration::from_millis(500));
         assert!(

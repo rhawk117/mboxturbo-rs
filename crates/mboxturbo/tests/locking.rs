@@ -5,8 +5,6 @@
 #[cfg(test)]
 #[cfg(unix)]
 mod locking {
-    // The open-file-description lock exists only where libc defines F_OFD_SETLK; the library
-    // gates it on the same targets.
     #[cfg(any(
         target_os = "linux",
         target_os = "android",
@@ -84,8 +82,6 @@ mod locking {
         fn dropping_the_mailbox_releases_both_locks() {
             let fixture = fixture();
             drop(open(&fixture.path));
-            // Separate descriptions: on macOS both lock kinds share one table, so the
-            // probe's own OFD lock would refuse its flock.
             let ofd = exclusive_ofd_lock(&writer(&fixture.path));
             assert!(
                 ofd.is_ok(),
@@ -102,7 +98,6 @@ mod locking {
         fn closing_another_handle_in_the_same_process_keeps_both_locks() {
             let fixture = fixture();
             let _mailbox = open(&fixture.path);
-            // A classic POSIX F_SETLK lock would be dropped by this close.
             drop(File::open(&fixture.path).expect("another handle on the mbox opens"));
             let probe = writer(&fixture.path);
             let ofd = exclusive_ofd_lock(&probe);
@@ -246,7 +241,6 @@ mod windows_locking {
     use tempfile::TempDir;
 
     const MESSAGE: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\nSubject: one\n\nbody\n";
-    // winerror.h ERROR_SHARING_VIOLATION.
     const ERROR_SHARING_VIOLATION: i32 = 32;
 
     struct Fixture {

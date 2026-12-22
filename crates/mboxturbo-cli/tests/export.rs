@@ -27,14 +27,12 @@ mod export {
         "Subject: three\nFrom: d@example.com\n\nbody three\n\n",
     );
 
-    /// A temporary directory holding a four-message mailbox.
     struct Fixture {
         dir: TempDir,
         mbox: PathBuf,
     }
 
     impl Fixture {
-        /// Runs `mboxturbo export <mailbox> <args>`.
         fn export(&self, args: &[&str]) -> Output {
             let mbox = self.mbox.to_str().expect("the fixture path is UTF-8");
             run(&[&["export", mbox], args].concat())
@@ -47,12 +45,10 @@ mod export {
             Self { dir, mbox }
         }
 
-        /// A path inside the fixture directory.
         fn path(&self, name: &str) -> PathBuf {
             self.dir.path().join(name)
         }
 
-        /// The string form of a path inside the fixture directory.
         fn target(&self, name: &str) -> String {
             self.path(name)
                 .to_str()
@@ -84,7 +80,6 @@ mod export {
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
-    /// The `position` column of an export of positions and subjects, read back from Parquet.
     fn parquet_positions(path: &PathBuf) -> Vec<u64> {
         let file = File::open(path).expect("the parquet output exists");
         let reader = ParquetRecordBatchReaderBuilder::try_new(file)
@@ -107,7 +102,6 @@ mod export {
             .collect()
     }
 
-    /// The first record batch of a parquet file.
     fn first_parquet_batch(path: &Path) -> RecordBatch {
         let file = File::open(path).expect("the parquet output exists");
         ParquetRecordBatchReaderBuilder::try_new(file)
@@ -119,7 +113,6 @@ mod export {
             .expect("the batch decodes")
     }
 
-    /// The column names of a parquet file.
     fn parquet_field_names(file: File) -> Vec<String> {
         let builder =
             ParquetRecordBatchReaderBuilder::try_new(file).expect("the output is a parquet file");
@@ -131,7 +124,6 @@ mod export {
             .collect()
     }
 
-    /// The sorted names of the entries of a directory.
     fn file_names(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(directory)
             .expect("the output directory exists")
@@ -243,8 +235,6 @@ mod export {
 
     #[test]
     fn header_only_columns_export_without_body_columns() {
-        // The core proves a header-only column list parses no body: pipeline.rs's
-        // `depth_for` tests assert `Nothing` or `Headers`, never `Whole`, for such lists.
         let fixture = Fixture::new();
         let target = fixture.target("out.csv");
         let output = fixture.export(&[

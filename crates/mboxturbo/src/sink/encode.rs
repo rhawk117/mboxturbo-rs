@@ -155,7 +155,6 @@ pub(crate) fn encode_failure(
 
 pub(crate) fn write_stream(staged: &mut Staged, bytes: &[u8]) -> Result<u64, MboxTurboError> {
     let DestinationSink::Writer(destination) = staged.sink() else {
-        // `accepts_destination_kind` refuses directory destinations
         return Err(staged.unsupported());
     };
     let written = destination.write_all(bytes);

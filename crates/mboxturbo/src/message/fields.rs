@@ -103,8 +103,7 @@ pub(crate) fn header_date(message: &[u8], name: &str) -> Option<Timestamp> {
         rest = after;
     }
     let value = last?;
-    // Header issues are dropped here; surfacing them is the job of the header-issue columns.
-    let (instant, _issues) = parse_date(value.as_bytes()).into_parts();
+    let (instant, _issues_left_to_issue_columns) = parse_date(value.as_bytes()).into_parts();
     instant.map(|found| Timestamp {
         offset_minutes: i32::from(found.offset_minutes()),
         unix_seconds: found.unix_seconds(),

@@ -712,9 +712,6 @@ mod tests {
     }
 
     const fn pinned_reading_type(reading: HeaderReading) -> fn() -> DataType {
-        // A new reading also needs its entry in the list of
-        // every_header_reading_keeps_its_arrow_type_and_name and in HEADERS of
-        // tests/column_schema.rs; the compiler checks neither.
         match reading {
             HeaderReading::Addresses => {
                 || DataType::List(Field::new("item", DataType::Utf8, true).into())

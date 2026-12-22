@@ -192,7 +192,6 @@ impl<'run> Observer<'run> {
         if !throttle.admit(tick.now) {
             return;
         }
-        // An event only ever goes to standard output, so the stream need not be kept.
         if let Err(error) = write(tick.counts)
             && self.failure.set(error.source).is_ok()
         {
@@ -335,8 +334,6 @@ fn core_failure(error: MboxTurboError, interrupts: &Interrupts) -> Failure {
 }
 
 fn report_export_summary(reported: &Reported<'_>, summary: &ExportSummary) -> Result<(), Failure> {
-    // Standard output is refused for `--json`, so an event run always committed a path; a text
-    // run to standard output names it `-`.
     let path = summary.path.as_deref().unwrap_or(&reported.args.output);
     if reported.report == Report::Events {
         finish_events(reported, summary, path)?;

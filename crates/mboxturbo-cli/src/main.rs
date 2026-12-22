@@ -114,9 +114,8 @@ fn parse(choice: ColorChoice) -> Result<Cli, clap::Error> {
 
 fn usage_error(error: &clap::Error) -> ExitCode {
     let json = env::args_os().any(|argument| argument == "--json");
-    // A clap message that cannot be written (a closed stdout or stderr) has nowhere left to be
-    // reported, so it exits 1, "any other failure", rather than the code it carried.
-    let code = if error.print().is_err() {
+    let message_was_lost = error.print().is_err();
+    let code = if message_was_lost {
         exit::OTHER
     } else if error.use_stderr() {
         exit::USAGE

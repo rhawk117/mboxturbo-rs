@@ -159,7 +159,6 @@ mod sigbus {
         u64::from(raised.unsigned_abs())
     }
 
-    // Not a test of its own: the entry point the scenarios below run in a child process.
     #[test]
     fn child_process_entry() {
         let Ok(scenario) = env::var(SCENARIO) else {

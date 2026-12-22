@@ -279,7 +279,6 @@ mod tests {
         }
     }
 
-    // The write lands after the batch read its messages and before the batch is handed on.
     #[derive(Debug)]
     struct WriteWhileRead {
         path: PathBuf,
@@ -406,8 +405,6 @@ mod tests {
         );
     }
 
-    // Only a batch that cannot be assembled fails a reader once `select` has succeeded, and
-    // the public API cannot build one, so the schema is replaced here as in the test above.
     #[test]
     fn a_reader_error_reaches_the_export_caller_as_its_own_variant_and_positions() {
         let (_file, mailbox) = numbered_mailbox(3);
@@ -515,12 +512,10 @@ mod tests {
                 .expect("fixture mbox is written");
         }
         let mailbox = Arc::new(test_open::open(file.path()).expect("fixture mbox opens"));
-        // Coarse filesystem clocks would otherwise stamp the change in the same tick as the open.
         thread::sleep(Duration::from_millis(50));
         (file, mailbox)
     }
 
-    // Same length, so no read can run past the end of the mapping.
     fn overwrite_last_body(path: &Path) {
         let body = MESSAGES
             .saturating_mul(fixed_message(0).len())
@@ -536,8 +531,6 @@ mod tests {
             .expect("the same-length write lands in place");
     }
 
-    // One batch holds every message, so the only batch is the one read during the write and no
-    // other batch can deliver its rows or fail first.
     fn one_batch_altered_while_read(file: &NamedTempFile) -> Pipeline {
         let mut pipeline = Pipeline::new(vec![Column::Position], MESSAGES);
         pipeline.probe = Some(Arc::new(WriteWhileRead {

@@ -219,8 +219,6 @@ mod properties {
 
     type Build = fn(usize) -> Vec<u8>;
 
-    /// Parser name, the cap it applies, the bound in the cap's unit, an input builder for a count
-    /// of that unit, and the parser run.
     type CapCase = (&'static str, Cap, usize, Build, Run);
 
     type Run = fn(&[u8]) -> Vec<Issue>;

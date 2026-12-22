@@ -26,14 +26,12 @@ mod json {
         "Subject: three\nFrom: d@example.com\n\nbody three\n\n",
     );
 
-    /// A temporary directory holding a four-message mailbox.
     struct Fixture {
         dir: TempDir,
         mbox: PathBuf,
     }
 
     impl Fixture {
-        /// Runs `mboxturbo export <mailbox> --json <args>`.
         fn export(&self, args: &[&str]) -> Output {
             let mbox = self.mbox.to_str().expect("the fixture path is UTF-8");
             run(&[&["export", mbox, "--json"], args].concat())
@@ -46,7 +44,6 @@ mod json {
             Self { dir, mbox }
         }
 
-        /// The string form of a path inside the fixture directory.
         fn target(&self, name: &str) -> String {
             self.dir
                 .path()
@@ -76,7 +73,6 @@ mod json {
         String::from_utf8_lossy(&output.stderr).into_owned()
     }
 
-    /// Every line of standard output parsed as JSON and checked against the schema.
     fn events(output: &Output) -> Vec<Value> {
         let schema = schema();
         String::from_utf8_lossy(&output.stdout)
@@ -94,7 +90,6 @@ mod json {
             .collect()
     }
 
-    /// The `event` name of each event.
     fn names(events: &[Value]) -> Vec<&str> {
         events
             .iter()
@@ -102,7 +97,6 @@ mod json {
             .collect()
     }
 
-    /// The events of a successful export, checked for order and for the counts they share.
     fn assert_export_events(output: &Output, format: &str, messages: u64) -> Vec<Value> {
         assert_eq!(code(output), 0_i32, "export succeeds: {}", stderr(output));
         let events = events(output);
@@ -224,7 +218,6 @@ mod json {
         assert_eq!(events[0]["code"], 64_u64, "the event carries the exit code");
     }
 
-    /// Asserts a failed run whose last event is an `error` carrying `expected` and the stderr line.
     fn assert_error_event(output: &Output, expected: i32) -> Vec<Value> {
         assert_eq!(code(output), expected, "exit code: {}", stderr(output));
         let events = events(output);

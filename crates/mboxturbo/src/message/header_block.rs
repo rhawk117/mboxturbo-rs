@@ -183,7 +183,6 @@ fn from_line_at<'mail>(
     let (Ok(begin), Ok(end)) = (usize::try_from(range.start), usize::try_from(range.end)) else {
         return None;
     };
-    // The range was cut from this source, so its offsets lie inside it and `None` cannot occur.
     let line = part.message().source_bytes().get(begin..end)?;
     FromLine::new(line, placement.locate(range))
 }

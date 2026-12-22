@@ -144,7 +144,6 @@ mod export_csv {
         record
     }
 
-    /// A minimal RFC 4180 reader: quoted fields, doubled quotes, CRLF row ends.
     fn parse_csv(text: &str) -> Vec<Vec<String>> {
         let mut chars = text.chars().peekable();
         let mut rows = Vec::new();

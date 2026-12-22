@@ -728,7 +728,6 @@ body\n";
         let mut distinct = positions.clone();
         distinct.sort_unstable();
         distinct.dedup();
-        // The last range is reversed on purpose: it selects nothing.
         let ranges = vec![5..12, 0..0, 20..count, 2..4, Range { start: 12, end: 5 }];
         let flat_ranges = ranges.iter().cloned().flatten().collect();
         vec![

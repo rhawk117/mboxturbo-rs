@@ -35,22 +35,16 @@ pub struct FileSpan<'file> {
     start: usize,
 }
 
-// On Unix the first MappedFile installs a process-wide SIGBUS handler: a fault on a mapping whose
-// file was truncated prints one line naming the file and kills the process by SIGBUS, and every
-// other SIGBUS goes to the action that was installed before it.
 #[derive(Debug)]
 pub(crate) struct MappedFile {
-    // Declared first so it drops first: the handler stops naming the file before the mapping is
-    // unmapped and the descriptor it fstats is closed.
     #[cfg(unix)]
-    _sigbus: Registration,
+    _sigbus_dropped_before_mmap: Registration,
     file: File,
     #[cfg(all(test, unix))]
     issued: Mutex<Vec<IssuedAdvice>>,
     mmap: Mmap,
 }
 
-// The value handed to the OS call, so a test sees what the mapping from `Advice` produced.
 #[cfg(all(test, unix))]
 type IssuedAdvice = (memmap2::Advice, Range<usize>);
 
@@ -145,7 +139,7 @@ impl MappedFile {
         let mmap = unsafe { Mmap::map(&file) }?;
         Ok(Self {
             #[cfg(unix)]
-            _sigbus: sigbus::register(&file, &mmap),
+            _sigbus_dropped_before_mmap: sigbus::register(&file, &mmap),
             file,
             mmap,
             #[cfg(all(test, unix))]

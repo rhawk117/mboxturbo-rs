@@ -522,7 +522,6 @@ fn check_weekday(issues: &mut Vec<Issue>, weekday: Option<Weekday>, days: i64) {
     let Some(named) = weekday else {
         return;
     };
-    // 1970-01-01 was a Thursday, day 4 counting from Sunday.
     if days.saturating_add(4).rem_euclid(7) != i64::from(named.value) {
         issues.push(Issue::new(IssueKind::WeekdayMismatch, named.offset));
     }
@@ -941,7 +940,6 @@ mod tests {
     #[test]
     fn the_dates_the_index_extractor_reads_give_the_same_instants() {
         let cases = [
-            // FOLDED, LOWER, NZ, KIRITIMATI and CRLF of crates/mboxturbo/src/index/date.rs.
             ("Mon, 01 Jan 2024\n 12:00:00 +0000", NOON, 0),
             (" Mon, 01 Jan 2024 12:00:00 -0500", NOON + 18_000, -300),
             (

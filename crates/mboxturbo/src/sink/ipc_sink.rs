@@ -59,7 +59,6 @@ impl Exporter for IpcExporter {
     }
 
     fn begin(&mut self, schema: &SchemaRef, staged: &mut Staged) -> Result<(), MboxTurboError> {
-        // the schema message stays pending and is counted with the first batch
         let writer = StreamWriter::try_new(Vec::new(), schema)
             .map_err(|source| encode_failure(SINK, staged, source))?;
         self.writer = Some(writer);

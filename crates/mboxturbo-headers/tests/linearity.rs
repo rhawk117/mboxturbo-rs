@@ -21,7 +21,6 @@ mod linearity {
     const MIN_BASE_TIME: Duration = Duration::from_millis(1);
     const FIRST_BASE: usize = 1 << 10;
 
-    /// Repeating units that stress nesting, quoting, encoded words, entries and invalid bytes.
     const UNITS: [&[u8]; 6] = [
         b"(",
         b"\"\\",
@@ -31,7 +30,6 @@ mod linearity {
         b"<[a@b.c, ",
     ];
 
-    /// Timings share the machine, so one test at a time runs its measurements.
     static TIMING: Mutex<()> = Mutex::new(());
 
     fn tokenize_work(input: &[u8]) -> usize {
@@ -95,8 +93,6 @@ mod linearity {
         .unwrap_or(Duration::ZERO)
     }
 
-    /// The smallest power-of-two multiple of `FIRST_BASE` whose single run takes `MIN_BASE_TIME`,
-    /// stopping where eight times the size would pass the header byte cap.
     fn calibrated_base(parse: fn(&[u8]) -> usize, unit: &[u8]) -> usize {
         let mut base = FIRST_BASE;
         while base.saturating_mul(GROWTH * 2) <= MAX_HEADER_BYTES {

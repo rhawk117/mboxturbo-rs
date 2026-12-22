@@ -548,8 +548,6 @@ impl Mailbox {
         self.span_at(position).map(|span| span.bytes())
     }
 
-    // The checks bracket every read of mapped bytes, so a read that overlapped a change to the
-    // file never reaches the caller.
     pub(crate) fn read_unchanged<T>(
         &self,
         read: impl FnOnce(&Self) -> T,

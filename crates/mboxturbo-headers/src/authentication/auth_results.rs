@@ -200,7 +200,6 @@ impl<'src> ResInfo<'src> {
         });
     }
 
-    /// Adds every pair in `rest`; the error is the offset where the pairs stopped parsing.
     fn add_pairs(&mut self, value: &'src [u8], mut rest: &[Item<'_>]) -> Result<(), usize> {
         while !rest.is_empty() {
             let (pair, next) = take_pair(rest)?;

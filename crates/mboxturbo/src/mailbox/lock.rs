@@ -57,7 +57,6 @@ pub(crate) fn acquire(file: &File, path: &Path) -> Result<LockState, MboxTurboEr
     reason = "keeps the signature of the unix build, where another holder refuses the open"
 )]
 pub(crate) const fn acquire(_file: &File, _path: &Path) -> Result<LockState, MboxTurboError> {
-    // On Windows the share mode given at open is the lock, so an open file already holds it.
     if cfg!(windows) {
         Ok(LockState::Held)
     } else {
@@ -70,15 +69,12 @@ pub(crate) fn open(path: &Path) -> Result<File, MboxTurboError> {
     File::open(path).map_err(|source| MboxTurboError::io(path, source))
 }
 
-/// Opens the mbox for reading while refusing every other handle write or delete access.
 #[cfg(windows)]
 pub(crate) fn open(path: &Path) -> Result<File, MboxTurboError> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt as _;
 
-    // winnt.h FILE_SHARE_READ: other handles may read, none may write or delete.
     const FILE_SHARE_READ: u32 = 0x0000_0001;
-    // winerror.h ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
     const SHARING_VIOLATIONS: [i32; 2] = [32, 33];
 
     OpenOptions::new()
@@ -154,7 +150,6 @@ fn shared_flock(file: &File) -> io::Result<()> {
     ))
 ))]
 fn shared_ofd_lock(_file: &File) -> io::Result<()> {
-    // ENOTSUP is what makes `settled` report this half as Unsupported without failing the open.
     Err(io::Error::from_raw_os_error(libc::ENOTSUP))
 }
 
@@ -172,7 +167,6 @@ fn shared_ofd_lock(file: &File) -> io::Result<()> {
         l_whence: libc::c_short::try_from(libc::SEEK_SET).map_err(io::Error::other)?,
         l_start: 0,
         l_len: 0,
-        // Open-file-description locks require a zero pid; the kernel rejects anything else.
         l_pid: 0,
     };
     #[expect(

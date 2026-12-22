@@ -35,7 +35,6 @@ impl Narrowed {
         match self.selection {
             Selection::All => None,
             Selection::Positions(positions) => Some(positions),
-            // `select` never yields ranges, but `Selection` is matched exhaustively in core.
             Selection::Ranges(ranges) => {
                 let mut positions: Vec<usize> = ranges.into_iter().flatten().collect();
                 positions.sort_unstable();

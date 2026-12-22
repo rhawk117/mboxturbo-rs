@@ -248,9 +248,7 @@ where
             let batch_result_or_panic = catch_unwind(AssertUnwindSafe(|| job(&runs)));
             match sender.send(batch_result_or_panic) {
                 Ok(()) => {},
-                // The channel holds one result, so the send never blocks; it fails only when
-                // the driver has stopped, and then nobody wants the result.
-                Err(SendError(_unwanted)) => {},
+                Err(SendError(_unwanted_after_driver_stopped)) => {},
             }
         });
         self.pending.push_back(receiver);

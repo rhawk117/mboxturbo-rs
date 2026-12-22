@@ -57,7 +57,6 @@ mod changes {
         // SAFETY: every change lands on the one pool thread between two jobs, and each job
         // checks the file before it reads mapped bytes, so no read runs past a truncation.
         let mailbox = unsafe { Mailbox::open(&path) }.expect("fixture mbox opens");
-        // Coarse filesystem clocks would otherwise stamp the change in the same tick as the open.
         thread::sleep(Duration::from_millis(50));
         Fixture {
             _directory: directory,
@@ -90,8 +89,6 @@ mod changes {
         }
     }
 
-    // One pool thread runs the driver, the change and every extraction job, so the change
-    // never lands while a job reads, and a job that starts after it is refused before reading.
     fn one_thread() -> rayon::ThreadPool {
         rayon::ThreadPoolBuilder::new()
             .num_threads(1)

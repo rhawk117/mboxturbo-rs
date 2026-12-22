@@ -92,8 +92,8 @@ pub(crate) fn decide_results<'bytes>(
 
 fn first_external_position(received: &[(usize, &[u8])], trust: &TrustSet) -> Option<usize> {
     let values: Vec<&[u8]> = received.iter().map(|&(_, value)| value).collect();
-    // The hop issues are not lost: they surface through the `received_hops` column.
-    let (chain, _issues) = parse_received_hops(&values, Some(trust)).into_parts();
+    let (chain, _issues_left_to_received_hops) =
+        parse_received_hops(&values, Some(trust)).into_parts();
     let hop = chain.hops().get(chain.first_external()?)?;
     received
         .get(hop.header_index())

@@ -87,7 +87,6 @@ impl Exporter for EmlExporter {
         column_index(schema, &Column::Raw, SINK).map(drop)?;
         column_index(schema, &Column::Position, SINK).map(drop)?;
         let DestinationSink::Directory(directory) = staged.sink() else {
-            // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
         let path = directory.join(MANIFEST);
@@ -112,7 +111,6 @@ impl Exporter for EmlExporter {
         let columns = Columns::new(batch)?;
         let label = staged.target().map(Path::to_path_buf);
         let DestinationSink::Directory(directory) = staged.sink() else {
-            // `accepts_destination_kind` refuses every other destination
             return Err(staged.unsupported());
         };
         let mut files = Vec::with_capacity(batch.num_rows());
@@ -210,8 +208,6 @@ impl<'batch> Columns<'batch> {
 }
 
 fn unquote(raw: &[u8]) -> Cow<'_, [u8]> {
-    // A message with no newline, or whose first line ends the bytes, has no body, so empty is
-    // the right body; `end` indexes a byte of `raw`, so `get` is never out of range.
     let body = memchr::memchr(NEWLINE, raw).map_or(&[][..], |end| {
         raw.get(end.saturating_add(1)..).unwrap_or(&[])
     });
