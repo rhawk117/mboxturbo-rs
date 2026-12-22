@@ -134,7 +134,7 @@ impl Exporter for EmlExporter {
     }
 }
 
-type Message<'batch> = (u64, &'batch [u8]);
+type StoredMessage<'batch> = (u64, &'batch [u8]);
 
 struct EmlFile<'batch> {
     name: String,
@@ -168,7 +168,7 @@ impl<'batch> Columns<'batch> {
         })
     }
 
-    fn message(&self, row: usize) -> Result<Message<'batch>, MboxTurboError> {
+    fn message(&self, row: usize) -> Result<StoredMessage<'batch>, MboxTurboError> {
         if self.raws.is_null(row) || self.positions.is_null(row) {
             return Err(self.null_error(row));
         }
