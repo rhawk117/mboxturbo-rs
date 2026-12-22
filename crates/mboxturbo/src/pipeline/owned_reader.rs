@@ -8,7 +8,7 @@ use arrow_array::{RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, SchemaRef};
 
 use super::Pipeline;
-use super::stream::{OrderedJobQueue, in_flight_window};
+use super::stream::{BatchExtractionQueue, in_flight_window};
 use crate::error::MboxTurboError;
 use crate::mailbox::Mailbox;
 use crate::mailbox::selection::{Plan, Selection};
@@ -32,7 +32,7 @@ pub struct OwnedRecordBatchReader {
     )]
     pipeline: Arc<Pipeline>,
     plan: Plan,
-    stream: OrderedJobQueue<Result<RecordBatch, MboxTurboError>>,
+    stream: BatchExtractionQueue<Result<RecordBatch, MboxTurboError>>,
 }
 
 impl OwnedRecordBatchReader {
@@ -78,7 +78,7 @@ impl OwnedRecordBatchReader {
             plan: selection.plan(mailbox.len())?,
             mailbox,
             pipeline,
-            stream: OrderedJobQueue::new(),
+            stream: BatchExtractionQueue::new(),
         })
     }
 

@@ -8,14 +8,14 @@ use arrow_array::RecordBatch;
 use rayon::Scope;
 
 use super::Pipeline;
-use super::stream::{JobOutcome, in_flight_window, wait_for};
+use super::stream::{BatchOrPanic, in_flight_window, wait_for};
 use crate::error::MboxTurboError;
 use crate::export::CancelToken;
 use crate::mailbox::selection::Plan;
 use crate::mailbox::{Mailbox, Selection};
 use crate::width::widen;
 
-type Outcome<Out> = JobOutcome<Result<Out, MboxTurboError>>;
+type BatchResultOrPanic<Out> = BatchOrPanic<Result<Out, MboxTurboError>>;
 
 struct StopOnDrop<'flag>(&'flag AtomicBool);
 
@@ -26,12 +26,12 @@ impl Drop for StopOnDrop<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Run<'run> {
+struct CancellableMailbox<'run> {
     cancel: Option<&'run CancelToken>,
     mailbox: &'run Mailbox,
 }
 
-impl<'run> Run<'run> {
+impl<'run> CancellableMailbox<'run> {
     const fn new(cancel: Option<&'run CancelToken>, mailbox: &'run Mailbox) -> Self {
         Self { cancel, mailbox }
     }
@@ -39,14 +39,18 @@ impl<'run> Run<'run> {
 
 #[derive(Debug)]
 struct Schedule<'run> {
+    cancellable: CancellableMailbox<'run>,
     chunk: usize,
     plan: Plan,
-    run: Run<'run>,
 }
 
 impl<'run> Schedule<'run> {
-    const fn new(plan: Plan, run: Run<'run>, chunk: usize) -> Self {
-        Self { chunk, plan, run }
+    const fn new(plan: Plan, cancellable: CancellableMailbox<'run>, chunk: usize) -> Self {
+        Self {
+            cancellable,
+            chunk,
+            plan,
+        }
     }
 }
 
@@ -64,16 +68,16 @@ enum Chosen {
 /// pipeline are only borrowed for the call. The defaults are every message and no cancel token.
 #[derive(Debug)]
 pub struct Extraction<'run> {
+    cancellable: CancellableMailbox<'run>,
     chosen: Chosen,
     pipeline: &'run Pipeline,
-    run: Run<'run>,
 }
 
 impl<'run> Extraction<'run> {
     /// Stops the extraction once `token` is cancelled, after the batches already running finish.
     #[must_use]
     pub const fn cancel_token(mut self, token: &'run CancelToken) -> Self {
-        self.run.cancel = Some(token);
+        self.cancellable.cancel = Some(token);
         self
     }
 
@@ -94,16 +98,16 @@ impl<'run> Extraction<'run> {
         Deliver: FnMut(RecordBatch) -> Result<(), MboxTurboError>,
     {
         let Self {
+            cancellable,
             chosen,
             pipeline,
-            run,
         } = self;
-        let mailbox = run.mailbox;
+        let mailbox = cancellable.mailbox;
         let plan = match chosen {
             Chosen::Plan(plan) => plan,
             Chosen::Selection(selection) => selection.plan(mailbox.len())?,
         };
-        let schedule = Schedule::new(plan, run, pipeline.batch_size);
+        let schedule = Schedule::new(plan, cancellable, pipeline.batch_size);
         run_ordered(
             schedule,
             &|runs| pipeline.run_job(mailbox, runs),
@@ -121,7 +125,7 @@ impl<'run> Extraction<'run> {
         Self {
             chosen: Chosen::Selection(Selection::All),
             pipeline,
-            run: Run::new(None, mailbox),
+            cancellable: CancellableMailbox::new(None, mailbox),
         }
     }
 
@@ -141,7 +145,7 @@ impl<'run> Extraction<'run> {
 
 struct Window<'frame, 'scope, Out, Job> {
     job: &'scope Job,
-    pending: VecDeque<Receiver<Outcome<Out>>>,
+    pending: VecDeque<Receiver<BatchResultOrPanic<Out>>>,
     schedule: Schedule<'scope>,
     scope: &'frame Scope<'scope>,
     stop: &'scope AtomicBool,
@@ -154,7 +158,7 @@ where
     Job: Fn(&[Range<usize>]) -> Result<Out, MboxTurboError> + Sync,
 {
     fn cancelled(&self) -> Option<MboxTurboError> {
-        let token = self.schedule.run.cancel?;
+        let token = self.schedule.cancellable.cancel?;
         token.is_cancelled().then(|| MboxTurboError::Cancelled {
             target: None,
             written: self.written,
@@ -163,13 +167,13 @@ where
 
     fn deliver_one<Deliver>(
         &mut self,
-        outcome: Outcome<Out>,
+        batch_result: BatchResultOrPanic<Out>,
         deliver: &mut Deliver,
     ) -> Result<(), MboxTurboError>
     where
         Deliver: FnMut(Out) -> Result<u64, MboxTurboError>,
     {
-        let assembled = outcome.unwrap_or_else(|payload| resume_unwind(payload));
+        let assembled = batch_result.unwrap_or_else(|payload| resume_unwind(payload));
         let output = assembled?;
         if let Some(error) = self.cancelled() {
             return Err(error);
@@ -185,11 +189,11 @@ where
     {
         loop {
             self.fill();
-            let Some(outcome) = self.next()? else {
+            let Some(batch_result) = self.next()? else {
                 return Ok(());
             };
             self.fill();
-            self.deliver_one(outcome, deliver)?;
+            self.deliver_one(batch_result, deliver)?;
         }
     }
 
@@ -200,7 +204,7 @@ where
             let runs = self
                 .schedule
                 .plan
-                .take_prefetching(chunk, self.schedule.run.mailbox);
+                .take_prefetching(chunk, self.schedule.cancellable.mailbox);
             if runs.is_empty() {
                 break;
             }
@@ -217,19 +221,19 @@ where
             .unwrap_or_else(|| panic!("a scheduled job ended without sending a result"))
     }
 
-    fn next(&mut self) -> Result<Option<Outcome<Out>>, MboxTurboError> {
+    fn next(&mut self) -> Result<Option<BatchResultOrPanic<Out>>, MboxTurboError> {
         let Some(receiver) = self.pending.pop_front() else {
             return Ok(None);
         };
         match wait_for(&receiver) {
-            Ok(outcome) => Ok(Some(outcome)),
+            Ok(batch_result) => Ok(Some(batch_result)),
             Err(RecvError) => Err(self.lost_job()),
         }
     }
 
     fn submit(&mut self, runs: Vec<Range<usize>>) {
         let (sender, receiver) = sync_channel(1);
-        let cancel = self.schedule.run.cancel;
+        let cancel = self.schedule.cancellable.cancel;
         let job = self.job;
         let stop = self.stop;
         self.scope.spawn(move |_| {
@@ -241,8 +245,8 @@ where
                 reason = "the scope would re-raise a panic only after every queued job ran; the \
                           payload travels to the driver, which re-raises it at once"
             )]
-            let outcome = catch_unwind(AssertUnwindSafe(|| job(&runs)));
-            match sender.send(outcome) {
+            let batch_result = catch_unwind(AssertUnwindSafe(|| job(&runs)));
+            match sender.send(batch_result) {
                 Ok(()) => {},
                 // The channel holds one result, so the send never blocks; it fails only when
                 // the driver has stopped, and then nobody wants the result.
@@ -430,7 +434,11 @@ mod tests {
             }
             Ok(())
         };
-        let schedule = Schedule::new(Plan::whole(40), Run::new(Some(&token), &mailbox), 1);
+        let schedule = Schedule::new(
+            Plan::whole(40),
+            CancellableMailbox::new(Some(&token), &mailbox),
+            1,
+        );
         let (result, in_flight) = pool(2).install(|| {
             let result = run_ordered(schedule, &job, &mut |()| Ok(1));
             (result, in_flight_window())
