@@ -4,7 +4,6 @@ import base64
 import operator
 from collections import Counter
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from itertools import chain
 
@@ -25,7 +24,7 @@ from mboxturbo.tests.drafts import (
     MessageDraft,
     mailbox_drafts,
 )
-from mboxturbo.tests.threads import Ticker
+from mboxturbo.tests.threads import Ticker, drain_in_threads
 
 pytestmark = pytest.mark.integration
 
@@ -169,14 +168,8 @@ class TestSharedBatches:
         self, entries: MboxEntries, prepare: Callable[[MboxEntries], MboxEntries]
     ) -> None:
         batches = prepare(entries).batches(37)
-        with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
-            drained = [pool.submit(list, batches) for _ in range(self.WORKERS)]
-        claimed = Counter(
-            entry.position
-            for entry in chain.from_iterable(
-                chain.from_iterable(f.result() for f in drained)
-            )
-        )
+        drained = drain_in_threads(batches, self.WORKERS)
+        claimed = Counter(entry.position for entry in chain.from_iterable(drained))
         assert claimed == Counter(range(self.MESSAGES))
 
     def test_other_threads_run_while_a_batch_decodes(
@@ -390,9 +383,7 @@ class TestSelectionEntriesShape:
             .filter_messages(Positions(kept))
             .entries()
         )
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            drained = [pool.submit(list, iterator) for _ in range(4)]
-        claimed = Counter(entry.position for done in drained for entry in done.result())
+        claimed = Counter(entry.position for entry in drain_in_threads(iterator, 4))
         assert claimed == Counter(kept)
 
     def test_entries_work_after_the_mailbox_is_closed(self, mailbox: Mailbox) -> None:
