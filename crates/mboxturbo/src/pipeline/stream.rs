@@ -17,11 +17,11 @@ pub(crate) struct BatchExtractionQueue<T> {
         reason = "shared cancellation: detached rayon jobs read the flag the queue sets"
     )]
     cancelled: Arc<AtomicBool>,
-    pending: VecDeque<BatchExtractionFuture<T>>,
+    pending: VecDeque<NumberedBatchReceiver<T>>,
     submitted: usize,
 }
 
-type BatchExtractionFuture<T> = (usize, Receiver<BatchOrPanic<T>>);
+type NumberedBatchReceiver<T> = (usize, Receiver<BatchOrPanic<T>>);
 
 pub(crate) type BatchOrPanic<T> = Result<T, Box<dyn Any + Send>>;
 
