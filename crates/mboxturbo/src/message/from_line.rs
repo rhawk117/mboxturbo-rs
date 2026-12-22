@@ -4,7 +4,10 @@ use std::fmt;
 use crate::mapped_file::FileSpan;
 use crate::message::fields::{SEPARATOR, strip_line_break};
 
-type Split<'bytes> = (&'bytes [u8], &'bytes [u8]);
+struct FromLineParts<'bytes> {
+    date: &'bytes [u8],
+    sender: &'bytes [u8],
+}
 
 /// The mbox `From ` line of a message: the sender and date its writer put there, and where the
 /// line is stored.
@@ -42,7 +45,7 @@ impl<'mail> FromLine<'mail> {
     pub(crate) fn new(line: &'mail [u8], span: Option<FileSpan<'mail>>) -> Option<Self> {
         let text = line.strip_prefix(b">").unwrap_or(line);
         let rest = strip_line_break(text.strip_prefix(SEPARATOR)?);
-        let (sender, date) = split_sender(rest);
+        let FromLineParts { date, sender } = split_sender(rest);
         Some(Self {
             date: date.trim_ascii(),
             sender,
@@ -72,17 +75,21 @@ impl<'mail> FromLine<'mail> {
     }
 }
 
-fn split_sender(rest: &[u8]) -> Split<'_> {
+fn split_sender(rest: &[u8]) -> FromLineParts<'_> {
     if let Some(quoted) = quoted_sender(rest) {
         return quoted;
     }
     let end = memchr::memchr(b' ', rest).unwrap_or(rest.len());
-    rest.split_at_checked(end).unwrap_or((rest, &[]))
+    let (sender, date) = rest.split_at_checked(end).unwrap_or((rest, &[]));
+    FromLineParts { date, sender }
 }
 
-fn quoted_sender(rest: &[u8]) -> Option<Split<'_>> {
+fn quoted_sender(rest: &[u8]) -> Option<FromLineParts<'_>> {
     let inside = rest.strip_prefix(b"\"")?;
     let closing = memchr::memrchr(b'"', inside)?;
     let (sender, after) = inside.split_at_checked(closing)?;
-    Some((sender, after.get(1..)?))
+    Some(FromLineParts {
+        date: after.get(1..)?,
+        sender,
+    })
 }
