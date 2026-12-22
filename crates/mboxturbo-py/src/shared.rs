@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 
 use crate::errors::MboxTurboError;
 
-pub(crate) type Shared = Arc<mboxturbo::Mailbox>;
+pub(crate) type SharedMailbox = Arc<mboxturbo::Mailbox>;
 
 #[derive(Debug)]
 pub(crate) struct Cursor(AtomicUsize);
@@ -35,7 +35,7 @@ impl Cursor {
 }
 
 // A position inside the mailbox whose message cannot be read, so not an ``IndexError``.
-pub(crate) fn lookup_failed(mailbox: &Shared, position: usize) -> PyErr {
+pub(crate) fn lookup_failed(mailbox: &SharedMailbox, position: usize) -> PyErr {
     MboxTurboError::new_err(format!(
         "message {position} of {} could not be read from the mailbox",
         mailbox.len()

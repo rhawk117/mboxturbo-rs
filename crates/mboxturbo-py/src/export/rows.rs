@@ -93,6 +93,12 @@ impl RowState {
         }))
     }
 
+    fn end_iteration(&mut self) {
+        self.batch = None;
+        self.reader = None;
+        self.unclaimed = 0;
+    }
+
     fn fetch(&mut self, py: Python<'_>) -> PyResult<Option<Arc<RowBatch>>> {
         let unclaimed = take(&mut self.unclaimed);
         let Some(mut reader) = self.reader.take() else {
@@ -110,12 +116,6 @@ impl RowState {
         self.reader = Some(kept);
         self.unclaimed = unclaimed;
         Ok(Some(Arc::new(rows)))
-    }
-
-    fn finish(&mut self) {
-        self.batch = None;
-        self.reader = None;
-        self.unclaimed = 0;
     }
 }
 
@@ -140,7 +140,7 @@ impl RowIterator {
         };
         batch
             .row(py, rows.start)
-            .inspect_err(|_| self.state(py).finish())
+            .inspect_err(|_| self.state(py).end_iteration())
             .map(Some)
     }
 }
@@ -180,7 +180,7 @@ impl RowBatchIterator {
             for row in rows {
                 let tuple = batch
                     .row(py, row)
-                    .inspect_err(|_| self.rows.state(py).finish())?;
+                    .inspect_err(|_| self.rows.state(py).end_iteration())?;
                 list.append(tuple)?;
             }
         }

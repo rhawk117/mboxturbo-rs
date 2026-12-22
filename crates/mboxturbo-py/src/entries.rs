@@ -14,14 +14,14 @@ use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
 
 use crate::entry::{AttachmentLoad, ReadEntry};
 use crate::errors::MboxTurboError;
-use crate::shared::{Cursor, Shared};
+use crate::shared::{Cursor, SharedMailbox};
 
 // Waking the rayon pool costs more than reading a short batch on the calling thread.
 const PARALLEL_ROWS: usize = 256;
 
 #[derive(Clone, Debug)]
 struct Kept {
-    mailbox: Shared,
+    mailbox: SharedMailbox,
     rows: Option<Arc<[usize]>>,
 }
 
@@ -87,11 +87,11 @@ impl MboxEntries {
         }
     }
 
-    pub(crate) const fn new(mailbox: Shared) -> Self {
+    pub(crate) const fn new(mailbox: SharedMailbox) -> Self {
         Self::selected(mailbox, None)
     }
 
-    pub(crate) const fn selected(mailbox: Shared, rows: Option<Arc<[usize]>>) -> Self {
+    pub(crate) const fn selected(mailbox: SharedMailbox, rows: Option<Arc<[usize]>>) -> Self {
         Self {
             kept: Kept { mailbox, rows },
             load: AttachmentLoad::Lazy,
@@ -120,7 +120,10 @@ pub(crate) struct EntryBatchIterator {
     size: usize,
 }
 
-pub(crate) fn read_positions(mailbox: Shared, positions: Vec<usize>) -> PyResult<Vec<ReadEntry>> {
+pub(crate) fn read_positions(
+    mailbox: SharedMailbox,
+    positions: Vec<usize>,
+) -> PyResult<Vec<ReadEntry>> {
     let kept = Kept {
         mailbox,
         rows: Some(positions.into()),
@@ -198,7 +201,7 @@ mod tests {
         let path = temp_dir().join(format!("mboxturbo-py-selection-{}.mbox", id()));
         let message = "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: s\n\nbody\n\n";
         write(&path, message.repeat(3)).expect("the fixture mbox is written to the temp dir");
-        let mailbox: Shared =
+        let mailbox: SharedMailbox =
             Arc::new(open_mapped(&path, None).expect("the three-message fixture mbox opens"));
         let kept = Kept {
             mailbox,

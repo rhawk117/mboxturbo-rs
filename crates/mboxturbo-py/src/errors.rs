@@ -50,7 +50,7 @@ create_exception!(
     "An export was stopped by a cancel token, Ctrl-C or a raising progress callback."
 );
 
-fn with_filename(py: Python<'_>, raised: PyErr, path: PathBuf) -> PyErr {
+fn attach_filename(py: Python<'_>, raised: PyErr, path: PathBuf) -> PyErr {
     let tagged = raised.value(py).setattr(intern!(py, "filename"), path);
     tagged.err().unwrap_or(raised)
 }
@@ -59,18 +59,18 @@ pub(crate) fn into_py_err(py: Python<'_>, error: mboxturbo::MboxTurboError) -> P
     let message = error.to_string();
     match error {
         mboxturbo::MboxTurboError::Io { path, source } => {
-            with_filename(py, PyErr::from(source), path)
+            attach_filename(py, PyErr::from(source), path)
         },
         mboxturbo::MboxTurboError::Stream { source } => PyErr::from(source),
         mboxturbo::MboxTurboError::TargetExists { path }
         | mboxturbo::MboxTurboError::TargetNotReplaceable { path, .. } => {
-            with_filename(py, PyFileExistsError::new_err(message), path)
+            attach_filename(py, PyFileExistsError::new_err(message), path)
         },
         mboxturbo::MboxTurboError::MailboxChanged { path, .. } => {
-            with_filename(py, MailboxChangedError::new_err(message), path)
+            attach_filename(py, MailboxChangedError::new_err(message), path)
         },
         mboxturbo::MboxTurboError::MailboxLocked { path, .. } => {
-            with_filename(py, MailboxLockedError::new_err(message), path)
+            attach_filename(py, MailboxLockedError::new_err(message), path)
         },
         mboxturbo::MboxTurboError::CorruptIndex { .. } => CorruptIndexError::new_err(message),
         mboxturbo::MboxTurboError::StaleIndex { .. } => StaleIndexError::new_err(message),
