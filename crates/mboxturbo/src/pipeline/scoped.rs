@@ -167,13 +167,13 @@ where
 
     fn deliver_one<Deliver>(
         &mut self,
-        batch_result: BatchResultOrPanic<Out>,
+        batch_result_or_panic: BatchResultOrPanic<Out>,
         deliver: &mut Deliver,
     ) -> Result<(), MboxTurboError>
     where
         Deliver: FnMut(Out) -> Result<u64, MboxTurboError>,
     {
-        let assembled = batch_result.unwrap_or_else(|payload| resume_unwind(payload));
+        let assembled = batch_result_or_panic.unwrap_or_else(|payload| resume_unwind(payload));
         let output = assembled?;
         if let Some(error) = self.cancelled() {
             return Err(error);
@@ -189,11 +189,11 @@ where
     {
         loop {
             self.fill();
-            let Some(batch_result) = self.next()? else {
+            let Some(batch_result_or_panic) = self.next()? else {
                 return Ok(());
             };
             self.fill();
-            self.deliver_one(batch_result, deliver)?;
+            self.deliver_one(batch_result_or_panic, deliver)?;
         }
     }
 
@@ -226,7 +226,7 @@ where
             return Ok(None);
         };
         match wait_for(&receiver) {
-            Ok(batch_result) => Ok(Some(batch_result)),
+            Ok(batch_result_or_panic) => Ok(Some(batch_result_or_panic)),
             Err(RecvError) => Err(self.lost_job()),
         }
     }
@@ -245,8 +245,8 @@ where
                 reason = "the scope would re-raise a panic only after every queued job ran; the \
                           payload travels to the driver, which re-raises it at once"
             )]
-            let batch_result = catch_unwind(AssertUnwindSafe(|| job(&runs)));
-            match sender.send(batch_result) {
+            let batch_result_or_panic = catch_unwind(AssertUnwindSafe(|| job(&runs)));
+            match sender.send(batch_result_or_panic) {
                 Ok(()) => {},
                 // The channel holds one result, so the send never blocks; it fails only when
                 // the driver has stopped, and then nobody wants the result.
