@@ -130,8 +130,8 @@ impl MboxSelection {
 
     fn row_iterator(&self, py: Python<'_>) -> PyResult<RowIterator> {
         let rows = rows_per_batch(&self.columns, self.options.rows_per_batch());
-        // with_batch_size consumes its receiver, and the selection keeps its own options.
-        let options = self.options.clone().with_batch_size(rows)?;
+        // replace_batch_size consumes its receiver, and the selection keeps its own options.
+        let options = self.options.clone().replace_batch_size(rows)?;
         let reader = OwnedRecordBatchReader::new(
             Arc::clone(&self.mailbox),
             Arc::new(pipeline_for(&self.columns, &options)),

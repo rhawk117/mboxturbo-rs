@@ -74,7 +74,7 @@ impl<'run> Export<'run> {
             });
         }
         let schema = self.pipeline.schema();
-        let mut run = Run {
+        let mut pending = PendingExport {
             bytes: 0,
             cancel: self.cancel,
             done: 0,
@@ -83,14 +83,14 @@ impl<'run> Export<'run> {
             staged: self.destination.stage(self.overwrite)?,
             total: widen(plan.total()),
         };
-        run.exporter.begin(&schema, &mut run.staged)?;
-        run.check_cancelled()?;
+        pending.exporter.begin(&schema, &mut pending.staged)?;
+        pending.fail_if_cancelled()?;
         let mut extraction = Extraction::new(self.mailbox, self.pipeline).planned(plan);
         if let Some(token) = self.cancel {
             extraction = extraction.cancel_token(token);
         }
-        run.extract(extraction)?;
-        run.finish(started)
+        pending.extract(extraction)?;
+        pending.commit_staged_output(started)
     }
 
     /// An export of every message of `mailbox` through `pipeline` to `destination`.
@@ -133,7 +133,7 @@ impl<'run> Export<'run> {
     }
 }
 
-struct Run<'run> {
+struct PendingExport<'run> {
     bytes: u64,
     cancel: Option<&'run CancelToken>,
     done: u64,
@@ -143,7 +143,7 @@ struct Run<'run> {
     total: u64,
 }
 
-impl Run<'_> {
+impl PendingExport<'_> {
     fn cancelled(&self) -> MboxTurboError {
         MboxTurboError::Cancelled {
             target: self.staged.target().map(ToOwned::to_owned),
@@ -151,22 +151,8 @@ impl Run<'_> {
         }
     }
 
-    fn check_cancelled(&self) -> Result<(), MboxTurboError> {
-        if self.cancel.is_some_and(CancelToken::is_cancelled) {
-            return Err(self.cancelled());
-        }
-        Ok(())
-    }
-
-    fn extract(&mut self, extraction: Extraction<'_>) -> Result<(), MboxTurboError> {
-        match extraction.execute(|batch| self.write(&batch)) {
-            Err(MboxTurboError::Cancelled { .. }) => Err(self.cancelled()),
-            other => other,
-        }
-    }
-
-    fn finish(mut self, started: Instant) -> Result<ExportSummary, MboxTurboError> {
-        self.check_cancelled()?;
+    fn commit_staged_output(mut self, started: Instant) -> Result<ExportSummary, MboxTurboError> {
+        self.fail_if_cancelled()?;
         let trailing = self.exporter.finish(&mut self.staged)?;
         self.bytes = self.bytes.saturating_add(trailing);
         let path = self.staged.commit()?;
@@ -178,8 +164,22 @@ impl Run<'_> {
         })
     }
 
-    fn write(&mut self, batch: &RecordBatch) -> Result<(), MboxTurboError> {
-        self.check_cancelled()?;
+    fn extract(&mut self, extraction: Extraction<'_>) -> Result<(), MboxTurboError> {
+        match extraction.execute(|batch| self.write_next_batch(&batch)) {
+            Err(MboxTurboError::Cancelled { .. }) => Err(self.cancelled()),
+            other => other,
+        }
+    }
+
+    fn fail_if_cancelled(&self) -> Result<(), MboxTurboError> {
+        if self.cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(self.cancelled());
+        }
+        Ok(())
+    }
+
+    fn write_next_batch(&mut self, batch: &RecordBatch) -> Result<(), MboxTurboError> {
+        self.fail_if_cancelled()?;
         let written = self.exporter.write_batch(batch, &mut self.staged)?;
         self.bytes = self.bytes.saturating_add(written);
         self.done = self.done.saturating_add(widen(batch.num_rows()));

@@ -97,11 +97,11 @@ fn main() -> ExitCode {
         Report::Text
     };
     let outcome = match &cli.command {
-        Command::Export(args) => command::export::run(args, report, feedback),
-        Command::Info(args) => command::info::run(args, report, feedback),
-        Command::Show(args) => command::show::run(args, report, feedback),
+        Command::Export(args) => command::export::export_mailbox(args, report, feedback),
+        Command::Info(args) => command::info::print_mailbox_summary(args, report, feedback),
+        Command::Show(args) => command::show::print_message(args, report, feedback),
     };
-    match outcome.and_then(|()| stdio::drain().map_err(Failure::from)) {
+    match outcome.and_then(|()| stdio::flush_both_streams().map_err(Failure::from)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => describe(&failure, report),
     }
@@ -139,7 +139,7 @@ fn describe(failure: &Failure, report: Report) -> ExitCode {
     if report == Report::Events && events::error(code, &line).is_err() {
         return ExitCode::from(exit::IO);
     }
-    match stdio::drain() {
+    match stdio::flush_both_streams() {
         Ok(()) => ExitCode::from(code),
         Err(error) if error.stream == Stream::Stderr => ExitCode::from(exit::OTHER),
         Err(_) => ExitCode::from(exit::IO),

@@ -61,7 +61,7 @@ impl<'mail> Placement<'mail> {
         }
     }
 
-    pub(crate) const fn with_source(self, source: Source) -> Self {
+    pub(crate) const fn replace_source(self, source: Source) -> Self {
         Self { source, ..self }
     }
 }

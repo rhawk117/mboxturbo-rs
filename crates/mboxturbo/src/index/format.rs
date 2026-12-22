@@ -41,7 +41,7 @@ pub(crate) struct Slot {
 }
 
 #[derive(Debug)]
-pub(crate) struct Writer<W: Write + Seek> {
+pub(crate) struct IndexFileWriter<W: Write + Seek> {
     block_size: BlockSize,
     closed: bool,
     count: usize,
@@ -173,7 +173,7 @@ impl Layout {
         let head = bytes
             .get(..HEADER_LEN)
             .ok_or_else(|| short_header(bytes.len()))?;
-        check_signature_and_version(head)?;
+        check_format_identity(head)?;
         check_header_checksum(head)?;
         let layout = decode_header(head, bytes.len())?;
         if layout.fingerprint != expected {
@@ -226,13 +226,13 @@ impl Layout {
 }
 
 #[cfg(test)]
-impl Writer<Cursor<Vec<u8>>> {
+impl IndexFileWriter<Cursor<Vec<u8>>> {
     pub(crate) fn in_memory(fingerprint: Fingerprint, block_size: BlockSize) -> io::Result<Self> {
         Self::new(Cursor::new(Vec::new()), fingerprint, block_size)
     }
 }
 
-impl<W: Write + Seek> Writer<W> {
+impl<W: Write + Seek> IndexFileWriter<W> {
     fn admit(&mut self, starts: usize, dates: usize) -> io::Result<()> {
         let full = self.block_size.entries();
         if starts != dates {
@@ -277,11 +277,6 @@ impl<W: Write + Seek> Writer<W> {
             return Err(invalid("starts and dates differ in length"));
         }
         Ok(sink)
-    }
-
-    pub(crate) fn finish(self) -> io::Result<usize> {
-        let (count, _) = self.close()?;
-        Ok(count)
     }
 
     const fn layout(&self, dir_offset: u64) -> Layout {
@@ -341,6 +336,11 @@ impl<W: Write + Seek> Writer<W> {
         });
         Ok(())
     }
+
+    pub(crate) fn seal(self) -> io::Result<usize> {
+        let (count, _) = self.close()?;
+        Ok(count)
+    }
 }
 
 fn check_header_checksum(head: &[u8]) -> Result<(), Corruption> {
@@ -355,7 +355,7 @@ fn check_header_checksum(head: &[u8]) -> Result<(), Corruption> {
     }
 }
 
-fn check_signature_and_version(head: &[u8]) -> Result<(), Rejection> {
+fn check_format_identity(head: &[u8]) -> Result<(), Rejection> {
     if head.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
         return Err(Corruption::Signature.into());
     }
@@ -484,7 +484,7 @@ mod tests {
 
     fn file(count: u64, shift: u8) -> Vec<u8> {
         let block_size = size(shift);
-        Writer::in_memory(print(), block_size)
+        IndexFileWriter::in_memory(print(), block_size)
             .and_then(|writer| writer.encode(&starts_of(count), &dates_of(count)))
             .map(Cursor::into_inner)
             .expect("the writer encodes")
@@ -774,8 +774,8 @@ mod tests {
 
     #[test]
     fn a_push_after_a_short_block_is_refused() {
-        let mut writer =
-            Writer::new(Cursor::new(Vec::new()), print(), size(2)).expect("the writer starts");
+        let mut writer = IndexFileWriter::new(Cursor::new(Vec::new()), print(), size(2))
+            .expect("the writer starts");
         writer
             .push(&[1, 2], &[Some(1), Some(2)])
             .expect("a short block is allowed once");
@@ -791,8 +791,8 @@ mod tests {
 
     #[test]
     fn a_push_of_unequal_lengths_is_refused() {
-        let mut writer =
-            Writer::new(Cursor::new(Vec::new()), print(), size(2)).expect("the writer starts");
+        let mut writer = IndexFileWriter::new(Cursor::new(Vec::new()), print(), size(2))
+            .expect("the writer starts");
         let error = writer
             .push(&[1, 2], &[Some(1)])
             .expect_err("unequal lengths are refused");
@@ -806,7 +806,8 @@ mod tests {
     #[test]
     fn an_unfinished_file_reads_as_corrupt() {
         let mut sink = Cursor::new(Vec::new());
-        let mut writer = Writer::new(&mut sink, print(), size(2)).expect("the writer starts");
+        let mut writer =
+            IndexFileWriter::new(&mut sink, print(), size(2)).expect("the writer starts");
         writer
             .push(&[1, 2, 3, 4], &[Some(1), Some(2), Some(3), Some(4)])
             .expect("a full block");
@@ -835,7 +836,7 @@ mod tests {
             .collect();
         assert_eq!(starts.len(), 1_000, "every message is found");
         let dates = vec![None; starts.len()];
-        let bytes = Writer::in_memory(mailbox, BlockSize::default())
+        let bytes = IndexFileWriter::in_memory(mailbox, BlockSize::default())
             .and_then(|writer| writer.encode(&starts, &dates))
             .map(Cursor::into_inner)
             .expect("the starts and dates encode");

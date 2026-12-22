@@ -71,7 +71,7 @@ impl Exporter for IpcExporter {
         writer
             .finish()
             .map_err(|source| encode_failure(SINK, staged, source))?;
-        drain(writer, staged)
+        stage_encoded_bytes(writer, staged)
     }
 
     fn write_batch(
@@ -83,11 +83,14 @@ impl Exporter for IpcExporter {
         writer
             .write(batch)
             .map_err(|source| encode_failure(SINK, staged, source))?;
-        drain(writer, staged)
+        stage_encoded_bytes(writer, staged)
     }
 }
 
-fn drain(writer: &mut StreamWriter<Vec<u8>>, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+fn stage_encoded_bytes(
+    writer: &mut StreamWriter<Vec<u8>>,
+    staged: &mut Staged,
+) -> Result<u64, MboxTurboError> {
     let pending = writer.get_mut();
     let bytes = write_stream(staged, pending)?;
     pending.clear();

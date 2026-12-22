@@ -1288,7 +1288,7 @@ mod tests {
             .collect();
         starts[599] = widen(plus(fixture.contents.len(), 10));
         let dates = vec![None; starts.len()];
-        let bytes = format::Writer::in_memory(fixture.fingerprint, BlockSize::default())
+        let bytes = format::IndexFileWriter::in_memory(fixture.fingerprint, BlockSize::default())
             .and_then(|writer| writer.encode(&starts, &dates))
             .map(io::Cursor::into_inner)
             .expect("the forged starts encode with valid checksums");

@@ -10,10 +10,10 @@ use crate::mailbox::Row;
 use crate::message::Timestamp;
 use crate::message::fields::{self, Mail};
 
-pub(crate) trait ColumnBuilder: Debug + Send {
+pub(crate) trait ArrowColumnBuilder: Debug + Send {
     fn append(&mut self, record: &Record<'_>);
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError>;
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError>;
 }
 
 pub(crate) struct Record<'mail> {

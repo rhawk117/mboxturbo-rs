@@ -10,12 +10,12 @@ use mboxturbo_headers::{
 
 use super::verdict::RECEIVED;
 use super::{
-    IssueLists, Shape, field, issue_fields, list_of_structs, raw_values, strip_line_break,
-    struct_item, struct_list_field, with_issues,
+    IssueLists, Shape, append_issues_field, field, issue_fields, list_of_structs, raw_values,
+    strip_line_break, struct_item, struct_list_field,
 };
 use crate::arrow_handle;
 use crate::message::fields::Mail;
-use crate::message::record::{ColumnBuilder, Record};
+use crate::message::record::{ArrowColumnBuilder, Record};
 use crate::width::widen;
 
 const RECEIVED_SPF: &str = "received-spf";
@@ -46,20 +46,6 @@ struct PairLists {
 }
 
 impl PairLists {
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        let values = StructArray::try_new(
-            pair_fields(),
-            vec![
-                arrow_handle::array(self.key.finish()),
-                arrow_handle::array(self.value.finish()),
-                arrow_handle::array(self.offset.finish()),
-            ],
-            None,
-        )?;
-        self.shape
-            .wrap(struct_item(pair_fields()), arrow_handle::array(values))
-    }
-
     fn new() -> Self {
         Self {
             key: StringBuilder::new(),
@@ -79,6 +65,20 @@ impl PairLists {
         }
         self.shape.push_list(len);
     }
+
+    fn take_array(&mut self) -> Result<ArrayRef, ArrowError> {
+        let values = StructArray::try_new(
+            pair_fields(),
+            vec![
+                arrow_handle::array(self.key.finish()),
+                arrow_handle::array(self.value.finish()),
+                arrow_handle::array(self.offset.finish()),
+            ],
+            None,
+        )?;
+        self.shape
+            .wrap(struct_item(pair_fields()), arrow_handle::array(values))
+    }
 }
 
 #[derive(Debug)]
@@ -89,18 +89,6 @@ struct TlsRows {
 }
 
 impl TlsRows {
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        let nulls = self.present.finish().nulls().cloned();
-        Ok(arrow_handle::array(StructArray::try_new(
-            tls_fields(),
-            vec![
-                arrow_handle::array(self.version.finish()),
-                arrow_handle::array(self.cipher.finish()),
-            ],
-            nulls,
-        )?))
-    }
-
     fn new() -> Self {
         Self {
             cipher: StringBuilder::new(),
@@ -116,6 +104,18 @@ impl TlsRows {
             Some(_) => self.present.append_value(true),
             None => self.present.append_null(),
         }
+    }
+
+    fn take_array(&mut self) -> Result<ArrayRef, ArrowError> {
+        let nulls = self.present.finish().nulls().cloned();
+        Ok(arrow_handle::array(StructArray::try_new(
+            tls_fields(),
+            vec![
+                arrow_handle::array(self.version.finish()),
+                arrow_handle::array(self.cipher.finish()),
+            ],
+            nulls,
+        )?))
     }
 }
 
@@ -137,24 +137,6 @@ struct HopRows {
 }
 
 impl HopRows {
-    fn finish(&mut self) -> Result<Vec<ArrayRef>, ArrowError> {
-        Ok(vec![
-            arrow_handle::array(self.header_index.finish()),
-            arrow_handle::array(self.from_host.finish()),
-            arrow_handle::array(self.from_comment.finish()),
-            arrow_handle::array(self.ip.finish()),
-            arrow_handle::array(self.by_host.finish()),
-            arrow_handle::array(self.recipient.finish()),
-            arrow_handle::array(self.id.finish()),
-            arrow_handle::array(self.protocol.finish()),
-            self.tls.finish()?,
-            arrow_handle::array(self.date.finish()),
-            arrow_handle::array(self.date_offset_minutes.finish()),
-            arrow_handle::array(self.delay_seconds.finish()),
-            arrow_handle::array(self.first_external.finish()),
-        ])
-    }
-
     fn new() -> Self {
         Self {
             by_host: StringBuilder::new(),
@@ -192,6 +174,24 @@ impl HopRows {
         self.delay_seconds.append_option(hop.delay_seconds());
         self.first_external.append_option(first_external);
     }
+
+    fn take_arrays(&mut self) -> Result<Vec<ArrayRef>, ArrowError> {
+        Ok(vec![
+            arrow_handle::array(self.header_index.finish()),
+            arrow_handle::array(self.from_host.finish()),
+            arrow_handle::array(self.from_comment.finish()),
+            arrow_handle::array(self.ip.finish()),
+            arrow_handle::array(self.by_host.finish()),
+            arrow_handle::array(self.recipient.finish()),
+            arrow_handle::array(self.id.finish()),
+            arrow_handle::array(self.protocol.finish()),
+            self.tls.take_array()?,
+            arrow_handle::array(self.date.finish()),
+            arrow_handle::array(self.date_offset_minutes.finish()),
+            arrow_handle::array(self.delay_seconds.finish()),
+            arrow_handle::array(self.first_external.finish()),
+        ])
+    }
 }
 
 #[derive(Debug)]
@@ -211,7 +211,7 @@ impl ReceivedHopsColumn {
     }
 }
 
-impl ColumnBuilder for ReceivedHopsColumn {
+impl ArrowColumnBuilder for ReceivedHopsColumn {
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let trust = record.trust();
@@ -228,14 +228,14 @@ impl ColumnBuilder for ReceivedHopsColumn {
         self.issues.push(issues.iter());
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
-        let values = StructArray::try_new(hop_fields(), self.hops.finish()?, None)?;
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
+        let values = StructArray::try_new(hop_fields(), self.hops.take_arrays()?, None)?;
         let hops = self
             .shape
             .wrap(struct_item(hop_fields()), arrow_handle::array(values))?;
         Ok(arrow_handle::array(StructArray::try_new(
             received_hops_fields(),
-            vec![hops, self.issues.finish()?],
+            vec![hops, self.issues.take_array()?],
             None,
         )?))
     }
@@ -276,7 +276,7 @@ impl ReceivedSpfColumn {
     }
 }
 
-impl ColumnBuilder for ReceivedSpfColumn {
+impl ArrowColumnBuilder for ReceivedSpfColumn {
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let mut len = 0_usize;
@@ -292,13 +292,13 @@ impl ColumnBuilder for ReceivedSpfColumn {
         self.shape.push_list(len);
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         let columns: Vec<ArrayRef> = vec![
             arrow_handle::array(self.result.finish()),
             arrow_handle::array(self.client_ip.finish()),
             arrow_handle::array(self.comment.finish()),
-            self.pairs.finish()?,
-            self.issues.finish()?,
+            self.pairs.take_array()?,
+            self.issues.take_array()?,
         ];
         let values = StructArray::try_new(received_spf_fields(), columns, None)?;
         self.shape.wrap(
@@ -351,7 +351,7 @@ impl MicrosoftAntispamColumn {
     }
 }
 
-impl ColumnBuilder for MicrosoftAntispamColumn {
+impl ArrowColumnBuilder for MicrosoftAntispamColumn {
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let mut len = 0_usize;
@@ -365,7 +365,7 @@ impl ColumnBuilder for MicrosoftAntispamColumn {
         self.shape.push_list(len);
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         let mut columns: Vec<ArrayRef> = vec![
             arrow_handle::array(self.header.finish()),
             arrow_handle::array(self.scl.finish()),
@@ -377,8 +377,8 @@ impl ColumnBuilder for MicrosoftAntispamColumn {
                 .iter_mut()
                 .map(|builder| -> ArrayRef { arrow_handle::array(builder.finish()) }),
         );
-        columns.push(self.entries.finish()?);
-        columns.push(self.issues.finish()?);
+        columns.push(self.entries.take_array()?);
+        columns.push(self.issues.take_array()?);
         let values = StructArray::try_new(microsoft_antispam_fields(), columns, None)?;
         self.shape.wrap(
             struct_item(microsoft_antispam_fields()),
@@ -421,7 +421,7 @@ fn microsoft_antispam_fields() -> Fields {
     ];
     fields.extend(MS_TEXT.iter().map(|name| field(name, DataType::Utf8)));
     fields.push(struct_list_field("entries", pair_fields()));
-    with_issues(&Fields::from(fields))
+    append_issues_field(&Fields::from(fields))
 }
 
 fn ms_antispam_headers<'mail>(
@@ -471,7 +471,7 @@ fn received_hops_fields() -> Fields {
 }
 
 fn received_spf_fields() -> Fields {
-    with_issues(&Fields::from(vec![
+    append_issues_field(&Fields::from(vec![
         field("result", DataType::Utf8),
         field("client_ip", DataType::Utf8),
         field("comment", DataType::Utf8),

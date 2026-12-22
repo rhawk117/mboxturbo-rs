@@ -31,9 +31,9 @@ pub use crate::columns::{Column, HeaderReading};
 use crate::error::MboxTurboError;
 use crate::mailbox::Mailbox;
 use crate::message::fields::{
-    Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator,
+    Mail, contain_parser_panic, keep_received_headers_raw, strip_separator,
 };
-use crate::message::record::{ColumnBuilder, Record};
+use crate::message::record::{ArrowColumnBuilder, Record};
 
 /// Parquet page compression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -85,7 +85,7 @@ impl Pipeline {
         runs: &[Range<usize>],
     ) -> Result<RecordBatch, ArrowError> {
         let rows = runs.iter().map(Range::len).fold(0, usize::saturating_add);
-        let mut builders: Vec<Box<dyn ColumnBuilder>> = self
+        let mut builders: Vec<Box<dyn ArrowColumnBuilder>> = self
             .columns
             .iter()
             .map(|column| column_builder(column, rows))
@@ -99,7 +99,7 @@ impl Pipeline {
         }
         let arrays = builders
             .iter_mut()
-            .map(|builder| builder.finish())
+            .map(|builder| builder.pop_column())
             .collect::<Result<Vec<ArrayRef>, ArrowError>>()?;
         RecordBatch::try_new(self.schema(), arrays)
     }
@@ -199,7 +199,7 @@ fn covering(runs: &[Range<usize>]) -> Range<usize> {
 
 fn depth_for(columns: &[Column]) -> Depth {
     if columns.iter().any(Column::needs_body) {
-        return Depth::Whole(builtin_table_with_raw_received(MessageParser::new()));
+        return Depth::Whole(keep_received_headers_raw(MessageParser::new()));
     }
     if !columns.iter().any(Column::needs_parsing) {
         return Depth::Nothing;

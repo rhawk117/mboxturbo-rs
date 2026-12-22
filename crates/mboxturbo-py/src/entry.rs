@@ -19,7 +19,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::convert::{email_message, python_repr};
-use crate::shared::{Shared, lookup_failed};
+use crate::shared::{SharedMailbox, lookup_failed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttachmentLoad {
@@ -91,7 +91,11 @@ pub(crate) struct ReadEntry {
 }
 
 impl ReadEntry {
-    pub(crate) fn at(mailbox: &Shared, position: usize, load: AttachmentLoad) -> PyResult<Self> {
+    pub(crate) fn at(
+        mailbox: &SharedMailbox,
+        position: usize,
+        load: AttachmentLoad,
+    ) -> PyResult<Self> {
         let mail = mailbox
             .message(position)
             .ok_or_else(|| lookup_failed(mailbox, position))?

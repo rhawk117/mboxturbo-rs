@@ -85,8 +85,8 @@ impl MboxSelection {
     /// ``rows`` is zero.
     fn batch_size(&self, rows: usize) -> PyResult<Self> {
         let mut selection = self.clone();
-        // with_batch_size consumes its receiver, so the clone's options are rebuilt in place.
-        selection.options = selection.options.with_batch_size(rows)?;
+        // replace_batch_size consumes its receiver, so the clone's options are rebuilt in place.
+        selection.options = selection.options.replace_batch_size(rows)?;
         selection.pipeline = Arc::new(pipeline_for(&selection.columns, &selection.options));
         Ok(selection)
     }
@@ -156,7 +156,7 @@ impl MboxSelection {
     /// ``TrustedRelays`` or ``None``.
     fn trusted_relays(&self, relays: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut selection = self.clone();
-        selection.options = selection.options.with_relays(relays_of(relays)?);
+        selection.options = selection.options.replace_trusted_relays(relays_of(relays)?);
         selection.pipeline = Arc::new(pipeline_for(&selection.columns, &selection.options));
         Ok(selection)
     }

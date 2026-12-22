@@ -65,7 +65,7 @@ impl Stability {
         if now.mode != self.identity.mode {
             return Some(MailboxChange::Permissions);
         }
-        if let Some(change) = self.length_and_time(current) {
+        if let Some(change) = self.detect_content_change(current) {
             return Some(change);
         }
         (now.changed != self.identity.changed).then_some(MailboxChange::StatusChanged)
@@ -73,10 +73,10 @@ impl Stability {
 
     #[cfg(not(unix))]
     fn compare(&self, current: &Metadata) -> Option<MailboxChange> {
-        self.length_and_time(current)
+        self.detect_content_change(current)
     }
 
-    fn length_and_time(&self, current: &Metadata) -> Option<MailboxChange> {
+    fn detect_content_change(&self, current: &Metadata) -> Option<MailboxChange> {
         if current.len() != self.length {
             return Some(MailboxChange::Length {
                 before: self.length,

@@ -110,7 +110,7 @@ impl Narrowing {
         mailbox: &Mailbox,
         cancel: Option<&CancelToken>,
     ) -> Result<Narrowed, MboxTurboError> {
-        check_cancelled(cancel)?;
+        fail_if_cancelled(cancel)?;
         let mut kept = Self::intersected(self.positions, mailbox.len())?;
         let mut excluded_undated = None;
         if !self.dates.is_unbounded() {
@@ -118,7 +118,7 @@ impl Narrowing {
             excluded_undated = Some(range.undated);
             kept = Some(range.positions);
         }
-        check_cancelled(cancel)?;
+        fail_if_cancelled(cancel)?;
         let (count, selection) = kept.map_or((mailbox.len(), Selection::All), |positions| {
             (positions.len(), Selection::Positions(positions))
         });
@@ -130,7 +130,7 @@ impl Narrowing {
     }
 }
 
-fn check_cancelled(cancel: Option<&CancelToken>) -> Result<(), MboxTurboError> {
+fn fail_if_cancelled(cancel: Option<&CancelToken>) -> Result<(), MboxTurboError> {
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(MboxTurboError::Cancelled {
             target: None,

@@ -10,7 +10,7 @@ use mboxturbo_headers::parse_date;
 use crate::message::{Address, Attachment, Timestamp, full_media_type};
 
 pub(crate) static FULL_PARSER: LazyLock<MessageParser> =
-    LazyLock::new(|| builtin_table_with_raw_received(MessageParser::new()));
+    LazyLock::new(|| keep_received_headers_raw(MessageParser::new()));
 
 pub(crate) const SEPARATOR: &[u8] = b"From ";
 
@@ -18,9 +18,12 @@ const DATE_NAME: &str = "date";
 
 pub(crate) type Mail<'text> = mail_parser::Message<'text>;
 
-type Split<'bytes> = (&'bytes [u8], &'bytes [u8]);
+struct LeadingHeader<'bytes> {
+    header: &'bytes [u8],
+    rest: &'bytes [u8],
+}
 
-pub(crate) fn builtin_table_with_raw_received(parser: MessageParser) -> MessageParser {
+pub(crate) fn keep_received_headers_raw(parser: MessageParser) -> MessageParser {
     parser.header(HeaderName::Received, HeaderForm::Raw)
 }
 
@@ -89,11 +92,15 @@ pub(crate) fn date(message: &[u8]) -> Option<Timestamp> {
 pub(crate) fn header_date(message: &[u8], name: &str) -> Option<Timestamp> {
     let mut rest = message;
     let mut last = None;
-    while let Some((header, remainder)) = next_header(rest) {
+    while let Some(LeadingHeader {
+        header,
+        rest: after,
+    }) = next_header(rest)
+    {
         if let Some(value) = named_value(header, name) {
             last = Some(value);
         }
-        rest = remainder;
+        rest = after;
     }
     let value = last?;
     // Header issues are dropped here; surfacing them is the job of the header-issue columns.
@@ -138,17 +145,20 @@ fn header_end(rest: &[u8]) -> usize {
     end
 }
 
-fn next_header(rest: &[u8]) -> Option<Split<'_>> {
+fn next_header(rest: &[u8]) -> Option<LeadingHeader<'_>> {
     if is_blank(rest.get(..line_end(rest))?) {
         return None;
     }
     let end = header_end(rest);
     let header = rest.get(..end)?;
-    let remainder = end
+    let after = end
         .checked_add(1)
         .and_then(|start| rest.get(start..))
         .unwrap_or(&[]);
-    Some((header, remainder))
+    Some(LeadingHeader {
+        header,
+        rest: after,
+    })
 }
 
 pub(crate) fn text_bodies<'mail>(

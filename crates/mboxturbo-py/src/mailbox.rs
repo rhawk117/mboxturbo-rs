@@ -27,7 +27,7 @@ use crate::errors::{MailboxLockWarning, closed, into_py_err};
 use crate::export::{MboxSelection, select_columns};
 use crate::policy::SelectionOptions;
 use crate::selectors::selected_columns;
-use crate::shared::{Cursor, Shared};
+use crate::shared::{Cursor, SharedMailbox};
 
 static LEAK_WARNINGS: AtomicBool = AtomicBool::new(true);
 
@@ -40,14 +40,14 @@ const LEAK_WARNING: &CStr = c"unclosed Mailbox: open it with `with Mailbox(...)`
     mboxturbo.disable_memory_leak_warnings() silences this";
 
 #[derive(Debug)]
-struct Slot(RwLock<Option<Shared>>);
+struct Slot(RwLock<Option<SharedMailbox>>);
 
 impl Slot {
     fn clear(&self) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    fn get(&self) -> PyResult<Shared> {
+    fn get(&self) -> PyResult<SharedMailbox> {
         self.0
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -121,7 +121,7 @@ impl Mailbox {
 #[pyclass(frozen, module = "mboxturbo")]
 pub(crate) struct ReversedIterator {
     cursor: Cursor,
-    mailbox: Shared,
+    mailbox: SharedMailbox,
     remaining: usize,
 }
 
@@ -130,7 +130,7 @@ pub(crate) struct ReversedIterator {
     reason = "PySlice::indices clamps to 0..len and take(slicelength) stops at the last selected \
               index, so every index is non-negative and below len and none is dropped"
 )]
-fn slice_positions(mailbox: &Shared, slice: &Bound<'_, PySlice>) -> PyResult<Vec<usize>> {
+fn slice_positions(mailbox: &SharedMailbox, slice: &Bound<'_, PySlice>) -> PyResult<Vec<usize>> {
     let selection = slice.indices(isize::try_from(mailbox.len())?)?;
     Ok(
         successors(Some(selection.start), |at| at.checked_add(selection.step))
@@ -330,7 +330,7 @@ mod tests {
              From b@example.com Mon Jan  1 00:00:00 2024\nSubject: two\n\nbody\n",
         )
         .expect("the fixture mbox is written to the temp dir");
-        let mailbox: Shared =
+        let mailbox: SharedMailbox =
             Arc::new(open_mapped(&path, None).expect("the two-message fixture mbox opens"));
         assert_eq!(mailbox.len(), 2, "the fixture holds exactly two messages");
 

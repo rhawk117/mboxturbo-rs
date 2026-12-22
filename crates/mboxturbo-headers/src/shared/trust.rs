@@ -152,7 +152,7 @@ impl TrustSet {
         let trimmed = strip_trailing_dot(host);
         self.hosts
             .iter()
-            .any(|entry| is_same_or_subdomain(trimmed, entry.as_bytes()))
+            .any(|entry| is_within_domain(trimmed, entry.as_bytes()))
     }
 
     /// Whether the opt-in of [`TrustSet::trust_idless_inside`] is on.
@@ -189,7 +189,7 @@ fn lowercase(bytes: &[u8]) -> Box<str> {
     String::from_utf8_lossy(bytes).to_ascii_lowercase().into()
 }
 
-fn is_same_or_subdomain(host: &[u8], entry: &[u8]) -> bool {
+fn is_within_domain(host: &[u8], entry: &[u8]) -> bool {
     let Some(split) = host.len().checked_sub(entry.len()) else {
         return false;
     };

@@ -135,7 +135,7 @@ fn open_cached(path: &PathBuf, index_path: &PathBuf) -> Result<Mailbox, mboxturb
     clippy::result_large_err,
     reason = "the helper forwards the open error unchanged"
 )]
-fn open_with(
+fn open_fixture(
     builder: &MailboxBuilder,
     path: &PathBuf,
 ) -> Result<Mailbox, mboxturbo::MboxTurboError> {
@@ -220,7 +220,7 @@ fn measure(spec: &common::Spec) -> Outcome<Report> {
     let index_path = path.with_extension("index");
     let (mailbox, build) = timed(|| {
         let builder = MailboxBuilder::new().index(IndexPolicy::Memory);
-        Ok(open_with(&builder, &path)?)
+        Ok(open_fixture(&builder, &path)?)
     })?;
     let ((), save) = timed(|| Ok(mailbox.message_index().save(&index_path)?))?;
     Ok(Report {

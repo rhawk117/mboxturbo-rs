@@ -19,7 +19,11 @@ pub(crate) struct InfoArgs {
     mailbox: PathBuf,
 }
 
-pub(crate) fn run(args: &InfoArgs, report: Report, feedback: Feedback) -> Result<(), Failure> {
+pub(crate) fn print_mailbox_summary(
+    args: &InfoArgs,
+    report: Report,
+    feedback: Feedback,
+) -> Result<(), Failure> {
     let mailbox = open(&args.mailbox, args.index.as_deref(), report)?;
     progress::note_origin(feedback, mailbox.index_origin())?;
     let dates: Vec<i64> = (0..mailbox.len())

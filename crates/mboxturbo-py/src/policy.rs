@@ -56,8 +56,8 @@ impl SelectionOptions {
         for item in entries.items()?.iter() {
             let (key, value): (String, Bound<'_, PyAny>) = item.extract()?;
             options = match key.as_str() {
-                "batch_size" => options.with_batch_size(value.extract()?)?,
-                "trusted_relays" => options.with_relays(relays_of(&value)?),
+                "batch_size" => options.replace_batch_size(value.extract()?)?,
+                "trusted_relays" => options.replace_trusted_relays(relays_of(&value)?),
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown ColumnSelectionOptions key {key:?}; expected 'batch_size' or \
@@ -67,6 +67,17 @@ impl SelectionOptions {
             };
         }
         Ok(options)
+    }
+
+    pub(crate) fn replace_batch_size(self, rows: usize) -> PyResult<Self> {
+        let Some(batch_size) = NonZeroUsize::new(rows) else {
+            return Err(PyValueError::new_err("batch size must be positive"));
+        };
+        Ok(Self { batch_size, ..self })
+    }
+
+    pub(crate) fn replace_trusted_relays(self, relays: Option<TrustedRelays>) -> Self {
+        Self { relays, ..self }
     }
 
     pub(crate) const fn rows_per_batch(&self) -> usize {
@@ -84,17 +95,6 @@ impl SelectionOptions {
 
     pub(crate) fn trust_set(&self) -> Option<&mboxturbo::TrustSet> {
         self.relays.as_ref().map(TrustedRelays::trust_set)
-    }
-
-    pub(crate) fn with_batch_size(self, rows: usize) -> PyResult<Self> {
-        let Some(batch_size) = NonZeroUsize::new(rows) else {
-            return Err(PyValueError::new_err("batch size must be positive"));
-        };
-        Ok(Self { batch_size, ..self })
-    }
-
-    pub(crate) fn with_relays(self, relays: Option<TrustedRelays>) -> Self {
-        Self { relays, ..self }
     }
 }
 

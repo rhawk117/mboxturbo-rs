@@ -86,7 +86,7 @@ impl Operation<'_> {
     }
 }
 
-type Out<'py> = (Bound<'py, PyAny>, Option<Bound<'py, ExportWriter>>);
+type ExporterOutArgument<'py> = (Bound<'py, PyAny>, Option<Bound<'py, ExportWriter>>);
 
 impl PythonExporter {
     fn call(
@@ -102,7 +102,7 @@ impl PythonExporter {
                     .bind(py)
                     .call_method1(operation.method(), arguments)?,
             );
-            Ok(writer.map(|bound| drain(bound.get())))
+            Ok(writer.map(|bound| take_pending_bytes(bound.get())))
         });
         match outcome {
             Ok(Some(bytes)) => append(staged, &bytes),
@@ -197,7 +197,7 @@ fn append(staged: &mut Staged, bytes: &[u8]) -> Result<u64, Box<MboxTurboError>>
     Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
 }
 
-fn drain(writer: &ExportWriter) -> Vec<u8> {
+fn take_pending_bytes(writer: &ExportWriter) -> Vec<u8> {
     take(
         &mut *writer
             .pending
@@ -211,7 +211,7 @@ fn schema_capsule<'py>(py: Python<'py>, schema: &Schema) -> PyResult<Bound<'py, 
     PyCapsule::new_with_value(py, exported, c"arrow_schema")
 }
 
-fn sink<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<Out<'py>> {
+fn sink<'py>(py: Python<'py>, staged: &mut Staged) -> PyResult<ExporterOutArgument<'py>> {
     match staged.sink() {
         DestinationSink::Directory(path) => {
             let made = py.import("pathlib")?.getattr("Path")?.call1((path,))?;

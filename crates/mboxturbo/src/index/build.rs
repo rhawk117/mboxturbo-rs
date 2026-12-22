@@ -2,7 +2,7 @@ use std::io;
 
 use rayon::prelude::*;
 
-use super::format::{Layout, Writer};
+use super::format::{IndexFileWriter, Layout};
 use super::scan::{self, Parallelism};
 use super::{BlockSize, date};
 use crate::mailbox::Mapped;
@@ -18,14 +18,14 @@ pub(crate) struct IndexBuild<'map> {
 // Resets to normal advice rather than restoring an earlier policy: the mapping has no other policy.
 struct AdviseNormalOnDrop<'map>(&'map Mapped);
 
-struct Streamer<'sink> {
+struct IndexedMessageStream<'sink> {
     carry: Option<usize>,
     contents: &'sink [u8],
     dates: Vec<Option<i64>>,
     parallelism: Parallelism,
     per_block: usize,
     starts: Vec<u64>,
-    writer: Writer<&'sink mut io::Cursor<Vec<u8>>>,
+    writer: IndexFileWriter<&'sink mut io::Cursor<Vec<u8>>>,
 }
 
 impl Drop for AdviseNormalOnDrop<'_> {
@@ -87,8 +87,8 @@ impl<'map> IndexBuild<'map> {
         let _advise_normal_when_the_build_ends =
             AdviseNormalOnDrop::sequential_until_dropped(self.source);
         let mut sink = io::Cursor::new(Vec::new());
-        let writer = Writer::new(&mut sink, self.source.fingerprint(), self.block_size)?;
-        let mut streamer = Streamer {
+        let writer = IndexFileWriter::new(&mut sink, self.source.fingerprint(), self.block_size)?;
+        let mut stream = IndexedMessageStream {
             carry: None,
             contents: self.source,
             dates: Vec::new(),
@@ -98,9 +98,9 @@ impl<'map> IndexBuild<'map> {
             writer,
         };
         for window in windows {
-            streamer.feed(window)?;
+            stream.feed(window)?;
         }
-        streamer.finish()?;
+        stream.seal_index()?;
         Ok(sink.into_inner())
     }
 }
@@ -119,7 +119,7 @@ impl<'map> AdviseNormalOnDrop<'map> {
     }
 }
 
-impl Streamer<'_> {
+impl IndexedMessageStream<'_> {
     fn feed(&mut self, window: Vec<usize>) -> io::Result<()> {
         let run: Vec<usize> = self.carry.take().into_iter().chain(window).collect();
         let Some((&last, head)) = run.split_last() else {
@@ -132,19 +132,6 @@ impl Streamer<'_> {
         self.flush_full()
     }
 
-    fn finish(mut self) -> io::Result<()> {
-        if let Some(last) = self.carry.take() {
-            self.dates
-                .push(message_date(self.contents, last, self.contents.len())?);
-            self.starts.push(widen(last));
-        }
-        self.flush_full()?;
-        if !self.starts.is_empty() {
-            self.writer.push(&self.starts, &self.dates)?;
-        }
-        self.writer.finish().map(|_count| ())
-    }
-
     fn flush_full(&mut self) -> io::Result<()> {
         let starts = self.starts.chunks_exact(self.per_block);
         let dates = self.dates.chunks_exact(self.per_block);
@@ -155,6 +142,19 @@ impl Streamer<'_> {
         self.starts.drain(..full).for_each(drop);
         self.dates.drain(..full).for_each(drop);
         Ok(())
+    }
+
+    fn seal_index(mut self) -> io::Result<()> {
+        if let Some(last) = self.carry.take() {
+            self.dates
+                .push(message_date(self.contents, last, self.contents.len())?);
+            self.starts.push(widen(last));
+        }
+        self.flush_full()?;
+        if !self.starts.is_empty() {
+            self.writer.push(&self.starts, &self.dates)?;
+        }
+        self.writer.seal().map(|_count| ())
     }
 }
 
@@ -192,7 +192,7 @@ mod tests {
     use super::super::tests::dated_mailbox;
     use super::super::{date, format};
     use super::scan::{self, Parallelism};
-    use super::{BlockSize, IndexBuild, Writer};
+    use super::{BlockSize, IndexBuild, IndexFileWriter};
     use crate::index::Fingerprint;
     use crate::mailbox::Mapped;
     use crate::test_open;
@@ -219,7 +219,7 @@ mod tests {
             })
             .collect();
         let wide: Vec<u64> = starts.iter().map(|&start| widen(start)).collect();
-        Writer::in_memory(fingerprint, block_size)
+        IndexFileWriter::in_memory(fingerprint, block_size)
             .and_then(|writer| writer.encode(&wide, &dates))
             .map(io::Cursor::into_inner)
             .expect("the reference encodes")
@@ -233,7 +233,7 @@ mod tests {
         let fingerprint = source.fingerprint();
         for (segment, per_window, shift) in [(4096, 1, 8), (999, 3, 8), (50_000, 2, 5), (1, 7, 1)] {
             let block_size = BlockSize::from_shift(shift).expect("shift is within the range");
-            let windows = scan::windows_with(
+            let windows = scan::windows_of_geometry(
                 &contents,
                 scan::Geometry::new(segment, per_window),
                 Parallelism::Parallel,
@@ -257,7 +257,7 @@ mod tests {
         let dir = TempDir::new().expect("a temporary directory is created");
         let source = mapped(&dir, &contents);
         let fingerprint = source.fingerprint();
-        let windows = scan::windows_with(
+        let windows = scan::windows_of_geometry(
             &contents,
             scan::Geometry::new(3000, 1),
             Parallelism::Parallel,
@@ -290,7 +290,7 @@ mod tests {
         let dir = TempDir::new().expect("a temporary directory is created");
         let source = mapped(&dir, &contents);
         let fingerprint = source.fingerprint();
-        let windows: Vec<Vec<usize>> = scan::windows_with(
+        let windows: Vec<Vec<usize>> = scan::windows_of_geometry(
             &contents,
             scan::Geometry::new(3000, 1),
             Parallelism::Parallel,

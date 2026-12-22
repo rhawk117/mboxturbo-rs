@@ -34,7 +34,7 @@ pub(crate) struct Console<O: Write, E: Write> {
 }
 
 impl<O: Write, E: Write> Console<O, E> {
-    pub(crate) fn drain(&mut self) -> Result<(), WriteError> {
+    pub(crate) fn flush_both_streams(&mut self) -> Result<(), WriteError> {
         let out = self.flush_out();
         let err = self.flush_err();
         out.and(err)
@@ -114,8 +114,8 @@ fn stdio() -> MutexGuard<'static, Console<io::Stdout, io::Stderr>> {
     STDIO.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn drain() -> Result<(), WriteError> {
-    stdio().drain()
+pub(crate) fn flush_both_streams() -> Result<(), WriteError> {
+    stdio().flush_both_streams()
 }
 
 pub(crate) fn write(bytes: &[u8]) -> Result<(), WriteError> {
@@ -159,8 +159,14 @@ mod tests {
         let mut console = console(8);
         console.write(b"abc").expect("a vector accepts writes");
         assert!(console.out.get_ref().is_empty(), "3 of 8 bytes are held");
-        console.drain().expect("a vector accepts writes");
-        assert_eq!(console.out.get_ref(), b"abc", "drain shows the held bytes");
+        console
+            .flush_both_streams()
+            .expect("a vector accepts writes");
+        assert_eq!(
+            console.out.get_ref(),
+            b"abc",
+            "flush_both_streams shows the held bytes"
+        );
     }
 
     #[test]
@@ -218,8 +224,8 @@ mod tests {
             .write_err(b"failure")
             .expect("the bytes are only held");
         let error = console
-            .drain()
-            .expect_err("a closed stdout fails the drain");
+            .flush_both_streams()
+            .expect_err("a closed stdout fails the flush");
         assert_eq!(error.stream, Stream::Stdout, "the failure names stdout");
         assert_eq!(console.err.get_ref(), b"failure", "stderr is still drained");
     }

@@ -91,7 +91,7 @@ impl Exporter for ParquetExporter {
         let _metadata = writer
             .finish()
             .map_err(|source| parquet_failure(staged, source))?;
-        drain(writer, staged)
+        stage_encoded_bytes(writer, staged)
     }
 
     fn write_batch(
@@ -103,11 +103,14 @@ impl Exporter for ParquetExporter {
         writer
             .write(batch)
             .map_err(|source| parquet_failure(staged, source))?;
-        drain(writer, staged)
+        stage_encoded_bytes(writer, staged)
     }
 }
 
-fn drain(writer: &mut ArrowWriter<Vec<u8>>, staged: &mut Staged) -> Result<u64, MboxTurboError> {
+fn stage_encoded_bytes(
+    writer: &mut ArrowWriter<Vec<u8>>,
+    staged: &mut Staged,
+) -> Result<u64, MboxTurboError> {
     let pending = writer.inner_mut();
     let bytes = write_stream(staged, pending)?;
     pending.clear();

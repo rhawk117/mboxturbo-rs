@@ -69,13 +69,13 @@ impl Environment {
 }
 
 #[derive(Debug)]
-pub(crate) struct Bar<W: io::Write> {
+pub(crate) struct ProgressBar<W: io::Write> {
     out: W,
     started: Instant,
     throttle: Throttle,
 }
 
-impl<W: io::Write> Bar<W> {
+impl<W: io::Write> ProgressBar<W> {
     pub(crate) fn clear(&mut self) -> io::Result<()> {
         write!(self.out, "{CLEAR_LINE}")?;
         self.out.flush()
@@ -89,7 +89,7 @@ impl<W: io::Write> Bar<W> {
         }
     }
 
-    pub(crate) fn update(&mut self, counts: Counts, now: Instant) -> io::Result<()> {
+    pub(crate) fn redraw_throttled(&mut self, counts: Counts, now: Instant) -> io::Result<()> {
         if !self.throttle.admit(now) {
             return Ok(());
         }
@@ -284,15 +284,16 @@ mod tests {
     #[test]
     fn the_bar_redraws_in_place_at_most_four_times_a_second() {
         let base = Instant::now();
-        let mut bar = Bar::new(Vec::new(), base);
+        let mut progress_bar = ProgressBar::new(Vec::new(), base);
         for millis in [0_u64, 100, 249, 250, 400] {
             let now = base
                 .checked_add(Duration::from_millis(millis))
                 .expect("a test instant stays in range");
-            bar.update(counts(millis, 1000), now)
+            progress_bar
+                .redraw_throttled(counts(millis, 1000), now)
                 .expect("a vector accepts writes");
         }
-        let drawn = String::from_utf8(bar.out).expect("the bar writes UTF-8");
+        let drawn = String::from_utf8(progress_bar.out).expect("the bar writes UTF-8");
         assert_eq!(
             drawn.matches('\r').count(),
             2_usize,

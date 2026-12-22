@@ -281,10 +281,10 @@ fn commit_directory(
     directory: StagedDirectory,
     overwrite: Overwrite,
 ) -> Result<PathBuf, MboxTurboError> {
-    commit_directory_with(directory, overwrite, |from, to| fs::rename(from, to))
+    rename_directory_into_place(directory, overwrite, |from, to| fs::rename(from, to))
 }
 
-fn commit_directory_with(
+fn rename_directory_into_place(
     directory: StagedDirectory,
     overwrite: Overwrite,
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
@@ -466,7 +466,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{MANIFEST, Overwrite, StagedDirectory, commit_directory_with};
+    use super::{MANIFEST, Overwrite, StagedDirectory, rename_directory_into_place};
     use crate::error::MboxTurboError;
 
     #[test]
@@ -478,7 +478,7 @@ mod tests {
         fs::write(target.join(MANIFEST), b"").expect("previous manifest is written");
         let staged = TempDir::new_in(parent.path()).expect("staged directory creates");
 
-        let error = commit_directory_with(
+        let error = rename_directory_into_place(
             StagedDirectory {
                 staging: staged,
                 target: target.clone(),
