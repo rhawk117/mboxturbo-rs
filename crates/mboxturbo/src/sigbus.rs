@@ -8,12 +8,8 @@ use std::{hint, mem, ptr};
 
 use libc::{SA_ONSTACK, SA_SIGINFO, SIG_DFL, SIG_IGN, SIGBUS, siginfo_t};
 
-// A full registry still maps the file: the mapping only goes unnamed, and a fault in it is
-// handed to the previous action as if this module were absent.
 const CAPACITY: usize = 256;
 
-// A slot is FREE, CLAIMED while its owner fills or clears it, or LIVE plus the number of signal
-// handlers reading it, so the owner can wait for readers before it frees the message.
 const CLAIMED: usize = 1;
 const FREE: usize = 0;
 const LIVE: usize = 2;
@@ -24,10 +20,7 @@ static SLOTS: [Slot; CAPACITY] = [const { Slot::new() }; CAPACITY];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Origin {
-    // A fault the kernel raised on a load, carrying the faulting address.
     Fault(usize),
-    // kill, raise or tgkill, without an address. Python's faulthandler re-raises a fault this
-    // way after restoring this handler, so a sent signal is ours when one of our files is short.
     Sent,
 }
 
@@ -129,8 +122,6 @@ impl Slot {
     }
 
     fn release(&self) {
-        // A reader is a signal handler that only writes and returns, so the wait is short, and a
-        // handler never waits on a slot, so one interrupting this loop cannot deadlock it.
         while self
             .state
             .compare_exchange_weak(LIVE, CLAIMED, Ordering::Acquire, Ordering::Relaxed)
@@ -154,10 +145,6 @@ impl Slot {
     }
 }
 
-// A write interrupted by a signal before it wrote anything is retried, and a short write is
-// continued from where it stopped; any other failure, or a write of nothing, gives up on the rest
-// of the line, since there is nowhere left to report to. `write` is a parameter so tests can feed
-// it interruptions and short counts; the handler passes `write_stderr`, which allocates nothing.
 fn write_all(
     mut next: *const u8,
     mut remaining: usize,
@@ -254,8 +241,6 @@ fn reports(slot: &Slot, origin: Origin) -> bool {
 
 fn die(origin: Origin) {
     match origin {
-        // Returning re-executes the faulting load under the previous action, so faulthandler
-        // still prints its traceback and, with no other handler, the default kills the process.
         Origin::Fault(_) => ensure_action_restored(&previous()),
         Origin::Sent => {
             ensure_action_restored(&default_action());
@@ -278,7 +263,6 @@ unsafe fn chain(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
                 raise_pending();
             }
         },
-        // A sent signal stays ignored; a fault re-executes under SIG_IGN and the kernel kills.
         SIG_IGN => {
             if !sent {
                 ensure_action_restored(&previous);
@@ -307,8 +291,6 @@ const fn handler_pointer(address: libc::sighandler_t) -> *const () {
     address as *const ()
 }
 
-// `install` stores the previous action before it installs the handler, so the default is only
-// reached when a foreign library chains to this handler before `install` ran.
 fn previous() -> libc::sigaction {
     PREVIOUS.get().copied().unwrap_or_else(default_action)
 }
@@ -334,10 +316,6 @@ fn restore(action: &libc::sigaction) -> bool {
     unsafe { libc::sigaction(SIGBUS, action, ptr::null_mut()) == 0_i32 }
 }
 
-// sigaction fails here only with EINVAL for a bad signal number, and SIGBUS is valid, so a
-// failure means the process state is broken. The handler then falls back to SIG_DFL so the
-// fault still ends in SIGBUS, and when even that fails it aborts: returning would re-execute
-// the fault under this handler forever.
 #[expect(
     unsafe_code,
     reason = "abort is async-signal-safe and ends a process whose signal action cannot be set"
@@ -346,7 +324,6 @@ fn ensure_action_restored(action: &libc::sigaction) {
     if restore(action) || restore(&default_action()) {
         return;
     }
-    // Reached only when sigaction cannot set SIGBUS at all: the process ends by SIGABRT.
     // SAFETY: abort takes no arguments and never returns.
     unsafe { libc::abort() }
 }
@@ -377,14 +354,10 @@ fn install() -> bool {
     if unsafe { libc::sigaction(SIGBUS, ptr::null(), &raw mut previous) } != 0_i32 {
         return false;
     }
-    // Stored before the handler is installed, so the handler always finds it.
     let _: &libc::sigaction = PREVIOUS.get_or_init(|| previous);
     let mut action = default_action();
     action.sa_sigaction = handler_address(on_sigbus);
-    // SA_ONSTACK keeps a chained stack-overflow handler (Rust's, on macOS) on the alternate stack.
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    // A failure of either call below leaves the handler uninstalled: SIGBUS then keeps the action
-    // it had, and a truncated mapping dies without the message.
     // SAFETY: sigemptyset initialises the mask it is given.
     if unsafe { libc::sigemptyset(&raw mut action.sa_mask) } != 0_i32 {
         return false;
@@ -392,9 +365,6 @@ fn install() -> bool {
     // SAFETY: sigaction copies `action`, whose handler has the SA_SIGINFO signature and lives for
     // the whole process.
     let installed = unsafe { libc::sigaction(SIGBUS, &raw const action, ptr::null_mut()) } == 0_i32;
-    // A failure leaves the handler uninstalled, as with the two failures above; it can only be
-    // EINVAL for a bad signal number, so a debug build stops on it. A release build records the
-    // failure for `installed`.
     debug_assert!(installed, "sigaction rejected SIGBUS");
     installed
 }
