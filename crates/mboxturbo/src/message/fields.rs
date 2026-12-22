@@ -10,7 +10,7 @@ use mboxturbo_headers::parse_date;
 use crate::message::{Address, Attachment, Timestamp, full_media_type};
 
 pub(crate) static FULL_PARSER: LazyLock<MessageParser> =
-    LazyLock::new(|| builtin_table_with_raw_received(MessageParser::new()));
+    LazyLock::new(|| keep_received_headers_raw(MessageParser::new()));
 
 pub(crate) const SEPARATOR: &[u8] = b"From ";
 
@@ -23,7 +23,7 @@ struct LeadingHeader<'bytes> {
     rest_of_head: &'bytes [u8],
 }
 
-pub(crate) fn builtin_table_with_raw_received(parser: MessageParser) -> MessageParser {
+pub(crate) fn keep_received_headers_raw(parser: MessageParser) -> MessageParser {
     parser.header(HeaderName::Received, HeaderForm::Raw)
 }
 

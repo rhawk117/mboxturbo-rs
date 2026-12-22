@@ -31,7 +31,7 @@ pub use crate::columns::{Column, HeaderReading};
 use crate::error::MboxTurboError;
 use crate::mailbox::Mailbox;
 use crate::message::fields::{
-    Mail, builtin_table_with_raw_received, contain_parser_panic, strip_separator,
+    Mail, contain_parser_panic, keep_received_headers_raw, strip_separator,
 };
 use crate::message::record::{ColumnBuilder, Record};
 
@@ -199,7 +199,7 @@ fn covering(runs: &[Range<usize>]) -> Range<usize> {
 
 fn depth_for(columns: &[Column]) -> Depth {
     if columns.iter().any(Column::needs_body) {
-        return Depth::Whole(builtin_table_with_raw_received(MessageParser::new()));
+        return Depth::Whole(keep_received_headers_raw(MessageParser::new()));
     }
     if !columns.iter().any(Column::needs_parsing) {
         return Depth::Nothing;
