@@ -139,7 +139,11 @@ impl<'tok> Cursor<'tok> {
         Some(number)
     }
 
-    fn numeric_zone(&mut self, offset: usize, (sign, digits): (Sign, &[u8])) -> Option<i16> {
+    fn numeric_zone(
+        &mut self,
+        offset: usize,
+        (sign, digits): (TimezoneSign, &[u8]),
+    ) -> Option<i16> {
         self.bump();
         let digits_offset = offset.saturating_add(1);
         let pieces = match digits.len() {
@@ -153,7 +157,8 @@ impl<'tok> Cursor<'tok> {
         let Some((hours, minutes)) = pieces else {
             return Some(self.assume_zone(offset));
         };
-        zone_magnitude(&mut self.issues, hours, minutes).map(|total| sign.apply(total))
+        zone_magnitude(&mut self.issues, hours, minutes)
+            .map(|total| sign.signed_offset_minutes(total))
     }
 
     fn peek(&self) -> Option<&'tok Token<'tok>> {
@@ -248,7 +253,7 @@ impl<'tok> Cursor<'tok> {
             .text()
             .as_bytes()
             .split_first()
-            .and_then(|(&byte, digits)| Sign::of(byte).zip(Some(digits)));
+            .and_then(|(&byte, digits)| TimezoneSign::of(byte).zip(Some(digits)));
         if let Some(signed) = numeric {
             return self.numeric_zone(token.offset(), signed);
         }
@@ -459,7 +464,7 @@ impl<'src> Raw<'src> {
         if self.eat(b'Z') || self.eat(b'z') {
             return Some(0);
         }
-        let Some(sign) = self.peek().and_then(Sign::of) else {
+        let Some(sign) = self.peek().and_then(TimezoneSign::of) else {
             self.issues
                 .push(Issue::new(IssueKind::AssumedZone, self.position));
             return Some(0);
@@ -472,29 +477,30 @@ impl<'src> Raw<'src> {
         } else {
             None
         };
-        zone_magnitude(&mut self.issues, hours, minutes).map(|total| sign.apply(total))
+        zone_magnitude(&mut self.issues, hours, minutes)
+            .map(|total| sign.signed_offset_minutes(total))
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Sign {
+enum TimezoneSign {
     East,
     West,
 }
 
-impl Sign {
-    const fn apply(self, minutes: i16) -> i16 {
-        match self {
-            Self::East => minutes,
-            Self::West => minutes.saturating_neg(),
-        }
-    }
-
+impl TimezoneSign {
     const fn of(byte: u8) -> Option<Self> {
         match byte {
             b'+' => Some(Self::East),
             b'-' => Some(Self::West),
             _ => None,
+        }
+    }
+
+    const fn signed_offset_minutes(self, minutes: i16) -> i16 {
+        match self {
+            Self::East => minutes,
+            Self::West => minutes.saturating_neg(),
         }
     }
 }
@@ -607,7 +613,7 @@ fn clean_zone(rest: &[u8], issues: &mut Vec<Issue>) -> Option<i16> {
     let (&sign, digits) = rest.split_first().filter(|(_, digits)| digits.len() == 4)?;
     let (hours, minutes) = digits.split_at(2);
     let total = zone_magnitude(issues, number_of(hours, 0)?, Some(number_of(minutes, 0)?))?;
-    Some(Sign::of(sign)?.apply(total))
+    Some(TimezoneSign::of(sign)?.signed_offset_minutes(total))
 }
 
 fn take<'src>(rest: &mut &'src [u8], width: usize, end: u8) -> Option<&'src [u8]> {
@@ -685,7 +691,7 @@ pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// `seconds` since the Unix epoch as an RFC 3339 UTC string, to the second.
 #[must_use]
 pub fn rfc3339(seconds: i64) -> String {
-    let mut text = date_and_time(seconds);
+    let mut text = format_rfc3339_unzoned(seconds);
     text.push('Z');
     text
 }
@@ -694,7 +700,7 @@ pub fn rfc3339(seconds: i64) -> String {
 /// non-zero.
 #[must_use]
 pub fn rfc3339_micros(micros: i64) -> String {
-    let mut text = date_and_time(micros.div_euclid(MICROS_PER_SECOND));
+    let mut text = format_rfc3339_unzoned(micros.div_euclid(MICROS_PER_SECOND));
     let fraction = micros.rem_euclid(MICROS_PER_SECOND);
     if fraction != 0 {
         let digits = format!("{fraction:06}");
@@ -705,7 +711,7 @@ pub fn rfc3339_micros(micros: i64) -> String {
     text
 }
 
-fn date_and_time(seconds: i64) -> String {
+fn format_rfc3339_unzoned(seconds: i64) -> String {
     let (year, month, day) = civil_from_days(seconds.div_euclid(DAY_SECONDS));
     let rest = seconds.rem_euclid(DAY_SECONDS);
     format!(
