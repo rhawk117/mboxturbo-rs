@@ -20,7 +20,7 @@ pub(crate) type Mail<'text> = mail_parser::Message<'text>;
 
 struct LeadingHeader<'bytes> {
     header: &'bytes [u8],
-    rest_of_head: &'bytes [u8],
+    rest: &'bytes [u8],
 }
 
 pub(crate) fn keep_received_headers_raw(parser: MessageParser) -> MessageParser {
@@ -94,13 +94,13 @@ pub(crate) fn header_date(message: &[u8], name: &str) -> Option<Timestamp> {
     let mut last = None;
     while let Some(LeadingHeader {
         header,
-        rest_of_head,
+        rest: after,
     }) = next_header(rest)
     {
         if let Some(value) = named_value(header, name) {
             last = Some(value);
         }
-        rest = rest_of_head;
+        rest = after;
     }
     let value = last?;
     // Header issues are dropped here; surfacing them is the job of the header-issue columns.
@@ -151,13 +151,13 @@ fn next_header(rest: &[u8]) -> Option<LeadingHeader<'_>> {
     }
     let end = header_end(rest);
     let header = rest.get(..end)?;
-    let rest_of_head = end
+    let after = end
         .checked_add(1)
         .and_then(|start| rest.get(start..))
         .unwrap_or(&[]);
     Some(LeadingHeader {
         header,
-        rest_of_head,
+        rest: after,
     })
 }
 
