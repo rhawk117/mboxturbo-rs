@@ -126,7 +126,6 @@ mod export_jsonl {
             .collect()
     }
 
-    /// The value the file should hold for `array` at `row`, built from the Arrow values.
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "the test selects only the types handled above"

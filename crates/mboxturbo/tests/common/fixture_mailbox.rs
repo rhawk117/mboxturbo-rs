@@ -14,7 +14,6 @@ use std::path::Path;
 
 use mboxturbo::{Mailbox, MboxTurboError};
 
-/// The file name `mailbox_of` gives the fixture inside its temporary directory.
 pub(crate) const FIXTURE_FILE: &str = "fixture.mbox";
 
 #[expect(

@@ -15,8 +15,6 @@ mod dates {
 
     use crate::common::{schema, violations};
 
-    /// Positions 0 to 2 are at midnight UTC on 1 to 3 January 2024, 3 has no Date header, 4 has
-    /// a Date that does not parse, and 5 is 12:00 at +02:00 on 4 January, which is 10:00 UTC.
     const MAILBOX: &str = concat!(
         "From a@example.com Mon Jan  1 00:00:00 2024\n",
         "Date: Mon, 1 Jan 2024 00:00:00 +0000\nSubject: zero\n\nbody zero\n\n",
@@ -32,21 +30,18 @@ mod dates {
         "Date: Thu, 4 Jan 2024 12:00:00 +0200\nSubject: five\n\nbody five\n\n",
     );
 
-    /// A temporary directory holding the six-message mailbox.
     struct Fixture {
         dir: TempDir,
         mbox: PathBuf,
     }
 
     impl Fixture {
-        /// Runs `mboxturbo export <mailbox> --format jsonl -o <out> <args>`.
         fn export(&self, args: &[&str]) -> Output {
             let mbox = self.mbox.to_str().expect("the fixture path is UTF-8");
             let target = self.target();
             run(&[&["export", mbox, "--format", "jsonl", "-o", &target], args].concat())
         }
 
-        /// The positions of the exported messages, in file order.
         fn exported(&self, args: &[&str]) -> Vec<u64> {
             let output = self.export(&[&["--columns", "position", "--overwrite"], args].concat());
             assert_eq!(
@@ -101,7 +96,6 @@ mod dates {
         String::from_utf8_lossy(&output.stderr).into_owned()
     }
 
-    /// The `summary` event of a `--json` run, read from the last line of standard output.
     fn summary(output: &Output) -> Value {
         assert_eq!(code(output), 0_i32, "export succeeds: {}", stderr(output));
         let stdout = String::from_utf8_lossy(&output.stdout);

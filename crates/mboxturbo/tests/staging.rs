@@ -13,7 +13,6 @@ mod staging {
     use mboxturbo::{Destination, DestinationSink, MboxTurboError, Overwrite, Staged};
     use tempfile::TempDir;
 
-    /// The staged file or stream writer.
     fn staged_writer(staged: &mut Staged) -> &mut (dyn Write + Send) {
         match staged.sink() {
             DestinationSink::Writer(writer) => writer,
@@ -21,7 +20,6 @@ mod staging {
         }
     }
 
-    /// The staging directory.
     fn staged_directory(staged: &mut Staged) -> &Path {
         match staged.sink() {
             DestinationSink::Directory(path) => path,
@@ -259,7 +257,6 @@ mod staging {
         assert_eq!(entries(&target), ["new.eml"], "old contents are gone");
     }
 
-    /// Stages `destination` with replacing asked for and returns the refusal reason.
     fn replace_refusal(destination: Destination, target: &Path) -> &'static str {
         let error = destination
             .stage(Overwrite::Replace)

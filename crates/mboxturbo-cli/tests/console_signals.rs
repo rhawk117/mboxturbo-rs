@@ -16,12 +16,9 @@ mod console_signals {
     use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
     use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
 
-    /// Enough messages for an export to span many batches of 4096 and run for a while.
     const LONG_MAILBOX: usize = 200_000;
-    /// How long the test waits for something that should happen at once.
     const PATIENCE: Duration = Duration::from_secs(30);
 
-    /// Sends Ctrl-Break to the process group that `child` leads.
     #[expect(
         unsafe_code,
         reason = "GenerateConsoleCtrlEvent is a Win32 call with no safe wrapper"
@@ -33,7 +30,6 @@ mod console_signals {
         assert_ne!(sent, 0_i32, "Ctrl-Break reaches the export's process group");
     }
 
-    /// Reads events until the first `progress`, so the export is known to be mid-run.
     fn wait_for_progress(reader: &mut BufReader<ChildStdout>) {
         let mut line = String::new();
         loop {
@@ -47,7 +43,6 @@ mod console_signals {
         }
     }
 
-    /// Waits for `child` to exit and returns its exit code.
     fn exit_code(child: &mut Child) -> i32 {
         let started = Instant::now();
         loop {

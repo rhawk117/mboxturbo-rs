@@ -64,10 +64,8 @@ AAEC\n\
 From: A <a@example.com>\nSubject: one line\nReceived: from a.example\n\tby b.example\n\
 X-Bad: bad\xe9\n\nbody\n";
 
-    /// Offset of a byte in the first payload block of a freshly built sidecar.
     const FIRST_PAYLOAD_BYTE: usize = 72;
 
-    /// 2024-01-01T00:00:00Z in unix seconds.
     const MIDNIGHT: i64 = 1_704_067_200;
 
     struct Fixture {
@@ -112,7 +110,6 @@ X-Bad: bad\xe9\n\nbody\n";
         }
     }
 
-    /// Restores a directory's write permission when dropped.
     #[cfg(unix)]
     struct Restore<'dir>(&'dir Path);
 
@@ -674,8 +671,6 @@ body\n\n";
         );
     }
 
-    /// A mailbox of 120 messages, about 24 KiB, so that the middle lies outside the 4 KiB head
-    /// and tail the fingerprint samples.
     fn long_mailbox() -> String {
         let mut contents = String::new();
         for number in 0_u32..120 {
@@ -689,7 +684,6 @@ body\n\n";
         contents
     }
 
-    /// Overwrites `mbox` with `contents` and sets its modification time back to `modified`.
     fn rewrite_in_place(mbox: &Path, contents: &[u8], modified: SystemTime) {
         fs::write(mbox, contents).expect("the mailbox is rewritten in place");
         fs::OpenOptions::new()
@@ -699,9 +693,6 @@ body\n\n";
             .expect("the modification time is restored");
     }
 
-    /// Review finding MV-1: a mailbox rewritten in place with the length, the modification time
-    /// and the first and last 4 KiB unchanged keeps its fingerprint, so its saved index loads.
-    /// Returns the fixture, the rewritten bytes and the index file as saved before the rewrite.
     fn moved_in_place() -> (Fixture, Vec<u8>, Vec<u8>) {
         let original = long_mailbox();
         let marker = original
@@ -1012,8 +1003,6 @@ body\n\n";
         );
     }
 
-    /// Writes `messages` numbered messages of about 200 bytes each and returns the mailbox's path
-    /// and the path of its sidecar.
     fn large_mailbox(directory: &TempDir, messages: usize) -> (PathBuf, PathBuf) {
         let mbox = directory.path().join("big.mbox");
         let body = "x".repeat(90);
@@ -1087,8 +1076,6 @@ body of message {number} {body}\n\
         );
     }
 
-    /// Makes `directory` read-only until the guard drops, `None` when writes still succeed
-    /// there (running as root, or a filesystem that ignores the mode).
     #[cfg(unix)]
     fn lock_directory(directory: &Path) -> Option<Restore<'_>> {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1128,7 +1115,6 @@ body of message {number} {body}\n\
         );
     }
 
-    /// The raw bytes of the first message of `mailbox`.
     fn first_raw(mailbox: &Mailbox) -> Vec<u8> {
         mailbox
             .message(0)
@@ -1137,8 +1123,6 @@ body of message {number} {body}\n\
             .to_vec()
     }
 
-    /// Queues a lookup of the first message of `mailbox` on the worker at index 0 of `pool`
-    /// alone, behind any work already queued for it; the lookup sends the raw bytes to `sender`.
     fn queue_on_the_first_worker(
         pool: &rayon::ThreadPool,
         mailbox: &Arc<Mailbox>,
@@ -1155,12 +1139,6 @@ body of message {number} {body}\n\
         });
     }
 
-    /// Pins the race in which a lookup into a damaged block rebuilds the index on a rayon worker:
-    /// a parallel rebuild that finds a job of its own stolen runs the work queued for its thread
-    /// while it waits, and a second lookup in that work re-enters the sidecar's `OnceLock` on
-    /// the thread already initializing it, which never returns. A broadcast queues the second
-    /// lookup on the rebuilding worker alone, standing in for a lookup it would steal or take
-    /// from the pool's injector, so a parallel rebuild reaches it at its first such wait.
     #[test]
     fn a_lookup_queued_on_the_rebuilding_worker_answers_with_the_clean_message() {
         const REPEATS: usize = 10;
@@ -1193,8 +1171,6 @@ body of message {number} {body}\n\
         }
     }
 
-    /// Opens `mbox` and collects every message through `par_iter` on a spawned thread, so a
-    /// hang on a rayon worker fails the test after 30 seconds instead of stalling it.
     fn par_iter_spans_within_the_timeout(mbox: &Path) -> Vec<Vec<u8>> {
         let (sender, receiver) = mpsc::channel();
         let owned = mbox.to_path_buf();

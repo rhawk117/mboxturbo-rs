@@ -12,11 +12,8 @@ use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use mboxturbo::{DestinationKind, Exporter, MboxTurboError, Staged};
 
-/// Delegates to another sink until `batches` have been written, then fails.
 pub(crate) struct FailAfter {
-    /// Batches still passed through before the sink fails.
     pub batches: usize,
-    /// The sink every call is forwarded to.
     pub inner: Box<dyn Exporter>,
 }
 

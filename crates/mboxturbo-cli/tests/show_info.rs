@@ -13,7 +13,6 @@ mod show_info {
 
     use tempfile::TempDir;
 
-    /// Four messages: dated 2024-03-05 12:30:15, undated, dated 2024-01-01, and undated.
     const MESSAGES: [&str; 4] = [
         concat!(
             "From a@example.com Mon Jan  1 00:00:00 2024\nSubject: zero\n",
@@ -27,14 +26,12 @@ mod show_info {
         "From d@example.com Mon Jan  1 00:00:00 2024\nSubject: three\n\nbody three\n",
     ];
 
-    /// A temporary directory holding a mailbox.
     struct Fixture {
         dir: TempDir,
         mbox: PathBuf,
     }
 
     impl Fixture {
-        /// A fixture whose mailbox file holds `contents`.
         fn holding(contents: &str) -> Self {
             let dir = TempDir::new().expect("a temporary directory is created");
             let mbox = dir.path().join("mail.mbox");
@@ -42,17 +39,14 @@ mod show_info {
             Self { dir, mbox }
         }
 
-        /// The string form of the mailbox path.
         fn mailbox(&self) -> &str {
             self.mbox.to_str().expect("the fixture path is UTF-8")
         }
 
-        /// The four-message fixture mailbox.
         fn new() -> Self {
             Self::holding(&MESSAGES.concat())
         }
 
-        /// The string form of a path inside the fixture directory.
         fn target(&self, name: &str) -> String {
             self.dir
                 .path()

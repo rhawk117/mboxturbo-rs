@@ -35,7 +35,6 @@ mod export {
 
     type Case = (fn(PathBuf) -> Destination, Box<dyn Exporter>);
 
-    /// Writes one `NNNN.eml` file per message, from the raw column.
     struct DirectorySink {
         written: usize,
     }
@@ -76,7 +75,6 @@ mod export {
         }
     }
 
-    /// Concatenates the raw column into the staged file or stream.
     struct StreamSink;
 
     impl Exporter for StreamSink {
@@ -117,7 +115,6 @@ mod export {
         }
     }
 
-    /// Delegates to another sink, but fails when it finishes.
     struct FailFinish {
         inner: Box<dyn Exporter>,
     }
@@ -147,7 +144,6 @@ mod export {
         }
     }
 
-    /// A writer that refuses every write.
     struct WriteFails;
 
     impl Write for WriteFails {
@@ -160,7 +156,6 @@ mod export {
         }
     }
 
-    /// A writer that accepts every write and refuses to flush.
     struct FlushFails;
 
     impl Write for FlushFails {
@@ -173,7 +168,6 @@ mod export {
         }
     }
 
-    /// A writer whose bytes the test can read after the export has consumed it.
     #[derive(Clone)]
     struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
 
@@ -235,7 +229,6 @@ mod export {
             self.output.path().join("target")
         }
 
-        /// A mailbox of `messages` numbered messages, exported in batches of `BATCH_SIZE`.
         fn with_messages(messages: usize) -> Self {
             let input = tempfile::tempdir().expect("input directory creates");
             let mut contents = String::new();
@@ -503,7 +496,6 @@ mod export {
         }
     }
 
-    /// The schema and batches of the Parquet file at `path`, read with the Arrow reader.
     fn read_parquet(path: &Path) -> (SchemaRef, Vec<RecordBatch>) {
         let file = File::open(path).expect("exported parquet file opens");
         let builder =
@@ -517,9 +509,6 @@ mod export {
         (schema, batches)
     }
 
-    /// A fixture whose pipeline extracts the default columns, and the batches
-    /// `OwnedRecordBatchReader::new` yields for the same columns over the whole mailbox, in one
-    /// batch so they compare with a file read back whole.
     fn default_columns_fixture() -> (Fixture, Vec<RecordBatch>) {
         let mut fixture = Fixture::new();
         fixture.pipeline = Arc::new(Pipeline::new(Column::defaults(), BATCH_SIZE));

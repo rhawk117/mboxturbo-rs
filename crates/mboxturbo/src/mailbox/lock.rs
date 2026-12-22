@@ -69,7 +69,6 @@ pub(crate) fn open(path: &Path) -> Result<File, MboxTurboError> {
     File::open(path).map_err(|source| MboxTurboError::io(path, source))
 }
 
-/// Opens the mbox for reading while refusing every other handle write or delete access.
 #[cfg(windows)]
 pub(crate) fn open(path: &Path) -> Result<File, MboxTurboError> {
     use std::fs::OpenOptions;

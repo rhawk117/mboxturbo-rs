@@ -9,16 +9,12 @@ use serde_json::Value;
 
 const SCHEMA: &str = include_str!("../../schema/events-v1.json");
 
-/// Keywords that only annotate: the validator accepts and ignores them.
 const ANNOTATIONS: [&str; 3] = ["$schema", "title", "description"];
 
-/// The parsed event schema.
 pub(crate) fn schema() -> Value {
     serde_json::from_str(SCHEMA).expect("the schema is JSON")
 }
 
-/// The ways `value` breaks `schema`, none when it is valid. Supports exactly the keywords
-/// `events-v1.json` uses; any other keyword panics so the schema cannot outgrow this check.
 pub(crate) fn violations(schema: &Value, value: &Value) -> Vec<String> {
     let keywords = schema.as_object().expect("a schema is an object");
     let mut found = Vec::new();

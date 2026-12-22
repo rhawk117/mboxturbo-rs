@@ -10,7 +10,6 @@ mod size {
 
     use crate::common::{Spec, file_name, generate};
 
-    /// Bytes per message each of the starts and dates sections may take.
     const BUDGET: u64 = 3;
 
     #[test]

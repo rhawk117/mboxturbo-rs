@@ -21,7 +21,6 @@ mod structured {
         "Subject: without headers\n\nbody\n\n",
     );
 
-    /// Exports the mailbox in `format` with `columns` and returns the text written.
     fn export(format: &str, columns: &str) -> String {
         let dir = TempDir::new().expect("a temporary directory is created");
         let mbox = dir.path().join("mail.mbox");
@@ -42,7 +41,6 @@ mod structured {
         fs::read_to_string(target).expect("the export wrote its output")
     }
 
-    /// The fields of one CSV record, with quoted fields unquoted.
     fn split_csv_record(record: &str) -> Vec<String> {
         let mut fields = vec![String::new()];
         let mut quoted = false;
@@ -62,7 +60,6 @@ mod structured {
         fields
     }
 
-    /// Asserts the parsed authentication results of the first message.
     fn assert_auth(auth: &Value) {
         assert_eq!(
             auth[0]["authserv_id"], "mx.example.org",
@@ -83,7 +80,6 @@ mod structured {
         );
     }
 
-    /// Asserts the parsed hop chain of the first message.
     fn assert_hops(hops: &Value) {
         let chain = &hops["hops"];
         assert_eq!(

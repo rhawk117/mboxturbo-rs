@@ -22,7 +22,6 @@ mod export_eml {
     const HOSTILE_ID: &str = "<..\\..\\C:\\evil/../../escape\0@host>";
     const HOSTILE_SUBJECT: &[u8] = b"../../etc/passwd C:\\boot.ini \\\\server\\share \0 /abs";
     const MESSAGES: usize = 12;
-    /// The files the EML sink writes for [`QUOTED_MBOX`].
     const QUOTED_FILES: [(&str, &[u8]); 4] = [
         (
             "0.eml",
@@ -41,14 +40,11 @@ mod export_eml {
             b"> not a From line\nSubject: leading reply\n\nbody\n\n",
         ),
     ];
-    /// The manifest the EML sink writes for [`QUOTED_MBOX`] with only `raw` and `position`.
     const QUOTED_MANIFEST: &str = "\
         {\"date\":null,\"file\":\"0.eml\",\"message_id\":null,\"position\":0}\n\
         {\"date\":null,\"file\":\"1.eml\",\"message_id\":null,\"position\":1}\n\
         {\"date\":null,\"file\":\"2.eml\",\"message_id\":null,\"position\":2}\n\
         {\"date\":null,\"file\":\"3.eml\",\"message_id\":null,\"position\":3}\n";
-    /// One message with no `>+From ` line, two with one in the body or on the first line, and one
-    /// whose first line is quoted but not a `From ` line.
     const QUOTED_MBOX: &[u8] = b"From a@example.com Mon Jan  1 00:00:00 2024\n\
         Subject: plain\n\nhello\n> a quoted reply\nsee >From inline\n\n\
         From b@example.com Mon Jan  1 00:00:00 2024\n\
