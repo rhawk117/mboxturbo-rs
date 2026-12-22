@@ -15,7 +15,7 @@ use crate::arrow_handle;
 use crate::columns::{Column, HeaderReading, body_fields, part_fields};
 use crate::message::Timestamp;
 use crate::message::fields::{self, Mail};
-use crate::message::record::{ColumnBuilder, Record};
+use crate::message::record::{ArrowColumnBuilder, Record};
 use crate::structured::{
     ArcSetsColumn, AuthResultsColumn, DkimSignaturesColumn, MicrosoftAntispamColumn,
     ReceivedHopsColumn, ReceivedSpfColumn, VerdictColumn,
@@ -32,12 +32,12 @@ struct NumberBuilder {
     read: RecordNumber,
 }
 
-impl ColumnBuilder for NumberBuilder {
+impl ArrowColumnBuilder for NumberBuilder {
     fn append(&mut self, record: &Record<'_>) {
         self.builder.append_value((self.read)(record));
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
     }
 }
@@ -45,12 +45,12 @@ impl ColumnBuilder for NumberBuilder {
 #[derive(Debug)]
 struct RawBuilder(LargeBinaryBuilder);
 
-impl ColumnBuilder for RawBuilder {
+impl ArrowColumnBuilder for RawBuilder {
     fn append(&mut self, record: &Record<'_>) {
         self.0.append_value(record.raw());
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.0)
     }
 }
@@ -67,7 +67,7 @@ struct AddressesBuilder {
     source: AddressSource,
 }
 
-impl ColumnBuilder for AddressesBuilder {
+impl ArrowColumnBuilder for AddressesBuilder {
     fn append(&mut self, record: &Record<'_>) {
         match &self.source {
             AddressSource::Standard(header) => {
@@ -86,7 +86,7 @@ impl ColumnBuilder for AddressesBuilder {
         }
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
     }
 }
@@ -104,7 +104,7 @@ struct TextBuilder {
     source: TextSource,
 }
 
-impl ColumnBuilder for TextBuilder {
+impl ArrowColumnBuilder for TextBuilder {
     fn append(&mut self, record: &Record<'_>) {
         match &self.source {
             TextSource::Mail(read) => {
@@ -125,7 +125,7 @@ impl ColumnBuilder for TextBuilder {
         }
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
     }
 }
@@ -151,7 +151,7 @@ struct DateBuilder {
     source: DateSource,
 }
 
-impl ColumnBuilder for DateBuilder {
+impl ArrowColumnBuilder for DateBuilder {
     fn append(&mut self, record: &Record<'_>) {
         self.builder.append_option(
             self.source
@@ -160,7 +160,7 @@ impl ColumnBuilder for DateBuilder {
         );
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
     }
 }
@@ -171,13 +171,13 @@ struct DateOffsetBuilder {
     source: DateSource,
 }
 
-impl ColumnBuilder for DateOffsetBuilder {
+impl ArrowColumnBuilder for DateOffsetBuilder {
     fn append(&mut self, record: &Record<'_>) {
         self.builder
             .append_option(self.source.read(record).map(|found| found.offset_minutes));
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
     }
 }
@@ -188,12 +188,12 @@ struct HeaderValuesBuilder {
     name: String,
 }
 
-impl ColumnBuilder for HeaderValuesBuilder {
+impl ArrowColumnBuilder for HeaderValuesBuilder {
     fn append(&mut self, record: &Record<'_>) {
         append_header_values(&mut self.builder, &self.name, record.mail());
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
     }
 }
@@ -225,7 +225,7 @@ struct PartsBuilder<B: ArrayBuilder> {
     set: PartSet,
 }
 
-impl<B: ArrayBuilder + Debug> ColumnBuilder for PartsBuilder<B> {
+impl<B: ArrayBuilder + Debug> ArrowColumnBuilder for PartsBuilder<B> {
     fn append(&mut self, record: &Record<'_>) {
         let parts = record.mail().into_iter().flat_map(|mail| self.set.of(mail));
         for part in parts {
@@ -234,7 +234,7 @@ impl<B: ArrayBuilder + Debug> ColumnBuilder for PartsBuilder<B> {
         self.builder.append(true);
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         finished(&mut self.builder)
     }
 }
@@ -273,7 +273,7 @@ impl WholePartsBuilder {
     }
 }
 
-impl ColumnBuilder for WholePartsBuilder {
+impl ArrowColumnBuilder for WholePartsBuilder {
     fn append(&mut self, record: &Record<'_>) {
         let before = self.filename.len();
         let set = self.set;
@@ -286,7 +286,7 @@ impl ColumnBuilder for WholePartsBuilder {
         self.shape.append(true);
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         let values = StructArray::try_new(
             part_fields(),
             vec![
@@ -326,7 +326,7 @@ impl BodyBuilder {
     }
 }
 
-impl ColumnBuilder for BodyBuilder {
+impl ArrowColumnBuilder for BodyBuilder {
     fn append(&mut self, record: &Record<'_>) {
         let mail = record.mail();
         let plain_text = mail.into_iter().flat_map(fields::text_bodies);
@@ -338,7 +338,7 @@ impl ColumnBuilder for BodyBuilder {
         self.is_parsed.append_value(mail.is_some());
     }
 
-    fn finish(&mut self) -> Result<ArrayRef, ArrowError> {
+    fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
         Ok(arrow_handle::array(StructArray::try_new(
             body_fields(),
             vec![
@@ -372,36 +372,41 @@ impl AddressHeader {
 
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "returns `ColumnBuilder::finish`'s own type so each builder returns it unchanged"
+    reason = "returns `ArrowColumnBuilder::pop_column`'s own type so each builder returns it \
+              unchanged"
 )]
 fn finished(builder: &mut impl ArrayBuilder) -> Result<ArrayRef, ArrowError> {
     Ok(builder.finish())
 }
 
-fn boxed(builder: impl ColumnBuilder + 'static) -> Box<dyn ColumnBuilder> {
+fn boxed(builder: impl ArrowColumnBuilder + 'static) -> Box<dyn ArrowColumnBuilder> {
     Box::new(builder)
 }
 
-fn parts<B>(builder: ListBuilder<B>, set: PartSet, read: PartReader<B>) -> Box<dyn ColumnBuilder>
+fn parts<B>(
+    builder: ListBuilder<B>,
+    set: PartSet,
+    read: PartReader<B>,
+) -> Box<dyn ArrowColumnBuilder>
 where
     B: ArrayBuilder + Debug,
 {
     boxed(PartsBuilder { builder, read, set })
 }
 
-fn names(set: PartSet) -> Box<dyn ColumnBuilder> {
+fn names(set: PartSet) -> Box<dyn ArrowColumnBuilder> {
     parts(text_list(), set, |values, part| {
         values.append_option(part.attachment_name());
     })
 }
 
-fn types(set: PartSet) -> Box<dyn ColumnBuilder> {
+fn types(set: PartSet) -> Box<dyn ArrowColumnBuilder> {
     parts(text_list(), set, |values, part| {
         values.append_option(fields::part_content_type(part));
     })
 }
 
-fn sizes(set: PartSet) -> Box<dyn ColumnBuilder> {
+fn sizes(set: PartSet) -> Box<dyn ArrowColumnBuilder> {
     parts(
         ListBuilder::new(UInt64Builder::new()),
         set,
@@ -411,7 +416,7 @@ fn sizes(set: PartSet) -> Box<dyn ColumnBuilder> {
     )
 }
 
-fn digests(set: PartSet) -> Box<dyn ColumnBuilder> {
+fn digests(set: PartSet) -> Box<dyn ArrowColumnBuilder> {
     parts(text_list(), set, |values, part| {
         values.append_value(sha256_hex(&fields::attachment_bytes(part)));
     })
@@ -421,7 +426,7 @@ fn digests(set: PartSet) -> Box<dyn ColumnBuilder> {
     clippy::too_many_lines,
     reason = "one arm per column keeps the match exhaustive, so no column is forgotten"
 )]
-pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuilder> {
+pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ArrowColumnBuilder> {
     let number = |read| {
         boxed(NumberBuilder {
             builder: UInt64Builder::with_capacity(rows),
@@ -501,7 +506,11 @@ pub(super) fn column_builder(column: &Column, rows: usize) -> Box<dyn ColumnBuil
     }
 }
 
-fn reading_builder(header: &str, reading: HeaderReading, rows: usize) -> Box<dyn ColumnBuilder> {
+fn reading_builder(
+    header: &str,
+    reading: HeaderReading,
+    rows: usize,
+) -> Box<dyn ArrowColumnBuilder> {
     let name = header.to_owned();
     match reading {
         HeaderReading::Addresses => boxed(AddressesBuilder {
@@ -521,7 +530,7 @@ fn reading_builder(header: &str, reading: HeaderReading, rows: usize) -> Box<dyn
     }
 }
 
-fn reparsed_text(name: String, form: HeaderForm) -> Box<dyn ColumnBuilder> {
+fn reparsed_text(name: String, form: HeaderForm) -> Box<dyn ArrowColumnBuilder> {
     boxed(TextBuilder {
         builder: StringBuilder::new(),
         source: TextSource::Reparsed { form, name },
@@ -782,7 +791,7 @@ Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filen
         let record = Record::new(Row::new(0, 0..raw.len(), raw), Some(&mail), None);
         let mut builder = column_builder(column, 1);
         builder.append(&record);
-        builder.finish().expect("fixture column finishes")
+        builder.pop_column().expect("fixture column finishes")
     }
 
     #[test]

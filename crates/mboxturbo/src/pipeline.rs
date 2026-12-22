@@ -33,7 +33,7 @@ use crate::mailbox::Mailbox;
 use crate::message::fields::{
     Mail, contain_parser_panic, keep_received_headers_raw, strip_separator,
 };
-use crate::message::record::{ColumnBuilder, Record};
+use crate::message::record::{ArrowColumnBuilder, Record};
 
 /// Parquet page compression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -85,7 +85,7 @@ impl Pipeline {
         runs: &[Range<usize>],
     ) -> Result<RecordBatch, ArrowError> {
         let rows = runs.iter().map(Range::len).fold(0, usize::saturating_add);
-        let mut builders: Vec<Box<dyn ColumnBuilder>> = self
+        let mut builders: Vec<Box<dyn ArrowColumnBuilder>> = self
             .columns
             .iter()
             .map(|column| column_builder(column, rows))
@@ -99,7 +99,7 @@ impl Pipeline {
         }
         let arrays = builders
             .iter_mut()
-            .map(|builder| builder.finish())
+            .map(|builder| builder.pop_column())
             .collect::<Result<Vec<ArrayRef>, ArrowError>>()?;
         RecordBatch::try_new(self.schema(), arrays)
     }

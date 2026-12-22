@@ -21,7 +21,7 @@ static ADDRESSES_SPEC: ColumnSpec =
     ColumnSpec::new("", reading_column(HeaderReading::Addresses), text_list);
 
 static DATE_SPEC: ColumnSpec =
-    ColumnSpec::new("", reading_column(HeaderReading::Date), utc_micros).with_flags(UNPARSED);
+    ColumnSpec::new("", reading_column(HeaderReading::Date), utc_micros).replace_flags(UNPARSED);
 
 static MESSAGE_ID_SPEC: ColumnSpec =
     ColumnSpec::new("", reading_column(HeaderReading::MessageId), utf8);
@@ -29,13 +29,13 @@ static MESSAGE_ID_SPEC: ColumnSpec =
 static TEXT_SPEC: ColumnSpec = ColumnSpec::new("", reading_column(HeaderReading::Text), utf8);
 
 static UTC_OFFSET_SPEC: ColumnSpec =
-    ColumnSpec::new("", reading_column(HeaderReading::UtcOffset), int32).with_flags(UNPARSED);
+    ColumnSpec::new("", reading_column(HeaderReading::UtcOffset), int32).replace_flags(UNPARSED);
 
 static NAMED: [ColumnSpec; 40] = [
-    ColumnSpec::new("position", Column::Position, uint64).with_flags(UNPARSED),
-    ColumnSpec::new("offset", Column::Offset, uint64).with_flags(UNPARSED),
-    ColumnSpec::new("size", Column::Size, uint64).with_flags(UNPARSED),
-    ColumnSpec::new("raw", Column::Raw, binary).with_flags(OPT_IN | UNPARSED | WHOLE),
+    ColumnSpec::new("position", Column::Position, uint64).replace_flags(UNPARSED),
+    ColumnSpec::new("offset", Column::Offset, uint64).replace_flags(UNPARSED),
+    ColumnSpec::new("size", Column::Size, uint64).replace_flags(UNPARSED),
+    ColumnSpec::new("raw", Column::Raw, binary).replace_flags(OPT_IN | UNPARSED | WHOLE),
     ColumnSpec {
         column: Column::From,
         data_type: text_list,
@@ -71,8 +71,9 @@ static NAMED: [ColumnSpec; 40] = [
         header_form: Some((HeaderName::Subject, HeaderForm::Text)),
         name: "subject",
     },
-    ColumnSpec::new("date", Column::Date, utc_micros).with_flags(UNPARSED),
-    ColumnSpec::new("date_offset_minutes", Column::DateOffsetMinutes, int32).with_flags(UNPARSED),
+    ColumnSpec::new("date", Column::Date, utc_micros).replace_flags(UNPARSED),
+    ColumnSpec::new("date_offset_minutes", Column::DateOffsetMinutes, int32)
+        .replace_flags(UNPARSED),
     ColumnSpec {
         column: Column::MessageId,
         data_type: utf8,
@@ -89,54 +90,54 @@ static NAMED: [ColumnSpec; 40] = [
     ColumnSpec::new("received_spf", Column::ReceivedSpf, text_list),
     ColumnSpec::new("dkim_signature", Column::DkimSignature, text_list),
     ColumnSpec::new("return_path", Column::ReturnPath, utf8),
-    ColumnSpec::new("text", Column::Text, utf8).with_flags(BODY),
-    ColumnSpec::new("html", Column::Html, utf8).with_flags(BODY),
-    ColumnSpec::new("body", Column::Body, body_type).with_flags(BODY),
-    ColumnSpec::new("attachment_names", Column::AttachmentNames, text_list).with_flags(BODY),
-    ColumnSpec::new("attachment_types", Column::AttachmentTypes, text_list).with_flags(BODY),
-    ColumnSpec::new("attachment_sizes", Column::AttachmentSizes, size_list).with_flags(BODY),
-    ColumnSpec::new("attachment_sha256", Column::AttachmentSha256, text_list).with_flags(BODY),
-    ColumnSpec::new("attachments", Column::Attachments, parts_type).with_flags(BODY | WHOLE),
-    ColumnSpec::new("inline_parts", Column::InlineParts, parts_type).with_flags(BODY | WHOLE),
-    ColumnSpec::new("inline_part_names", Column::InlinePartNames, text_list).with_flags(BODY),
-    ColumnSpec::new("inline_part_types", Column::InlinePartTypes, text_list).with_flags(BODY),
-    ColumnSpec::new("inline_part_sizes", Column::InlinePartSizes, size_list).with_flags(BODY),
-    ColumnSpec::new("inline_part_sha256", Column::InlinePartSha256, text_list).with_flags(BODY),
+    ColumnSpec::new("text", Column::Text, utf8).replace_flags(BODY),
+    ColumnSpec::new("html", Column::Html, utf8).replace_flags(BODY),
+    ColumnSpec::new("body", Column::Body, body_type).replace_flags(BODY),
+    ColumnSpec::new("attachment_names", Column::AttachmentNames, text_list).replace_flags(BODY),
+    ColumnSpec::new("attachment_types", Column::AttachmentTypes, text_list).replace_flags(BODY),
+    ColumnSpec::new("attachment_sizes", Column::AttachmentSizes, size_list).replace_flags(BODY),
+    ColumnSpec::new("attachment_sha256", Column::AttachmentSha256, text_list).replace_flags(BODY),
+    ColumnSpec::new("attachments", Column::Attachments, parts_type).replace_flags(BODY | WHOLE),
+    ColumnSpec::new("inline_parts", Column::InlineParts, parts_type).replace_flags(BODY | WHOLE),
+    ColumnSpec::new("inline_part_names", Column::InlinePartNames, text_list).replace_flags(BODY),
+    ColumnSpec::new("inline_part_types", Column::InlinePartTypes, text_list).replace_flags(BODY),
+    ColumnSpec::new("inline_part_sizes", Column::InlinePartSizes, size_list).replace_flags(BODY),
+    ColumnSpec::new("inline_part_sha256", Column::InlinePartSha256, text_list).replace_flags(BODY),
     ColumnSpec::new(
         "auth_results",
         Column::AuthResults,
         structured::auth_results_type,
     )
-    .with_flags(OPT_IN),
-    ColumnSpec::new("arc_sets", Column::ArcSets, structured::arc_sets_type).with_flags(OPT_IN),
+    .replace_flags(OPT_IN),
+    ColumnSpec::new("arc_sets", Column::ArcSets, structured::arc_sets_type).replace_flags(OPT_IN),
     ColumnSpec::new(
         "dkim_signatures",
         Column::DkimSignatures,
         structured::dkim_signatures_type,
     )
-    .with_flags(OPT_IN),
+    .replace_flags(OPT_IN),
     ColumnSpec::new(
         "received_hops",
         Column::ReceivedHops,
         structured::received_hops_type,
     )
-    .with_flags(OPT_IN),
+    .replace_flags(OPT_IN),
     ColumnSpec::new(
         "received_spf_parsed",
         Column::ReceivedSpfParsed,
         structured::received_spf_parsed_type,
     )
-    .with_flags(OPT_IN),
+    .replace_flags(OPT_IN),
     ColumnSpec::new(
         "microsoft_antispam",
         Column::MicrosoftAntispam,
         structured::microsoft_antispam_type,
     )
-    .with_flags(OPT_IN),
-    ColumnSpec::new("verdict_dmarc", Column::VerdictDmarc, utf8).with_flags(OPT_IN),
-    ColumnSpec::new("verdict_spf", Column::VerdictSpf, utf8).with_flags(OPT_IN),
-    ColumnSpec::new("verdict_dkim", Column::VerdictDkim, utf8).with_flags(OPT_IN),
-    ColumnSpec::new("verdict_compauth", Column::VerdictCompauth, utf8).with_flags(OPT_IN),
+    .replace_flags(OPT_IN),
+    ColumnSpec::new("verdict_dmarc", Column::VerdictDmarc, utf8).replace_flags(OPT_IN),
+    ColumnSpec::new("verdict_spf", Column::VerdictSpf, utf8).replace_flags(OPT_IN),
+    ColumnSpec::new("verdict_dkim", Column::VerdictDkim, utf8).replace_flags(OPT_IN),
+    ColumnSpec::new("verdict_compauth", Column::VerdictCompauth, utf8).replace_flags(OPT_IN),
 ];
 
 struct ColumnSpec {
@@ -423,7 +424,7 @@ impl ColumnSpec {
         self.flags & UNPARSED == 0
     }
 
-    const fn with_flags(mut self, flags: u8) -> Self {
+    const fn replace_flags(mut self, flags: u8) -> Self {
         self.flags = flags;
         self
     }
