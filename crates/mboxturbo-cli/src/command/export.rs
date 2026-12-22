@@ -17,7 +17,7 @@ use crate::input::{dates, select};
 use crate::process::failure::{Failure, signal_failure, stderr_failure, stdout_failure};
 use crate::process::signals::Interrupts;
 use crate::report::events::{self, Counts, File, Report, Start, Summary, Throttle};
-use crate::report::progress::{self, Bar, Feedback};
+use crate::report::progress::{self, Feedback, ProgressBar};
 use crate::report::stdio::{StderrWriter, StdoutWriter, WriteError};
 
 const BATCH_SIZE: usize = 4096;
@@ -160,26 +160,32 @@ struct Tick {
 }
 
 struct Observer<'run> {
-    bar: Option<Bar<StderrWriter>>,
     cancel: CancelToken,
     failure: &'run OnceLock<io::Error>,
+    progress_bar: Option<ProgressBar<StderrWriter>>,
     throttle: Option<Throttle>,
 }
 
 impl<'run> Observer<'run> {
     fn draw(&mut self, tick: Tick) {
-        if let Some(bar) = &mut self.bar
-            && bar.update(tick.counts, tick.now).is_err()
+        if let Some(progress_bar) = &mut self.progress_bar
+            && progress_bar
+                .redraw_throttled(tick.counts, tick.now)
+                .is_err()
         {
-            self.bar = None;
+            self.progress_bar = None;
         }
     }
 
     fn emit(&mut self, tick: Tick) {
-        self.emit_with(tick, events::progress);
+        self.emit_throttled_event(tick, events::progress);
     }
 
-    fn emit_with(&mut self, tick: Tick, write: impl FnOnce(Counts) -> Result<(), WriteError>) {
+    fn emit_throttled_event(
+        &mut self,
+        tick: Tick,
+        write: impl FnOnce(Counts) -> Result<(), WriteError>,
+    ) {
         let Some(throttle) = &mut self.throttle else {
             return;
         };
@@ -201,12 +207,12 @@ impl<'run> Observer<'run> {
     ) -> Self {
         let now = Instant::now();
         Self {
-            bar: reported
-                .feedback
-                .draws()
-                .then(|| Bar::new(StderrWriter, now)),
             cancel,
             failure,
+            progress_bar: reported
+                .feedback
+                .draws()
+                .then(|| ProgressBar::new(StderrWriter, now)),
             throttle: (reported.report == Report::Events)
                 .then(|| Throttle::new(events::PROGRESS_INTERVAL)),
         }
@@ -222,7 +228,11 @@ impl<'run> Observer<'run> {
     }
 }
 
-pub(crate) fn run(args: &ExportArgs, report: Report, feedback: Feedback) -> Result<(), Failure> {
+pub(crate) fn export_mailbox(
+    args: &ExportArgs,
+    report: Report,
+    feedback: Feedback,
+) -> Result<(), Failure> {
     refuse_events_on_stdout(args, report)?;
     let cancel = CancelToken::new();
     let interrupts = Interrupts::watch(cancel.clone()).map_err(signal_failure)?;
@@ -285,7 +295,7 @@ fn run_export(
         .on_progress(move |progress| observer.observe(progress))
         .commit(exporter);
     if reported.feedback.draws() {
-        Bar::new(StderrWriter, Instant::now())
+        ProgressBar::new(StderrWriter, Instant::now())
             .clear()
             .map_err(stderr_failure)?;
     }
@@ -293,7 +303,7 @@ fn run_export(
         return Err(write_failure);
     }
     let summary = result.map_err(|error| core_failure(error, &reported.watch.interrupts))?;
-    finish(reported, &summary)
+    report_export_summary(reported, &summary)
 }
 
 fn progress_failure(slot: OnceLock<io::Error>) -> Option<Failure> {
@@ -324,7 +334,7 @@ fn core_failure(error: MboxTurboError, interrupts: &Interrupts) -> Failure {
     }
 }
 
-fn finish(reported: &Reported<'_>, summary: &ExportSummary) -> Result<(), Failure> {
+fn report_export_summary(reported: &Reported<'_>, summary: &ExportSummary) -> Result<(), Failure> {
     // Standard output is refused for `--json`, so an event run always committed a path; a text
     // run to standard output names it `-`.
     let path = summary.path.as_deref().unwrap_or(&reported.args.output);
@@ -527,9 +537,9 @@ mod tests {
     fn a_progress_write_failure_keeps_its_raw_os_error() {
         let failure_slot = OnceLock::new();
         let mut observer = Observer {
-            bar: None,
             cancel: CancelToken::new(),
             failure: &failure_slot,
+            progress_bar: None,
             throttle: Some(Throttle::new(events::PROGRESS_INTERVAL)),
         };
         let counts = Counts {
@@ -538,7 +548,7 @@ mod tests {
             total: 1,
         };
         let now = Instant::now();
-        observer.emit_with(Tick { counts, now }, |_| {
+        observer.emit_throttled_event(Tick { counts, now }, |_| {
             io::Write::write_all(&mut FullDisk, b"{}\n").map_err(|source| WriteError {
                 source,
                 stream: Stream::Stdout,

@@ -94,7 +94,11 @@ fn push_escape(out: &mut Vec<u8>, byte: u8) {
     out.extend_from_slice(format!("\\x{byte:02x}").as_bytes());
 }
 
-pub(crate) fn run(args: &ShowArgs, report: Report, feedback: Feedback) -> Result<(), Failure> {
+pub(crate) fn print_message(
+    args: &ShowArgs,
+    report: Report,
+    feedback: Feedback,
+) -> Result<(), Failure> {
     if report == Report::Events {
         return Err(Failure::Usage(
             "--json cannot be used with `show`: standard output carries the message".to_owned(),
