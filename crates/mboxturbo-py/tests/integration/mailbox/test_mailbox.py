@@ -4,10 +4,8 @@ import gc
 import os
 import sys
 from collections import Counter
-from collections.abc import Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import chain
 from pathlib import Path
 
 import pytest
@@ -21,6 +19,7 @@ from mboxturbo.tests.drafts import (
     mailbox_drafts,
     message_drafts,
 )
+from mboxturbo.tests.threads import drain_in_threads
 
 pytestmark = pytest.mark.integration
 
@@ -121,15 +120,10 @@ class TestSharedIteration:
         ]
         return Mailbox(mailbox_writer.write(drafts))
 
-    def drain_concurrently(self, iterator: Iterator[MboxEntry]) -> list[MboxEntry]:
-        with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
-            drained = [pool.submit(list, iterator) for _ in range(self.WORKERS)]
-        return list(chain.from_iterable(future.result() for future in drained))
-
     def test_threads_sharing_one_iterator_each_claim_distinct_messages(
         self, mailbox: Mailbox
     ) -> None:
-        claimed = self.drain_concurrently(iter(mailbox))
+        claimed = drain_in_threads(iter(mailbox), self.WORKERS)
         assert Counter(entry.headers.subject for entry in claimed) == Counter(
             f'n{number}' for number in range(self.MESSAGES)
         )
@@ -138,7 +132,7 @@ class TestSharedIteration:
     def test_threads_sharing_one_reversed_iterator_claim_every_message_once(
         self, mailbox: Mailbox
     ) -> None:
-        claimed = self.drain_concurrently(reversed(mailbox))
+        claimed = drain_in_threads(reversed(mailbox), self.WORKERS)
         assert Counter(entry.headers.subject for entry in claimed) == Counter(
             f'n{number}' for number in range(self.MESSAGES)
         )

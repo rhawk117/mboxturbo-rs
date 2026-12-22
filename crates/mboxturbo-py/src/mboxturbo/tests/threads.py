@@ -1,11 +1,25 @@
-"""A counter on another thread, to show that a call gave the interpreter up."""
+"""Threads for tests: a counter that shows a call let go, and a shared iterator."""
 
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 from typing import Self
 
 LONG_INTERVAL = 30.0
+
+
+def drain_in_threads[T](iterator: Iterator[T], workers: int) -> list[T]:
+    """Exhaust one iterator from several threads and return every claimed item."""
+
+    def drain() -> list[T]:
+        return list(iterator)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        drained = [pool.submit(drain) for _ in range(workers)]
+    return list(chain.from_iterable(future.result() for future in drained))
 
 
 class Ticker:
