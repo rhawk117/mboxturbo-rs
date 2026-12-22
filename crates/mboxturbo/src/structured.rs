@@ -254,25 +254,6 @@ struct ResultsRows {
 }
 
 impl ResultsRows {
-    fn finish_columns(&mut self) -> Result<Vec<ArrayRef>, ArrowError> {
-        Ok(vec![
-            arrow_handle::array(self.authserv_id.finish()),
-            arrow_handle::array(self.version.finish()),
-            self.entries.take_array()?,
-            arrow_handle::array(self.trusted.finish()),
-        ])
-    }
-
-    fn finish_struct(&mut self) -> Result<ArrayRef, ArrowError> {
-        let nulls = self.present.finish().nulls().cloned();
-        let columns = self.finish_columns()?;
-        Ok(arrow_handle::array(StructArray::try_new(
-            results_fields(),
-            columns,
-            nulls,
-        )?))
-    }
-
     fn new() -> Self {
         Self {
             authserv_id: StringBuilder::new(),
@@ -297,6 +278,25 @@ impl ResultsRows {
         self.entries.push(&[]);
         self.trusted.append_null();
         self.present.append_null();
+    }
+
+    fn take_array(&mut self) -> Result<ArrayRef, ArrowError> {
+        let nulls = self.present.finish().nulls().cloned();
+        let columns = self.take_arrays()?;
+        Ok(arrow_handle::array(StructArray::try_new(
+            results_fields(),
+            columns,
+            nulls,
+        )?))
+    }
+
+    fn take_arrays(&mut self) -> Result<Vec<ArrayRef>, ArrowError> {
+        Ok(vec![
+            arrow_handle::array(self.authserv_id.finish()),
+            arrow_handle::array(self.version.finish()),
+            self.entries.take_array()?,
+            arrow_handle::array(self.trusted.finish()),
+        ])
     }
 }
 
@@ -332,7 +332,7 @@ impl ArrowColumnBuilder for AuthResultsColumn {
     }
 
     fn pop_column(&mut self) -> Result<ArrayRef, ArrowError> {
-        let mut columns = self.results.finish_columns()?;
+        let mut columns = self.results.take_arrays()?;
         columns.push(self.issues.take_array()?);
         let values = StructArray::try_new(auth_results_fields(), columns, None)?;
         self.shape.wrap(
@@ -400,7 +400,7 @@ impl ArrowColumnBuilder for ArcSetsColumn {
             arrow_handle::array(self.instance.finish()),
             self.seal.take_array()?,
             self.message_signature.take_array()?,
-            self.results.finish_struct()?,
+            self.results.take_array()?,
             arrow_handle::array(self.chain_validation.finish()),
         ];
         let values = StructArray::try_new(arc_set_fields(), columns, None)?;
