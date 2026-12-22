@@ -404,6 +404,103 @@ Content-Transfer-Encoding: base64\n\nAAEC\n\
         );
     }
 
+    fn message_with(header: &str, body: &[u8]) -> Vec<u8> {
+        let mut contents =
+            format!("From a@example.com Mon Jan  1 00:00:00 2024\n{header}\n\n").into_bytes();
+        contents.extend_from_slice(body);
+        contents.push(b'\n');
+        contents
+    }
+
+    fn sender_of(from: &str) -> Vec<EmailAndName> {
+        let entry = first_entry(&message_with(&format!("From: {from}"), b"hi"));
+        addresses_of(entry.headers().from())
+    }
+
+    fn text_of(content_type: &str, body: &[u8]) -> String {
+        let contents = message_with(&format!("Content-Type: {content_type}"), body);
+        let text: String = first_entry(&contents).body().text_bodies().collect();
+        text.trim_end().to_owned()
+    }
+
+    #[test]
+    fn a_quoted_local_part_without_brackets_stays_in_the_address() {
+        assert_eq!(
+            sender_of(r#""john doe"@example.org"#),
+            [(Some(r#""john doe"@example.org"#.to_owned()), None)],
+            "mail-parser 1.0.1 read the quoted local part as a display name"
+        );
+    }
+
+    #[test]
+    fn a_quoted_local_part_keeps_its_backslashes() {
+        assert_eq!(
+            sender_of(r#"J <"a\\b"@example.org>"#),
+            [(
+                Some(r#""a\\b"@example.org"#.to_owned()),
+                Some("J".to_owned())
+            )],
+            "mail-parser 1.0.1 dropped a backslash of the quoted pair"
+        );
+    }
+
+    #[test]
+    fn converted_html_keeps_the_space_after_an_inline_element() {
+        assert_eq!(
+            text_of("text/html", b"<b>Hi</b> there"),
+            "Hi there",
+            "mail-parser 1.0.1 joined the two words"
+        );
+    }
+
+    #[test]
+    fn converted_html_leaves_out_an_attribute_that_holds_an_angle_bracket() {
+        assert_eq!(
+            text_of("text/html", b"<a title=\"a > b\">link</a>"),
+            "link",
+            "mail-parser 1.0.1 ended the tag at the quoted bracket"
+        );
+    }
+
+    #[test]
+    fn converted_html_puts_each_block_on_its_own_line() {
+        assert_eq!(
+            text_of("text/html", b"<div>one</div><div>two</div>"),
+            "one\ntwo",
+            "mail-parser 1.0.1 joined the text of adjacent blocks"
+        );
+    }
+
+    #[test]
+    fn converted_html_separates_table_cells_with_a_space() {
+        assert_eq!(
+            text_of(
+                "text/html",
+                b"<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+            ),
+            "a b\nc d",
+            "mail-parser 1.0.1 joined the cells of a table"
+        );
+    }
+
+    #[test]
+    fn converted_html_ignores_line_breaks_inside_a_style_element() {
+        assert_eq!(
+            text_of("text/html", b"one<style>\na{}\n<br></style>two"),
+            "onetwo",
+            "mail-parser 1.0.1 wrote the line break of the hidden element"
+        );
+    }
+
+    #[test]
+    fn consecutive_iso_2022_jp_escapes_decode_without_a_replacement_character() {
+        assert_eq!(
+            text_of("text/plain; charset=iso-2022-jp", b"\x1b(B\x1b$B$3$s\x1b(B"),
+            "\u{3053}\u{3093}",
+            "mail-parser 1.0.1 decoded the superseded escape to U+FFFD"
+        );
+    }
+
     #[test]
     fn an_entry_still_answers_after_its_mailbox_is_dropped() {
         let (directory, mailbox) = open(MESSAGE);
