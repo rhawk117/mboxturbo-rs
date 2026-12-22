@@ -297,12 +297,10 @@ fn rename_directory_into_place(
     };
     let staged = staging.keep();
     let Err(source) = rename(&staged, &target) else {
-        // The new output is in place; a leftover set-aside copy is not worth failing the commit.
-        drop(set_aside);
+        discard_replaced_output(set_aside);
         return Ok(target);
     };
-    // The rename error is the one worth reporting; leftovers are cleaned up best effort.
-    drop(fs::remove_dir_all(&staged));
+    remove_staged_ignoring_failure(&staged);
     Err(match set_aside {
         Some(holder) => restore_previous(
             holder,
@@ -316,6 +314,18 @@ fn rename_directory_into_place(
     })
 }
 
+fn discard_replaced_output(set_aside: Option<TempDir>) {
+    drop(set_aside);
+}
+
+fn remove_staged_ignoring_failure(staged: &Path) {
+    drop(fs::remove_dir_all(staged));
+}
+
+fn keep_previous_output(holder: TempDir) {
+    drop(holder.keep());
+}
+
 fn restore_previous(
     holder: TempDir,
     failed: FailedCommit<'_>,
@@ -325,8 +335,7 @@ fn restore_previous(
     let Err(restore) = rename(&previous, failed.target) else {
         return MboxTurboError::io(failed.target, failed.source);
     };
-    // Dropping the holder would delete the previous output; keep it instead.
-    drop(holder.keep());
+    keep_previous_output(holder);
     restore_failure(&previous, &failed, &restore)
 }
 

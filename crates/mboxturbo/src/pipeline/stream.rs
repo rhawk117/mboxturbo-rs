@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 )]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvError, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvError, SyncSender, TryRecvError, sync_channel};
 use std::thread;
 
 #[derive(Debug)]
@@ -74,9 +74,7 @@ impl<T: Send + 'static> BatchExtractionQueue<T> {
                 reason = "rayon::spawn aborts on a panic; BatchExtractionQueue::next re-raises it"
             )]
             let batch_or_panic = catch_unwind(AssertUnwindSafe(job));
-            // The channel holds one result, so the send never blocks; it fails only when the
-            // stream was dropped, and then nobody wants the result.
-            drop(sender.send(batch_or_panic));
+            send_ignoring_dropped_stream(&sender, batch_or_panic);
         });
         self.pending.push_back((self.submitted, receiver));
         self.submitted = self.submitted.saturating_add(1);
@@ -87,6 +85,10 @@ impl<T> Drop for BatchExtractionQueue<T> {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
+}
+
+fn send_ignoring_dropped_stream<T>(sender: &SyncSender<BatchOrPanic<T>>, batch: BatchOrPanic<T>) {
+    drop(sender.send(batch));
 }
 
 pub(crate) fn in_flight_window() -> usize {

@@ -1181,9 +1181,10 @@ body of message {number} {body}\n\
             queue_on_the_first_worker(&pool, &mailbox, &sender);
             queue_on_the_first_worker(&pool, &mailbox, &sender);
             for lookup in 0_usize..2 {
-                let raw = receiver
-                    .recv_timeout(Duration::from_secs(30))
-                    .expect("the lookup answers within 30 seconds rather than hanging");
+                let raw = receiver.recv_timeout(Duration::from_secs(30)).expect(
+                    "the lookup answers within 30 seconds: a parallel rebuild that steals it \
+                     re-enters the sidecar's OnceLock on the same thread and hangs",
+                );
                 assert_eq!(
                     raw, expected,
                     "repeat {repeat}: lookup {lookup} answers with the clean bytes"
@@ -1207,9 +1208,10 @@ body of message {number} {body}\n\
                 .send(spans)
                 .expect("the test still receives the spans");
         });
-        let spans = receiver
-            .recv_timeout(Duration::from_secs(30))
-            .expect("par_iter answers within 30 seconds rather than hanging on a rayon worker");
+        let spans = receiver.recv_timeout(Duration::from_secs(30)).expect(
+            "par_iter answers within 30 seconds: a rebuild that re-enters the sidecar's \
+             OnceLock on a rayon worker hangs, in only some runs",
+        );
         worker
             .join()
             .expect("the par_iter thread finishes without panicking");
@@ -1235,7 +1237,6 @@ body of message {number} {body}\n\
         );
         let mut damaged = fs::read(&sidecar).expect("the clean sidecar is written");
         damaged[FIRST_PAYLOAD_BYTE] ^= 0xFF;
-        // Guards the rebuild-on-a-rayon-worker re-entry race, which hangs only some runs.
         for repeat in 0..REPEATS {
             fs::write(&sidecar, &damaged).expect("the sidecar is damaged");
             let spans = par_iter_spans_within_the_timeout(&mbox);

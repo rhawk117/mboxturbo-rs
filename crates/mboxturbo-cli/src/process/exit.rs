@@ -40,8 +40,6 @@ pub(crate) fn error_code(stage: Stage, error: &MboxTurboError) -> u8 {
         },
         MboxTurboError::MailboxChanged { .. } => IO,
         MboxTurboError::MailboxLocked { .. } => LOCKED,
-        // `MboxTurboError` is `#[non_exhaustive]`: a variant added later is "other" until named
-        // above.
         _ => OTHER,
     }
 }

@@ -40,10 +40,8 @@ pub struct FileSpan<'file> {
 // other SIGBUS goes to the action that was installed before it.
 #[derive(Debug)]
 pub(crate) struct MappedFile {
-    // Declared first so it drops first: the handler stops naming the file before the mapping is
-    // unmapped and the descriptor it fstats is closed.
     #[cfg(unix)]
-    _sigbus: Registration,
+    _sigbus_dropped_before_mmap: Registration,
     file: File,
     #[cfg(all(test, unix))]
     issued: Mutex<Vec<IssuedAdvice>>,
@@ -145,7 +143,7 @@ impl MappedFile {
         let mmap = unsafe { Mmap::map(&file) }?;
         Ok(Self {
             #[cfg(unix)]
-            _sigbus: sigbus::register(&file, &mmap),
+            _sigbus_dropped_before_mmap: sigbus::register(&file, &mmap),
             file,
             mmap,
             #[cfg(all(test, unix))]
